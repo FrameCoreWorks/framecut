@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
-from fc_media import capabilities, ffmpeg, probe, run
+from fc_media import LIBASS_MISSING, ass_events, capabilities, ffmpeg, probe, run
 from fc_captions import ass_document, caption_font_warnings, project_captions, sidecars
 
 
@@ -499,8 +499,11 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         if Path(font_file).is_file():
             env["font"] = {"requested": seq.get("captions", {}).get("font", "DejaVu Sans"), "sha256": file_hash(font_file)}
     require(env.get("h264_aac"), "FFmpeg with libx264/AAC required", "missing_capability")
-    for name in ("ass", "overlay", "xfade", "loudnorm", "amix", "atempo"):
+    for name in ("overlay", "xfade", "loudnorm", "amix", "atempo"):
         require(env.get("filters", {}).get(name), f"FFmpeg filter unavailable: {name}", "missing_capability")
+    # libass is needed only when captions or titles are burned in (Homebrew FFmpeg ships without it).
+    burn_text = ass_events(plan["ass"])
+    require(not burn_text or env.get("filters", {}).get("ass"), LIBASS_MISSING, "missing_capability")
     cache = Cache(root, project["id"], env, timeout)
     # Hold a render lock per project; revisions may continue, but publishing is bound to this immutable hash.
     lock = cache.root.parent / "render.lock"
@@ -533,7 +536,8 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                 x, y = round(d["width"]*event["rect"][0]), round(d["height"]*event["rect"][1])
                 graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0:enable='gte(t,{decimal(start)})*lt(t,{decimal(start+duration)})'[v{i}]")
                 last = f"v{i}"
-            graph.append(f"[{last}]ass=filename=captions.ass,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[final]")
+            text_pass = "ass=filename=captions.ass," if burn_text else ""
+            graph.append(f"[{last}]{text_pass}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[final]")
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
                     "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4"], timeout, work)

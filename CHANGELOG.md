@@ -2,6 +2,28 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-11-29
+
+- FrameCut 0.1.16: renders without libass when no text is burned in, `task-result` returns `framecore-task-result/1`, documentation drift from two audits fixed.
+
+## 2026-11-27
+
+- FrameCut 0.1.15: route choice for a 1:1 reel rebuild (person swap or generated frames).
+- FrameCut 0.1.14: rebuilding a client's reel 1:1 from a reference.
+- FrameCut 0.1.13: RIFE in the cloud and rules from real use.
+- FrameCut 0.1.12: slow motion and smoother footage with Toolbox's RIFE.
+
+## 2026-11-19
+
+- FrameCut 0.1.11: link to FrameMotion's reel workflow, version 2.
+- FrameCut 0.1.10: ready motion assets through FrameMotion's registry page.
+
+## 2026-11-18
+
+- FrameCut 0.1.9: YouTube outro fixes.
+- FrameCut 0.1.8: mixed-source footage.
+- FrameCut 0.1.7: YouTube intro and outro in the edit.
+
 ## 2026-11-17
 
 - FrameCut 0.1.6: the checkpoint records the current layer.

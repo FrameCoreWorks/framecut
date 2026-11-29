@@ -149,7 +149,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats", "task-result"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "transcribe", "propose", "attach-motion", "beats"):
             q.add_argument("--asset", required=True)
@@ -196,6 +196,9 @@ def main(argv=None):
             q.add_argument("--min-cut", type=int, default=6, help="Shorter silences stay")
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operations to review and apply")
         if name == "beats": q.add_argument("--fps", help="Rational num/den for beat frame numbers")
+        if name == "task-result":
+            q.add_argument("--bundle", required=True); q.add_argument("--out", required=True, help="New project-relative path for the framecore-task-result/1 JSON")
+            q.add_argument("--request", help="The framecore-task-request/1 the caller sent; the result answers it"); q.add_argument("--host")
         if name == "review": q.add_argument("--evidence", required=True, help="Authored review JSON, with reviewer, scope, observations and outcome")
     args = p.parse_args(argv)
     try:
@@ -297,6 +300,11 @@ def main(argv=None):
                 elif cmd == "job-resume": result = resume(path, args.job)
                 else: result = worker(path, args.job)
             elif cmd == "verify": result = verify_delivery(project, root, args.bundle)
+            elif cmd == "task-result":
+                from fc_result import task_result
+                result = task_result(project, root, args.bundle, read_json(args.request) if args.request else None, args.host)
+                atomic_json(confined_output(root, args.out), result)
+                result = {"status": result["status"], "path": args.out, "outputs": len(result["outputs"]), "unexecuted_checks": result["unexecuted_checks"]}
             elif cmd == "export": result = export_edit(project, root, args.sequence, args.out, args.otio)
             elif cmd == "motion-request":
                 d = next(x for x in project["deliverables"] if x["id"] == args.deliverable)

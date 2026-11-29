@@ -8,7 +8,7 @@ FrameCut works on its own, with its own short brief, and as the editing companio
 - Edit engine: [`assets/framecut/`](skills/framecut/assets/framecut/README.md) (`framecut.py`, Python, Pillow and FFmpeg).
 - Shared task contract with Studio, FrameMotion, Toolbox and Open Assets: [`contracts/framecore-task.schema.json`](contracts/framecore-task.schema.json).
 
-Requirements depend on the host: without code execution FrameCut writes the edit plan, the storyboard and an Edit Pack for an editor; with Python 3.10+, Pillow and FFmpeg/FFprobe (libass) it edits and renders. Speech-to-text uses PyWhisperCpp with the multilingual Whisper tiny model, installed only after you agree. No account or API key is needed.
+Requirements depend on the host: without code execution FrameCut writes the edit plan, the storyboard and an Edit Pack for an editor; with Python 3.10+, Pillow and FFmpeg/FFprobe it edits and renders (libass only for burned captions and titles). Speech-to-text uses PyWhisperCpp with the multilingual Whisper tiny model, installed only after you agree. No account or API key is needed.
 
 In Claude Code: `/plugin install framecut --marketplace FrameCoreWorks/framecut`. Other hosts: [INSTALL.md](https://github.com/FrameCoreWorks/framecut/blob/main/INSTALL.md).
 

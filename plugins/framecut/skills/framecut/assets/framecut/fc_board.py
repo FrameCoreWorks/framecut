@@ -6,6 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 from fc_core import atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, require, validate
 from fc_jobs import checkpoint
+from fc_media import LIBASS_MISSING, ass_events, has_filter
 from fc_picture import clip_frame, pillow
 
 
@@ -59,6 +60,9 @@ def composed_frame(project, root, plan, frame, timeout=600):
         layer_d['height'] = max(2,round(d['height']*event['rect'][3]/2)*2)
         picture = clip_frame(root,project['assets'][event['asset']],event,layer_d,fps,frame-start,timeout,event.get('alpha')=='straight')
         canvas.alpha_composite(picture,(round(d['width']*event['rect'][0]),round(d['height']*event['rect'][1])))
+    if not ass_events(plan['ass']):
+        return canvas.convert('RGB')
+    require(has_filter('ass'), LIBASS_MISSING, 'missing_capability')
     with tempfile.TemporaryDirectory(prefix='.framecut-type-',dir=root) as tmp:
         directory = Path(tmp)
         canvas.convert('RGB').save(directory/'picture.png')

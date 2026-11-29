@@ -112,6 +112,28 @@ def ingest(root, relative, asset_id, rights="unknown", provenance="user-supplied
             "rights": rights, "provenance": provenance}
 
 
+LIBASS_MISSING = ("FFmpeg filter unavailable: ass (libass). This edit burns captions or titles into the picture; "
+                  "install an FFmpeg build that lists the 'ass' filter (ffmpeg -hide_banner -filters), or turn burned "
+                  "captions and titles off (SRT/VTT sidecars are still written). Edits without burned text render without libass.")
+_FILTERS = {}
+
+
+def ass_events(ass):
+    """True when the ASS document draws anything; an empty document needs no libass pass."""
+    return "\nDialogue:" in ass
+
+
+def has_filter(name):
+    """Cached FFmpeg filter probe for per-frame callers (storyboards)."""
+    if name not in _FILTERS:
+        try:
+            listing = run(["ffmpeg", "-hide_banner", "-filters"], 10)[0]
+        except FrameCutError:
+            listing = ""
+        _FILTERS[name] = bool(re.search(r"\s" + re.escape(name) + r"\s", listing))
+    return _FILTERS[name]
+
+
 def capabilities():
     result = {"engine": "FrameCut", "version": VERSION, "installs_performed": False, "tools": {}}
     for name in ("ffmpeg", "ffprobe"):

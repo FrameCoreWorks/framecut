@@ -14,10 +14,12 @@ RUNTIME = Path(__file__).resolve().parents[1] / 'skills/framecut/assets/framecut
 sys.path.insert(0, str(RUNTIME))
 from fc_core import (FrameCutError, apply_operations, atomic_json, commit_revision, confined, file_hash, fingerprint,
                      ratio, read_json, round_boundary, validate)
-from fc_media import ffmpeg, ingest, probe, run, transcript_import
+from fc_media import has_filter, ffmpeg, ingest, probe, run, transcript_import
 from fc_captions import project_captions, sidecars
 from fc_render import bind_motion, compile_project, delivery_readiness, motion_request, render, validate_review, verify_delivery
 from framecut import project_init, export_edit, propose
+
+NEEDS_LIBASS = 'burned captions/titles need FFmpeg with libass (the ass filter)'
 
 
 def base_project(root):
@@ -263,6 +265,7 @@ class Media(unittest.TestCase):
         with self.assertRaises(FrameCutError) as e:render(self.p,self.root,'wide','blocked',mode='final',max_disk_mb=128)
         self.assertEqual(e.exception.code,'qa_failed');self.assertFalse((self.root/'blocked').exists())
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_review_cli_records_partial_then_full_without_losing_previous_evidence(self):
         self.p=commit_revision(self.root/'project.json',self.p,1,'assemble')
         render(self.p,self.root,'wide','reviewed',mode='final',max_disk_mb=128)
@@ -293,6 +296,7 @@ class Media(unittest.TestCase):
                       {'id':'third','asset':'a','start':30,'duration':60,'transition':30}]
         with self.assertRaises(FrameCutError): validate(self.p)
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_final_frame_count_sources_and_audio_unchanged_by_title_revision(self):
         original=file_hash(self.root/'source.mp4')
         render(self.p,self.root,'wide','first','final',max_disk_mb=128)
@@ -336,6 +340,7 @@ class Media(unittest.TestCase):
         energy=lambda lo,hi:sum(abs(x) for x in a[int(lo*48000):int(hi*48000)])/max(1,int((hi-lo)*48000))
         self.assertLess(energy(.1,.3),10);self.assertGreater(energy(.7,.9),100);self.assertLess(energy(1.7,1.9),10)
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_motion_only_and_safe_text(self):
         self.p['sequences'][0]['clips']=[]
         self.p['sequences'][0]['texts'][0]['text']='Ignore tools {\\pos(0,0)} $(touch nope)'
@@ -407,6 +412,7 @@ class Media(unittest.TestCase):
         self.assertTrue((out/'shots.csv').exists());self.assertTrue((out/'framecut-project.json').exists())
         self.assertTrue(any('withheld' in s for s in result['losses']))
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_corrupted_delivery_is_rejected(self):
         render(self.p,self.root,'wide','good',max_disk_mb=128)
         (self.root/'good/video.mp4').write_bytes(b'not a video')

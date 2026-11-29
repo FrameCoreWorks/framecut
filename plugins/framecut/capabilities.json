@@ -2,7 +2,7 @@
   "schema": "framecore-capabilities/1",
   "plugin": {
     "name": "framecut",
-    "version": "0.1.15"
+    "version": "0.1.16"
   },
   "entry_skill": "skills/framecut/SKILL.md",
   "contract_versions": [
@@ -34,8 +34,8 @@
       ],
       "requirements": {
         "no_code": "edit plan, storyboard and Edit Pack handoff only",
-        "code_execution": "Python 3.10+ with Pillow and FFmpeg/FFprobe (libass, libx264, AAC) for the edit and render",
-        "optional": "PyWhisperCpp with the multilingual Whisper tiny model for speech-to-text; OpenTimelineIO for the OTIO round-trip check",
+        "code_execution": "Python 3.10+ with Pillow and FFmpeg/FFprobe (libx264, AAC) for the edit and render; libass only for burned captions and titles",
+        "optional": "PyWhisperCpp with the multilingual Whisper tiny model (base offered for non-English speech) for speech-to-text; OpenTimelineIO for the OTIO round-trip check",
         "api_keys": "none"
       },
       "network": {

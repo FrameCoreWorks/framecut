@@ -14,14 +14,16 @@ from pathlib import Path
 
 RUNTIME=Path(__file__).resolve().parents[1]/'skills/framecut/assets/framecut'
 sys.path.insert(0,str(RUNTIME))
-from fc_core import FrameCutError, apply_operations, atomic_json, commit_revision, fingerprint, read_json, validate, ratio, span_seconds
+from fc_core import FrameCutError, apply_operations, atomic_json, commit_revision, file_hash, fingerprint, read_json, validate, ratio, span_seconds
 from fc_time import parameters, source_offset, timeline_offset, trim_time
 from fc_edit import timeline_read, change_impact
 from fc_effects import check_fixtures, picture
-from fc_media import ffmpeg, ingest
+from fc_media import has_filter, ffmpeg, ingest
 from fc_render import compile_project, render
 from fc_board import panel_plan, preview_frame, storyboard
 from framecut import project_init
+
+NEEDS_LIBASS = 'burned captions/titles need FFmpeg with libass (the ass filter)'
 
 
 def project():
@@ -150,6 +152,73 @@ class Media(unittest.TestCase):
 
     def tearDown(self):self.tmp.cleanup()
 
+    def test_ffmpeg_without_libass_renders_text_free_edits_and_names_the_gap(self):
+        # Homebrew FFmpeg has no libass; only burned captions/titles need it (audit 2026-11-29).
+        import fc_media, fc_render
+        real_caps, real_filters = fc_render.capabilities, dict(fc_media._FILTERS)
+        def no_libass():
+            caps = real_caps(); caps['filters'] = dict(caps['filters'], ass=False); return caps
+        fc_render.capabilities = no_libass
+        fc_media._FILTERS['ass'] = False
+        try:
+            result = render(self.p, self.root, 'wide', 'plain')
+            self.assertEqual(result['status'], 'render_complete')
+            preview_frame(self.p, self.root, 'wide', 10, 'plain.png')
+            self.assertTrue((self.root/'plain.png').is_file())
+            self.p['sequences'][0]['texts'] = [{'id':'title','start':0,'duration':30,'text':'Title','position':'top'}]
+            for attempt in (lambda: render(self.p, self.root, 'wide', 'titled'),
+                            lambda: preview_frame(self.p, self.root, 'wide', 10, 'titled.png')):
+                with self.assertRaises(FrameCutError) as e: attempt()
+                self.assertEqual(e.exception.code, 'missing_capability')
+                self.assertIn('libass', str(e.exception))
+            self.assertFalse((self.root/'titled').exists())
+        finally:
+            fc_render.capabilities = real_caps
+            fc_media._FILTERS.clear(); fc_media._FILTERS.update(real_filters)
+
+    def test_task_result_answers_the_request_with_hashed_outputs(self):
+        schema = json.loads((Path(__file__).resolve().parents[1]/'contracts/framecore-task.schema.json').read_text())
+        def problems(value, node, where='$'):
+            if '$ref' in node: return problems(value, schema['$defs'][node['$ref'].split('/')[-1]], where)
+            if 'anyOf' in node: return [] if any(not problems(value, n, where) for n in node['anyOf']) else [where]
+            out = []
+            kinds = node.get('type'); kinds = [kinds] if isinstance(kinds, str) else kinds
+            names = {'object': dict, 'array': list, 'string': str, 'integer': int, 'number': (int, float), 'null': type(None), 'boolean': bool}
+            if kinds and not any(isinstance(value, names[k]) and not (k in ('integer', 'number') and isinstance(value, bool)) for k in kinds):
+                return [f'{where}: type']
+            if 'const' in node and value != node['const']: out.append(f'{where}: const')
+            if 'enum' in node and value not in node['enum']: out.append(f'{where}: enum')
+            if isinstance(value, dict):
+                out += [f'{where}.{k}: missing' for k in node.get('required', []) if k not in value]
+                for k, sub in node.get('properties', {}).items():
+                    if k in value: out += problems(value[k], sub, f'{where}.{k}')
+            if isinstance(value, list) and 'items' in node:
+                for i, item in enumerate(value): out += problems(item, node['items'], f'{where}[{i}]')
+            return out
+        self.p = commit_revision(self.root/'project.json', self.p, self.p['revision'], 'assemble')
+        render(self.p, self.root, 'wide', 'cut', mode='final')
+        source = self.root/'source.mp4'
+        request = {'contract': 'framecore-task-request/1', 'task_id': 'edit-1', 'origin': 'studio',
+                   'requester': {'plugin': 'framecore-work-creative-studio'},
+                   'provider': {'plugin': 'framecut', 'capability': 'framecut', 'operation': 'render', 'command': None},
+                   'inputs': [{'path': str(source), 'sha256': file_hash(source)}]}
+        atomic_json(self.root/'request.json', request)
+        cli = Path(__file__).resolve().parents[1]/'skills/framecut/assets/framecut/framecut.py'
+        run = subprocess.run([sys.executable, '-B', str(cli), 'task-result', str(self.root/'project.json'), '--bundle', 'cut',
+                              '--out', 'result.json', '--request', str(self.root/'request.json')], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = read_json(self.root/'result.json')
+        self.assertEqual(problems(result, schema['$defs']['result']), [])
+        self.assertEqual((result['task_id'], result['origin'], result['provider']['operation']), ('edit-1', 'studio', 'render'))
+        self.assertEqual(result['provider']['version'], json.loads((Path(__file__).resolve().parents[1]/'plugin.json').read_text())['version'])
+        # An unreviewed film is never "succeeded": the review is listed as not run.
+        self.assertEqual(result['status'], 'partial')
+        self.assertIn('visual_audio_review', [c['check'] for c in result['unexecuted_checks']])
+        self.assertIn((str(source.resolve()), file_hash(source)), {(i['path'], i['sha256']) for i in result['inputs']})
+        video = next(o for o in result['outputs'] if o['role'] == 'deliverable')
+        self.assertEqual(video['sha256'], file_hash(self.root/'cut/video.mp4'))
+        for o in result['outputs']: self.assertEqual(o['sha256'], file_hash(o['path']))
+
     def test_decoder_preserves_count_and_selected_pixels_on_supported_ffmpeg(self):
         from fc_picture import decode_command
         from PIL import Image
@@ -192,6 +261,7 @@ class Media(unittest.TestCase):
         self.assertLess(luma,5)
         self.assertLess(colour,6)
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_transition_alpha_overlay_and_keyed_text_match_still(self):
         from PIL import Image, ImageChops, ImageStat
         Image.new('RGBA',(40,30),(230,60,20,128)).save(self.root/'overlay.png')
@@ -210,6 +280,7 @@ class Media(unittest.TestCase):
         self.assertLess(luma,5)
         self.assertLess(colour,6)
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_speed_ramp_renders_audio_and_maps_captions(self):
         c=self.p['sequences'][0]['clips'][0]
         c['speed_curve']=[{'frame':0,'speed':{'num':1,'den':2}},{'frame':45,'speed':{'num':2,'den':1}}]
@@ -230,6 +301,7 @@ class Media(unittest.TestCase):
         with Image.open(self.root/'16.png') as a,Image.open(self.root/'25.png') as b:
             self.assertLess(sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3,1)
 
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_storyboard_covers_end_all_events_and_authored_moments(self):
         self.p['sequences'][0]['texts']=[{'id':'title','start':6,'duration':12,'text':'Exact copy','animation':'none'}]
         result=storyboard(self.p,self.root,'wide','board',[{'id':'beat','frame':11,'action':'Authored moment'}])
