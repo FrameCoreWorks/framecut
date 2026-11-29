@@ -21,16 +21,21 @@ The request is the installation consent. The assistant follows the section for i
 
 ## Claude Code
 
+Install FrameCut from one marketplace only, never from both:
+
+- **With Creative Studio:** Studio's marketplace `framecore-works` (repository `FrameCoreWorks/framecore-works-creative-studio`) lists FrameCut and installs it as Studio's dependency, `framecut@framecore-works`. Do not add the `framecut` marketplace as well.
+- **FrameCut alone:**
+
 ```text
 /plugin marketplace add FrameCoreWorks/framecut
 /plugin install framecut@framecut
 ```
 
-The marketplace is named `framecut` and holds exactly this plugin; it is FrameCut's only marketplace. Creative Studio (from 1.180.0) installs FrameCut from this marketplace as a dependency, so add it before installing Studio. An older `framecut@framecore-works` copy shows `failed to load` after Studio's update: remove it with `claude plugin uninstall framecut@framecore-works` and install `framecut@framecut`. A new session lists the skill as `framecut:framecut`.
+The `framecut` marketplace holds exactly this plugin. If both `framecut@framecore-works` and `framecut@framecut` show in `claude plugin list`, keep the one from the marketplace you use and remove the other with `claude plugin uninstall framecut@<marketplace>`. A new session lists the skill as `framecut:framecut`.
 
 ## Claude apps (claude.ai, desktop)
 
-Where the workspace supports repository marketplaces (Customize > Plugins), add `FrameCoreWorks/framecut` and enable **FrameCut**. The apps do not install plugin dependencies, so a Studio user enables FrameCut by hand. Editing needs the app's code execution with FFmpeg; without it FrameCut plans the edit, shows the storyboard and writes an Edit Pack. App installation and rendering: NOT_RUN.
+Where the workspace supports repository marketplaces (Customize > Plugins), a Studio user enables **FrameCut** in Studio's marketplace (`FrameCoreWorks/framecore-works-creative-studio`); the apps do not install plugin dependencies, so it is turned on by hand. Without Studio, add `FrameCoreWorks/framecut` and enable **FrameCut** there. Adding both marketplaces shows FrameCut twice. Editing needs the app's code execution with FFmpeg; without it FrameCut plans the edit, shows the storyboard and writes an Edit Pack. App installation and rendering: NOT_RUN.
 
 ## Codex
 
@@ -56,8 +61,8 @@ The package is small (about 2.5 MB, about 110 files, most of it fonts). Whether 
 
 ## First setup
 
-Right after installing, in the same conversation, the skill runs its [first setup](plugins/framecut/skills/framecut/references/first-setup.md): it says what FrameCut can do on this host, checks the editing tools (Python, Pillow, FFmpeg with libass, PyWhisperCpp and the pinned Whisper tiny model) and asks before installing anything missing, then asks once, as one numbered list, whether to add the plugins that extend FrameCut (FrameMotion for designed motion, Toolbox for Earshot sound and shader transitions, Open Assets for licensed media, Creative Studio for briefs and campaigns). Only the picked numbers are installed; FrameCut works fully without any of them. Later the user can say "Configure FrameCut". With Creative Studio running its own setup, Studio's list covers these plugins and FrameCut does not ask again.
+Right after installing, in the same conversation, the skill runs its [first setup](plugins/framecut/skills/framecut/references/first-setup.md): it says what FrameCut can do on this host, checks the editing tools (Python, Pillow, FFmpeg with libass, PyWhisperCpp and the pinned Whisper tiny model) and asks before installing anything missing, then asks once, as one numbered list, whether to add the plugins that extend FrameCut (FrameMotion for designed motion and shader transitions, Toolbox for Earshot sound and RIFE smoothing, Open Assets for licensed media, Creative Studio for briefs and campaigns). Only the picked numbers are installed; FrameCut works fully without any of them. Later the user can say "Configure FrameCut". With Creative Studio running its own setup, Studio's list covers these plugins and FrameCut does not ask again.
 
 ## With Creative Studio
 
-Creative Studio routes editing, captions and subtitles to FrameCut. Install FrameCut beside Studio from either marketplace; Studio's installation guides add it in the companion setup.
+Creative Studio routes editing, captions and subtitles to FrameCut. Installing Studio from its marketplace brings FrameCut from the same marketplace; Studio's installation guides cover it. A caller that sent a task envelope gets the edit back as `framecore-task-result/1` from `framecut.py task-result`.

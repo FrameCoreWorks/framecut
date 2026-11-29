@@ -15,7 +15,7 @@ The rebuild runs the usual [layered work](layered-work.md): breakdown and dialog
 
 ## Choosing the route (before any paid step)
 
-Added from the handover's section 13 (2026-11-27; its section 12, which introduces Recast, was not received). Prices are fal list prices seen on 2026-11-27.
+From the owner's handover of 2026-11-27. Prices are fal list prices seen on 2026-11-27 and change; check them before quoting. These are optional paid generator routes on the user's own account: FrameCut's own edit needs none of them.
 
 | What changes | Route | Cost seen |
 | --- | --- | --- |
