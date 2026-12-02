@@ -479,6 +479,69 @@ def blocker_detail(blockers):
     return ", ".join(parts)
 
 
+# Disk estimate for one render (audit K-2, 2026-12-02), measured against libx264 on 1080x1920 noise and test footage:
+# the CRF 16 yuv444p cache stages (one per clip plus the assembly) came to about 1.4 x and the CRF 18 delivery to about
+# 1.1 x the source's bits per pixel, so each clip's rates follow its own source with floors for clean or unknown sources.
+STAGE_BITS_PER_PIXEL = 0.6
+DELIVERY_BITS_PER_PIXEL = 0.35
+PCM_BYTES_PER_SECOND = 48000 * 2 * 3  # 24-bit stereo WAV stages
+AUDIO_STAGE_COPIES = 4  # per-clip stages, unmastered and mastered mix
+FIXED_OVERHEAD_BYTES = 64 * 1024**2  # review stills, captions, receipts, FFmpeg scratch
+SAFETY_FACTOR = 1.5
+
+
+def source_bits_per_pixel(asset):
+    """The source's own video bits per pixel per frame, or None when the probe cannot tell (stills, missing rate)."""
+    info = (asset or {}).get("probe", {})
+    if info.get("kind") != "video":
+        return None
+    stream = next((s for s in info.get("streams", []) if s.get("index") == info.get("video_index")), {})
+    try:
+        rate, fps = float(stream.get("bit_rate") or 0), float(Fraction(info.get("fps") or "0/1"))
+        pixels = int(info["width"]) * int(info["height"])
+    except (KeyError, ValueError, ZeroDivisionError):
+        return None
+    return rate / (pixels * fps) if rate > 0 and fps > 0 and pixels > 0 else None
+
+
+def estimate_render_bytes(seq, d, assets=None):
+    """Upper estimate of the disk one render writes (new cache stages plus the published bundle), with margin."""
+    assets = assets or {}
+    frames = int(seq["duration"])
+    seconds = float(Fraction(frames) / ratio(seq["fps"]))
+    pixels = int(d["width"]) * int(d["height"])
+    def rates(event):
+        source = source_bits_per_pixel(assets.get(event.get("asset")))
+        if source is None:
+            return STAGE_BITS_PER_PIXEL, DELIVERY_BITS_PER_PIXEL
+        return min(6.0, max(STAGE_BITS_PER_PIXEL, 2 * source + 0.2)), min(4.0, max(DELIVERY_BITS_PER_PIXEL, 1.2 * source))
+    covered, bits = 0, 0.0
+    for clip in seq.get("clips", []):
+        stage, delivery = rates(clip)
+        length = int(clip["duration"])
+        covered += length
+        bits += pixels * length * (2 * stage + delivery)  # clip stage, assembly, delivery
+    bits += pixels * max(0, frames - covered) * (2 * STAGE_BITS_PER_PIXEL + DELIVERY_BITS_PER_PIXEL)
+    for e in seq.get("overlays", []):
+        bits += pixels * e["rect"][2] * e["rect"][3] * int(e["duration"]) * rates(e)[0]
+    audio = seconds * PCM_BYTES_PER_SECOND * AUDIO_STAGE_COPIES
+    return int((bits / 8 + audio + FIXED_OVERHEAD_BYTES) * SAFETY_FACTOR)
+
+
+def disk_preflight(root, seq, d, max_disk_mb, assets=None):
+    """Stop only when the render cannot fit; a free-space figure below the cache budget is reported, not fatal."""
+    need = estimate_render_bytes(seq, d, assets)
+    free = shutil.disk_usage(Path(root)).free
+    mb = lambda n: max(1, round(n / 1024**2))
+    require(free >= need, f"Not enough free disk for this render: it needs about {mb(need)} MB (estimate with margin) "
+            f"and {mb(free)} MB are free. Free some space, clear unused .framecut cache, or render a shorter or smaller preview.",
+            "resource_limit")
+    low = free < max_disk_mb * 1024**2
+    return {"status": "low_headroom" if low else "ok", "estimated_mb": mb(need), "free_mb": mb(free), "budget_mb": max_disk_mb,
+            "note": ("Free space is below the cache budget; this render fits, but later renders may need cache clearing."
+                     if low else "Free space covers the estimate and the cache budget.")}
+
+
 def render(project, root, deliverable_id, out_relative, mode="preview", timeout=600, max_disk_mb=2048):
     plan = compile_project(project, root, deliverable_id)
     seq, d = plan["sequence"], plan["deliverable"]
@@ -489,7 +552,8 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     output = confined_output(root, out_relative)
     require(not output.exists(), "Output directory already exists; use a new revision path")
     require(output != Path(root).resolve(), "Cannot overwrite project root")
-    require(max_disk_mb >= 64 and shutil.disk_usage(Path(root)).free >= max_disk_mb * 1024**2, "Insufficient free disk for requested budget", "resource_limit")
+    require(max_disk_mb >= 64, "Render disk budget must be at least 64 MB", "resource_limit")
+    disk = disk_preflight(root, seq, d, max_disk_mb, project["assets"])
     env = capabilities()
     from fc_effects import catalogue_info
     env["effect_catalogue_hash"] = catalogue_info()["catalogue_hash"]
@@ -563,7 +627,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                        "project_id": project["id"], "project_revision": project["revision"], "project_hash": fingerprint(project),
                        "deliverable": d, "sequence": seq["id"], "technical": checks, "warnings": plan["warnings"],
                        "visual_audio_review": {"status": "NOT_RUN", "note": "Inspect actual media and record scope; encoder success is not acceptance."},
-                       "cache_hits": cache.hits, "cache_built": cache.built, "elapsed_seconds": round(time.monotonic()-started, 3),
+                       "disk": disk, "cache_hits": cache.hits, "cache_built": cache.built, "elapsed_seconds": round(time.monotonic()-started, 3),
                        "environment": env, "files": {p.relative_to(work).as_posix(): file_hash(p) for p in work.rglob('*') if p.is_file()}}
             atomic_json(work / "receipt.json", receipt)
             require(not output.exists(), "Output created concurrently")
@@ -572,7 +636,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             validate(project, root, True)
             os.rename(work, output)
         return {"status": "render_complete", "output": out_relative, "receipt": f"{out_relative}/receipt.json", "cache_hits": cache.hits,
-                "cache_built": cache.built, "review_status": "NOT_RUN", "warnings": plan["warnings"]}
+                "cache_built": cache.built, "review_status": "NOT_RUN", "warnings": plan["warnings"], "disk": disk}
     finally:
         lock.unlink(missing_ok=True)
 

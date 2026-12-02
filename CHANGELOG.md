@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-02
+
+- FrameCut 0.1.17: the render disk check uses an estimate of what the render writes instead of a fixed 2 GiB floor.
+
 ## 2026-11-29
 
 - FrameCut 0.1.16: renders without libass when no text is burned in, `task-result` returns `framecore-task-result/1`, documentation drift from two audits fixed.
