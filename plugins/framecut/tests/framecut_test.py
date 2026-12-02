@@ -396,6 +396,42 @@ class Media(unittest.TestCase):
         with self.assertRaises(FrameCutError) as e: render(self.p,self.root,'wide','bad',max_disk_mb=1)
         self.assertEqual(e.exception.code,'resource_limit');self.assertFalse((self.root/'bad').exists())
 
+    def test_disk_gate_follows_the_real_estimate_not_the_budget(self):
+        # Audit K-2 (2026-12-02): a fixed 2 GiB free-space floor blocked small renders on cloud hosts.
+        import fc_render
+        need=fc_render.estimate_render_bytes(self.p['sequences'][0],self.p['deliverables'][0],self.p['assets'])
+        self.assertLess(need,256*1024**2)
+        real=shutil.disk_usage
+        def free(n): return lambda path: real(path)._replace(free=n)
+        try:
+            fc_render.shutil.disk_usage=free(need+1024**2)
+            result=render(self.p,self.root,'wide','low-headroom')
+            self.assertEqual(result['status'],'render_complete')
+            self.assertEqual(result['disk']['status'],'low_headroom')
+            self.assertEqual(read_json(self.root/'low-headroom/receipt.json')['disk']['status'],'low_headroom')
+            fc_render.shutil.disk_usage=free(need//2)
+            with self.assertRaises(FrameCutError) as e: render(self.p,self.root,'wide','too-small')
+            self.assertEqual(e.exception.code,'resource_limit');self.assertIn('MB',str(e.exception))
+            self.assertFalse((self.root/'too-small').exists())
+        finally:
+            fc_render.shutil.disk_usage=real
+
+    def test_disk_estimate_scales_with_frame_size_and_length(self):
+        import fc_render
+        seq=self.p['sequences'][0];small=fc_render.estimate_render_bytes(seq,{'width':320,'height':180})
+        hd=fc_render.estimate_render_bytes(seq,{'width':1080,'height':1920})
+        longer=fc_render.estimate_render_bytes(dict(seq,duration=600),{'width':1080,'height':1920})
+        self.assertLess(small,hd);self.assertLess(hd,longer)
+        # A 60 s vertical 1080p film must not need the old 2 GiB floor.
+        minute=fc_render.estimate_render_bytes(dict(seq,duration=1800,clips=[]),{'width':1080,'height':1920})
+        self.assertLess(minute,2*1024**3)
+        # A dense source raises its clip's estimate; the fixture's own probe gives a real rate.
+        self.assertIsNotNone(fc_render.source_bits_per_pixel(self.p['assets']['a']))
+        dense=copy.deepcopy(self.p['assets']);stream=next(s for s in dense['a']['probe']['streams'] if s['codec_type']=='video')
+        stream['bit_rate']='20000000'
+        self.assertLess(fc_render.estimate_render_bytes(seq,self.p['deliverables'][0],self.p['assets']),
+                        fc_render.estimate_render_bytes(seq,self.p['deliverables'][0],dense))
+
     def test_export_is_honest_and_legacy_preserved(self):
         result=export_edit(self.p,self.root,'main','export')
         self.assertTrue((self.root/'export/picture.edl').exists())
