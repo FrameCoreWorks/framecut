@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.19 (2026-12-03)
+
+- **Render receipt says whether loudness stayed linear** (owner OK 2026-12-03 for the loudness item of the 2026-11-30 motion research handover). The mix stage sets a deliverable's `lufs` with two-pass `loudnorm` and `linear=true`, but ffmpeg silently falls back to dynamic compression when the linear gain would break the -1.5 dBTP ceiling or the 11 LU range. The second pass now prints its JSON; `receipt.json` carries `technical.loudnorm_mode` (`linear`, `dynamic`, or null without a target or from an older cache), and `dynamic` adds the non-fatal warning `loudness_dynamic` (lower the mix peaks or the music, then render again). The delivery gate for any master, also one not rendered here, is Toolbox 1.19.0's `audio_gate.py master` (-14 LUFS, true peak <= -1 dBTP).
+- Evidence: new test `test_loudness_target_records_loudnorm_mode`; `python3 tools/check.py` in the Claude cloud sandbox. Real client footage `NOT_RUN`; Codex and ChatGPT Work `NOT_TESTED (by policy)`.
+
 ## 0.1.18 (2026-12-03)
 
 - **Readiness command in `capabilities.json`** (deep review of 2026-12-02, item 5). The shared contract `framecore-task.schema.json` requires `readiness_command` for every capability; FrameCut's entry had none, so a caller could not ask it whether the host is ready. It now names the existing offline probe `python3 skills/framecut/assets/framecut/framecut.py capabilities` (reports FFmpeg, FFprobe, filters, H.264/AAC and Pillow; installs nothing). `tools/check.py` now fails when a capability lacks a field the shared contract requires or when its readiness command names no packaged script.
