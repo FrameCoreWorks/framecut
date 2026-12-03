@@ -2,7 +2,7 @@
   "schema": "framecore-capabilities/1",
   "plugin": {
     "name": "framecut",
-    "version": "0.1.17"
+    "version": "0.1.18"
   },
   "entry_skill": "skills/framecut/SKILL.md",
   "contract_versions": [
@@ -17,6 +17,7 @@
       "id": "framecut",
       "kind": "built-in",
       "launcher": "skills/framecut/SKILL.md",
+      "readiness_command": "python3 skills/framecut/assets/framecut/framecut.py capabilities",
       "operations": [
         "brief",
         "analyze",

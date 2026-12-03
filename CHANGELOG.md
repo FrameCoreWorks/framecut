@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-03
+
+- FrameCut 0.1.18: `capabilities.json` names a readiness command, as the shared contract requires.
+
 ## 2026-12-02
 
 - FrameCut 0.1.17: the render disk check uses an estimate of what the render writes instead of a fixed 2 GiB floor.
