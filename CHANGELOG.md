@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-03
 
+- FrameCut 0.1.19: the render receipt records whether loudnorm stayed linear (`technical.loudnorm_mode`, warning `loudness_dynamic`).
 - FrameCut 0.1.18: `capabilities.json` names a readiness command, as the shared contract requires.
 
 ## 2026-12-02

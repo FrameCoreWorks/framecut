@@ -360,6 +360,17 @@ class Media(unittest.TestCase):
         rms=lambda values:math.sqrt(sum(v*v for v in values)/len(values))
         self.assertGreater(rms(samples[-10000:]),rms(samples[:10000])*10)
 
+    def test_loudness_target_records_loudnorm_mode(self):
+        from fc_render import loudnorm_mode
+        self.assertEqual(loudnorm_mode('x\n{\n "input_i" : "-20",\n "normalization_type" : "dynamic"\n}\n'),'dynamic')
+        self.assertIsNone(loudnorm_mode('no json'))
+        self.p['deliverables'][0]['lufs']=-14
+        render(self.p,self.root,'wide','loud')
+        receipt=read_json(self.root/'loud/receipt.json')
+        mode=receipt['technical']['loudnorm_mode']
+        self.assertIn(mode,('linear','dynamic'))
+        self.assertEqual(mode=='dynamic','loudness_dynamic' in {w['code'] for w in receipt['warnings']})
+
     def test_interrupted_job_recovery_is_guarded_by_snapshot(self):
         from fc_jobs import start,status,resume,folder
         self.p=commit_revision(self.root/'project.json',self.p,1,'fixture')

@@ -305,6 +305,12 @@ def duck_gain(intervals, amplitude, offset):
     return f"volume='1-(1-{amplitude})*({'+'.join(terms)})':eval=frame"
 
 
+def loudnorm_mode(log):
+    """normalization_type from the last loudnorm JSON block: "linear" or "dynamic" (silent compression), else None."""
+    blocks = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", log, re.S)
+    return json.loads(blocks[-1]).get("normalization_type") if blocks else None
+
+
 def soundtrack(root, project, seq, d, cache):
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
@@ -396,9 +402,16 @@ def soundtrack(root, project, seq, d, cache):
             if measured["input_i"] == "-inf":
                 os.replace(intermediate, out)  # Silence is reported as silence, never a measured target match.
             else:
-                params = f"loudnorm=I={target}:TP=-1.5:LRA=11:linear=true:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}"
-                ffmpeg(["-i", str(intermediate), "-af", params + f",aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}", "-c:a", "pcm_s24le", str(out)], cache.timeout)
-    return cache.stage("mix", settings, ".wav", build)
+                params = f"loudnorm=I={target}:TP=-1.5:LRA=11:linear=true:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:print_format=json"
+                # Default log level: loudnorm prints its JSON at info level; normalization_type says whether it stayed linear.
+                _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(intermediate), "-af", params + f",aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}", "-c:a", "pcm_s24le", str(out)], cache.timeout)
+                loudness["normalization_type"] = loudnorm_mode(log)
+    loudness = {}
+    path = cache.stage("mix", settings, ".wav", build)
+    sidecar = path.with_suffix(".loudnorm.json")
+    if loudness:
+        atomic_json(sidecar, loudness, overwrite=True)
+    return path
 
 
 def verify_video(path, seq, d, timeout=300):
@@ -608,6 +621,11 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             from fc_jobs import checkpoint
             checkpoint("verification")
             checks = verify_video(work / "video.mp4", seq, d, timeout)
+            mix_info = audio.with_suffix(".loudnorm.json")
+            checks["loudnorm_mode"] = read_json(mix_info).get("normalization_type") if mix_info.is_file() else None
+            if checks["loudnorm_mode"] == "dynamic":
+                plan["warnings"].append({"code": "loudness_dynamic", "message": "loudnorm fell back to dynamic compression to reach the target; "
+                                         "lower the mix peaks or the music, then render again to keep the dynamics"})
             subtitles = sidecars(plan["captions"], project.get("brief", {}).get("language", "en"))
             for ext in ("srt", "vtt"):
                 (work / f"captions.{ext}").write_text(subtitles[ext], encoding="utf-8")
