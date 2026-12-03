@@ -56,6 +56,12 @@ def main():
     require(caps['plugin'] == {'name': 'framecut', 'version': version}, 'capabilities.json identity differs')
     require(hashlib.sha256(files['contracts/framecore-task.schema.json']).hexdigest() == CONTRACT_SHA == caps['contract_schema']['sha256'],
             'Shared contract schema drifted from Studio, FrameMotion, Toolbox and Open Assets')
+    required = json.loads(files['contracts/framecore-task.schema.json'])['$defs']['capability']['required']
+    for cap in caps['capabilities']:
+        missing = [k for k in required if not cap.get(k)]
+        require(not missing, f'capabilities.json entry {cap.get("id")} lacks {missing} (shared contract)')
+        script = next((w for w in cap['readiness_command'].split() if w.endswith('.py')), None)
+        require(script and script in files, f'readiness_command of {cap["id"]} names no packaged script')
     skills = sorted(p for p in files if p.endswith('/SKILL.md') and p.startswith('skills/'))
     require(skills == ['skills/framecut/SKILL.md'], f'Exactly one skill expected, found {skills}')
     meta = frontmatter(files['skills/framecut/SKILL.md'].decode())

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.18 (2026-12-03)
+
+- **Readiness command in `capabilities.json`** (deep review of 2026-12-02, item 5). The shared contract `framecore-task.schema.json` requires `readiness_command` for every capability; FrameCut's entry had none, so a caller could not ask it whether the host is ready. It now names the existing offline probe `python3 skills/framecut/assets/framecut/framecut.py capabilities` (reports FFmpeg, FFprobe, filters, H.264/AAC and Pillow; installs nothing). `tools/check.py` now fails when a capability lacks a field the shared contract requires or when its readiness command names no packaged script.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox (the new check failed before the fix); Codex and ChatGPT Work `NOT_TESTED (by policy)`.
+
 ## 0.1.17 (2026-12-02)
 
 - **Render disk check follows the real need** (deep review K-2, 2026-12-02). `render` refused to start unless 2 GiB were free (the default `max_disk_mb` cache budget was also used as a free-space floor), so even a few-second preview failed on a small cloud disk. Now `fc_render.estimate_render_bytes` estimates what one render writes from the deliverable size, the length, each clip's own source bit rate (CRF 16 yuv444p cache stages, the assembly, the delivery), overlays, 24-bit audio stages and fixed overhead, with a 1.5 x margin; a 60 s 1080x1920 film from 16 Mbit/s phone footage comes to about 1.4 GB. `render` stops with `resource_limit` only when free space is below that estimate, naming both figures in MB; when free space is below the budget but covers the estimate, the render goes ahead and the result and `receipt.json` carry `disk.status: "low_headroom"` with a note. `max_disk_mb` remains the cache budget (at least 64 MB). Two new tests: the gate passes a render with headroom below the budget and stops one below the estimate without publishing, and the estimate grows with frame size, length and source bit rate.
