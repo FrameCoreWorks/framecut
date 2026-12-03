@@ -1,6 +1,7 @@
 """Editor-craft additions to FrameCut: transition styles, audio micro-fades at hard cuts, a silence cut plan and a beat grid."""
 import array
 import copy
+import json
 import math
 import shutil
 import sys
@@ -15,7 +16,8 @@ from fc_core import FrameCutError, apply_operations, validate  # noqa: E402
 from fc_media import ffmpeg, ingest  # noqa: E402
 from fc_render import render  # noqa: E402
 from fc_board import preview_frame  # noqa: E402
-from fc_editor import beat_grid, plan_silence_cuts  # noqa: E402
+from fc_editor import audible_end, beat_grid, plan_music_backtime, plan_silence_cuts  # noqa: E402
+from fc_qa import frame_plan, qa_frames  # noqa: E402
 from framecut import project_init  # noqa: E402
 
 
@@ -161,6 +163,113 @@ class Media(unittest.TestCase):
         grid = beat_grid(self.root / 'tone.wav')
         self.assertLess(grid['confidence'], 0.3)
         self.assertTrue(grid['warnings'][0].startswith('low_confidence'))
+
+
+def with_music(seconds=20):
+    p = synthetic()
+    p['assets']['m'] = {'path': 'm.wav', 'sha256': 'b' * 64, 'kind': 'audio',
+                        'probe': {'time_base': '1/48000', 'clock': {'num': 1, 'den': 48000}, 'start_pts': 0, 'duration': seconds, 'has_audio': True}}
+    return p
+
+
+class Backtime(unittest.TestCase):
+    """Back-timing (owner OK 2026-12-03): the track's real ending lands on the chosen frame; the head is cut instead."""
+
+    def test_ending_lands_on_the_last_frame(self):
+        p = with_music(20)
+        plan = plan_music_backtime(p, 'main', 'm', ending=18.5)
+        e = plan['event']
+        self.assertEqual((e['start'], e['duration']), (0, 300))
+        # Track time played on the last frame boundary = head + 10 s = the ending.
+        self.assertAlmostEqual(e['source_in'] / 48000 + 300 / 30, 18.5, places=4)
+        self.assertAlmostEqual(plan['head_cut_seconds'], 8.5, places=4)
+        self.assertNotIn('fade', e)  # the ending never fades
+        self.assertEqual(e['keyframes']['gain_db'][-1], {'frame': 15, 'value': 0})  # 0.5 s ramp on an off-beat entry
+        self.assertTrue(any(w.startswith('entry_not_on_beat') for w in plan['warnings']))
+        validate(apply_operations(p, plan['operations'])[0])
+
+    def test_entry_moves_to_the_next_beat_keeping_its_attack(self):
+        p = with_music(20)
+        beats = {'beats': [i * 0.5 + 0.25 for i in range(40)]}
+        plan = plan_music_backtime(p, 'main', 'm', ending=18.5, beats=beats)
+        head = plan['head_cut_seconds']
+        self.assertEqual(plan['entry_beat_seconds'], 8.75)
+        self.assertTrue(8.75 - 1 / 30 < head <= 8.75)  # at most one frame before the beat
+        self.assertAlmostEqual(head + (300 - plan['entry_frame']) / 30, 18.5, places=4)
+        self.assertEqual(plan['fade_in_frames'], 3)
+
+    def test_short_track_starts_late_and_says_so(self):
+        p = with_music(6)
+        plan = plan_music_backtime(p, 'main', 'm', ending=6)
+        self.assertEqual(plan['entry_frame'], 120)
+        self.assertEqual(plan['fade_in_frames'], 0)
+        self.assertTrue(any(w.startswith('music_shorter_than_slot') for w in plan['warnings']))
+
+    def test_land_at_a_hit_lets_the_tail_ring_into_the_rest(self):
+        p = with_music(20)
+        plan = plan_music_backtime(p, 'main', 'm', ending=18.5, end_frame=240, land_at=17.5)
+        self.assertEqual(plan['event']['start'] + plan['event']['duration'], 270)
+        self.assertAlmostEqual(plan['head_cut_seconds'] + 240 / 30, 17.5, places=4)
+
+    def test_replaces_its_own_event_and_flags_other_music(self):
+        p = with_music(20)
+        p['sequences'][0]['audio'] = [{'id': 'music', 'asset': 'm', 'start': 0, 'duration': 30, 'bus': 'music'},
+                                      {'id': 'bed', 'asset': 'm', 'start': 100, 'duration': 30, 'bus': 'music'}]
+        plan = plan_music_backtime(p, 'main', 'm', ending=18.5)
+        self.assertEqual([a['id'] for a in plan['operations'][0]['value']], ['bed', 'music'])
+        self.assertTrue(any(w.startswith('music_overlap: bed') for w in plan['warnings']))
+
+
+class DenseFrames(unittest.TestCase):
+    """Dense QA frames (owner OK 2026-12-03): a 0.5 s grid plus every frame within 0.5 s of each join."""
+
+    def test_plan_covers_grid_and_every_frame_around_joins(self):
+        seq = {'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 150, 'clips': [
+            {'id': 'a', 'start': 0, 'duration': 60}, {'id': 'b', 'start': 60, 'duration': 45},
+            {'id': 'c', 'start': 95, 'duration': 55, 'transition': 10}]}
+        plan = frame_plan(seq)
+        self.assertEqual(plan['grid'][:3], [0, 15, 30])
+        self.assertEqual(plan['grid'][-1], 149)
+        kinds = [[m['kind'] for m in w['marks']] for w in plan['windows']]
+        self.assertEqual(kinds, [['opening'], ['cut'], ['transition'], ['ending']])
+        cut = plan['windows'][1]
+        self.assertEqual((cut['from'], cut['to']), (45, 75))
+        self.assertEqual(cut['frames'], list(range(45, 76)))
+        self.assertEqual((plan['windows'][2]['from'], plan['windows'][2]['to']), (80, 119))
+
+    def test_frames_come_from_the_render_in_order(self):
+        from PIL import Image, ImageChops, ImageStat
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=5', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(root / 'source.mp4')])
+        p = project_init(root / 'project.json', 'test')
+        p['assets']['a'] = ingest(root, 'source.mp4', 'a')
+        p['deliverables'] = [{'id': 'wide', 'sequence': 'main', 'width': 160, 'height': 90}]
+        p['authorization'] = 'Synthetic local regression render'
+        p['sequences'] = [{'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 60, 'clips': [
+            {'id': 'one', 'asset': 'a', 'start': 0, 'duration': 30, 'source_in': 0},
+            {'id': 'two', 'asset': 'a', 'start': 30, 'duration': 30, 'source_in': 61440}]}]
+        render(p, root, 'wide', 'r1')
+        result = qa_frames(p, root, 'r1', 'qa1')
+        manifest = json.loads((root / 'qa1/qa-frames.json').read_text())
+        self.assertEqual(result['frames'], 60)  # 2 s film: every frame sits in a window
+        self.assertTrue(all((root / 'qa1' / s).is_file() for s in manifest['grid']['sheets']))
+        def gap(n):  # mean difference between the extracted f000030 and decoded frame n
+            ffmpeg(['-i', str(root / 'r1/video.mp4'), '-vf', f"select='eq(n,{n})'", '-frames:v', '1', str(root / f'n{n}.png')])
+            with Image.open(root / 'qa1/frames/f000030.jpg') as a, Image.open(root / f'n{n}.png') as b:
+                return ImageStat.Stat(ImageChops.difference(a.convert('L'), b.convert('L'))).mean[0]
+        self.assertLess(gap(30), min(gap(29), gap(31)))  # the first frame after the cut, not a neighbour
+        with self.assertRaises(FrameCutError):
+            qa_frames(p, root, 'r1', 'qa1')
+
+    def test_audible_end_skips_trailing_silence(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'tail.wav'
+        ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-af', 'apad=pad_dur=2', str(path)])
+        self.assertAlmostEqual(audible_end(path), 3.0, delta=0.02)
 
 
 if __name__ == '__main__':
