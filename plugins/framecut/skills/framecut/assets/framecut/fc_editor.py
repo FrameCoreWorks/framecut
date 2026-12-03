@@ -6,7 +6,7 @@ import math
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_core import apply_operations, event_start, integer, ratio, require, span_seconds
+from fc_core import FrameCutError, apply_operations, event_start, integer, ratio, require, span_seconds
 
 
 def _frame_of(clip, rel_start, seconds, fps):
@@ -187,3 +187,87 @@ def beat_grid(path, fps=None, max_seconds=900, min_bpm=60, max_bpm=200, timeout=
         result["fps"] = str(rate_fps)
         result["beat_frames"] = [int(round(Fraction(str(b)) * rate_fps)) for b in beats]
     return result
+
+
+def audible_end(path, threshold_db=-50, max_seconds=1200, timeout=300):
+    """Seconds from the file's start to the end of its last sound above threshold_db (10 ms blocks): the track's real ending,
+    without trailing digital silence."""
+    rate, block = 11025, 110
+    samples = _decode(path, rate, max_seconds, timeout)
+    require(len(samples) > block, "The music file has no decodable audio")
+    limit = (32768 * 10 ** (threshold_db / 20)) ** 2
+    for k in range(len(samples) // block - 1, -1, -1):
+        chunk = samples[k * block:(k + 1) * block]
+        if sum(v * v for v in chunk) / block > limit:
+            return round((k + 1) * block / rate, 4)
+    raise FrameCutError("invalid_input", f"No sound above {threshold_db} dBFS in the music file")
+
+
+def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, start_frame=0, land_at=None, beats=None,
+                        fade_in_frames=None, event_id="music", gain_db=0):
+    """Back-time a music track: start it early enough (cutting its head) that its real ending lands on end_frame.
+
+    `ending` is the track's audible end in seconds (from audible_end); `land_at` is the moment of the track to land on
+    end_frame (default: the ending itself, so the last sound stops on that frame; pass the final hit to let the tail ring on).
+    With a beat grid the entry moves to the next beat (at most one frame early, so its attack is kept). The head is
+    cut, so the entry gets a short gain ramp; the ending never fades. Returns a plan and one set_audio operation to review."""
+    seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
+    require(seq is not None, "Unknown sequence")
+    asset = project["assets"].get(asset_id)
+    require(asset is not None and asset["probe"].get("has_audio"), "The music asset has no audio stream")
+    fps = ratio(seq["fps"])
+    end_frame = seq["duration"] if end_frame is None else integer(end_frame, "end frame", 1, seq["duration"])
+    integer(start_frame, "start frame", 0, end_frame - 1)
+    ending = Fraction(str(ending))
+    land = ending if land_at is None else Fraction(str(land_at))
+    require(0 < land <= ending, "--land-at must be inside the track, at or before its audible end")
+    warnings, snapped = [], None
+    # The entry frame for a given point of the track: the track time t plays at timeline frame end_frame - (land - t) * fps.
+    whole = end_frame - math.floor(land * fps) > start_frame  # the whole track fits: it starts at its own beginning
+    start = end_frame - math.floor(land * fps) if whole else start_frame
+    head = land - Fraction(end_frame - start) / fps
+    if beats is not None and not whole:
+        candidates = [b for b in (Fraction(str(v)) for v in beats["beats"]) if b < land
+                      and end_frame - math.ceil((land - b) * fps) >= start]
+        if candidates:
+            snapped = candidates[0]
+            start = end_frame - math.ceil((land - snapped) * fps)
+            head = land - Fraction(end_frame - start) / fps
+            if Fraction(start - start_frame) / fps > 2:
+                warnings.append(f"beat_shift: the entry moved {float(Fraction(start - start_frame) / fps):.2f} s later to reach a beat; "
+                                "listen, or pass a lower --start-frame")
+        else:
+            warnings.append("no_beat: no beat left between the entry and the landing point; the entry is not on a beat")
+    if not whole and beats is None:
+        warnings.append("entry_not_on_beat: without --beats the track enters mid-bar; run `beats` and pass it, then listen to the entry")
+    if whole:
+        warnings.append(f"music_shorter_than_slot: no music from frame {start_frame} to {start}; extend the track by whole bars, "
+                            "loop a phrase or start the picture later")
+    tail = ending - land
+    event_end = min(seq["duration"], end_frame + math.ceil(tail * fps))
+    duration = event_end - start
+    tb, origin = Fraction(asset["probe"]["time_base"]), Fraction(asset["probe"]["start_pts"]) * Fraction(asset["probe"]["time_base"])
+    source_in = round((max(head, Fraction(0)) + origin) / tb)
+    if fade_in_frames is None:
+        fade_in_frames = 0 if whole else max(1, round(fps / 10)) if snapped is not None else round(fps / 2)
+    fade_in_frames = integer(fade_in_frames, "fade-in frames", 0, max(0, duration - 1))
+    event = {"id": event_id, "asset": asset_id, "start": start, "duration": duration, "source_in": source_in, "bus": "music",
+             "note": f"Back-timed: track {float(land):.3f} s lands on frame {end_frame}; head cut {float(max(head, 0)):.3f} s."}
+    if gain_db:
+        event["gain_db"] = gain_db
+    if fade_in_frames:
+        event["keyframes"] = {"gain_db": [{"frame": 0, "value": -40, "easing": "smooth"}, {"frame": fade_in_frames, "value": 0}]}
+    audio = [e for e in seq.get("audio", []) if e["id"] != event_id]
+    for other in audio:
+        if other.get("bus") == "music" and other.get("start", 0) < event_end and other.get("start", 0) + other["duration"] > start:
+            warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
+    operation = {"op": "set_audio", "sequence": sequence_id, "value": [*audio, event]}
+    apply_operations(project, [operation])  # validates the event against the asset (handles, PTS, bus)
+    return {"status": "backtime_plan", "sequence": sequence_id, "asset": asset_id, "event": event,
+            "entry_frame": start, "landing_frame": end_frame, "track_landing_seconds": float(land), "track_ending_seconds": float(ending),
+            "head_cut_seconds": float(max(head, Fraction(0))), "entry_beat_seconds": float(snapped) if snapped is not None else None,
+            "fade_in_frames": fade_in_frames, "warnings": warnings, "operations": [operation],
+            "limitations": ["The ending is the last sound above the threshold; a long reverb tail can make it later than the final hit "
+                            "(pass --land-at with the hit time).",
+                            "Bars and downbeats are not detected: check that the entry sits on a bar's first beat by ear.",
+                            "A cut inside the track (removing bars to fit) is not planned here; split the music by hand on a downbeat."]}

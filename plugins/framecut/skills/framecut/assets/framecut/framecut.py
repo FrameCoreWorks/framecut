@@ -149,16 +149,16 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats", "task-result"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats", "backtime-music", "qa-frames", "task-result"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "transcribe", "propose", "attach-motion", "beats"):
+        if name in ("ingest", "analyze", "import-transcript", "align-script", "transcribe", "propose", "attach-motion", "beats", "backtime-music"):
             q.add_argument("--asset", required=True)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "beats"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "beats", "backtime-music", "qa-frames"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -196,6 +196,22 @@ def main(argv=None):
             q.add_argument("--min-cut", type=int, default=6, help="Shorter silences stay")
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operations to review and apply")
         if name == "beats": q.add_argument("--fps", help="Rational num/den for beat frame numbers")
+        if name == "backtime-music":
+            q.add_argument("--sequence", required=True)
+            q.add_argument("--ops-out", required=True, help="New project-relative path for the operation to review and apply")
+            q.add_argument("--end-frame", type=int, help="Timeline frame the track's ending lands on (default: the sequence end)")
+            q.add_argument("--start-frame", type=int, default=0, help="Earliest frame the music may start")
+            q.add_argument("--land-at", type=float, help="Moment of the track (seconds) to land on --end-frame, such as the final hit; default its audible end")
+            q.add_argument("--beats", help="Beat grid JSON from `beats` for this asset: the entry moves to a beat")
+            q.add_argument("--fade-in-frames", type=int, help="Gain ramp on the cut entry (default: 3 frames on a beat, 0.5 s otherwise)")
+            q.add_argument("--id", default="music", help="Audio event ID (an existing event with this ID is replaced)")
+            q.add_argument("--gain-db", type=float, default=0.0)
+            q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
+        if name == "qa-frames":
+            q.add_argument("--bundle", required=True)
+            q.add_argument("--every", type=float, default=0.5, help="Grid spacing over the whole film, seconds")
+            q.add_argument("--window", type=float, default=0.5, help="Seconds before and after each cut and transition with every frame")
+            q.add_argument("--step", type=int, default=1, help="Frame step inside a window (1 = every frame)")
         if name == "task-result":
             q.add_argument("--bundle", required=True); q.add_argument("--out", required=True, help="New project-relative path for the framecore-task-result/1 JSON")
             q.add_argument("--request", help="The framecore-task-request/1 the caller sent; the result answers it"); q.add_argument("--host")
@@ -265,6 +281,27 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), grid)
                 result = {k: grid[k] for k in ("status", "bpm", "confidence", "analyzed_seconds")}
                 result.update(beats=len(grid["beats"]), path=args.out)
+            elif cmd == "backtime-music":
+                from fc_editor import audible_end, plan_music_backtime
+                asset = project["assets"][args.asset]
+                require(asset["probe"].get("has_audio"), "This asset has no audio stream")
+                source = confined(root, asset["path"], True)
+                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
+                require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
+                grid = None
+                if args.beats:
+                    grid = read_json(confined(root, args.beats, True))
+                    require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
+                ending = audible_end(source, args.threshold_db)
+                plan = plan_music_backtime(project, args.sequence, args.asset, ending, args.end_frame, args.start_frame, args.land_at, grid,
+                                           args.fade_in_frames, args.id, args.gain_db)
+                atomic_json(confined_output(root, args.ops_out), plan["operations"])
+                atomic_json(confined_output(root, args.out), plan)
+                result = {k: plan[k] for k in ("status", "entry_frame", "landing_frame", "head_cut_seconds", "entry_beat_seconds", "fade_in_frames", "warnings")}
+                result.update(plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then listen to the entry and the ending")
+            elif cmd == "qa-frames":
+                from fc_qa import qa_frames
+                result = qa_frames(project, root, args.bundle, args.out, args.every, args.window, args.step)
             elif cmd == "apply":
                 require(project["revision"] == args.base_revision, "Project revision changed", "stale_revision")
                 candidate, invalidated = apply_operations(project, read_json(args.ops))
