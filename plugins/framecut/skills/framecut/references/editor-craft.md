@@ -145,8 +145,8 @@ The hard cut is the default. Every other transition means something; use it for 
 | Dip to white | Memory, flash, a bright reveal | 6 to 20 frames | `dip_white` |
 | Wipe | Stylised or retro chapter change | 8 to 20 frames | `wipe_left|right|up|down` |
 | Slide, push | Energetic change of place or topic, list steps | 8 to 20 frames | `slide_left|right|up|down` |
-| Whip pan | Energy, a change of place matched to camera motion | 6 to 12 frames | a short `slide` in the direction of motion plus a whoosh; for a real motion blur, build it in Motion Graphics |
-| Zoom, spin, glitch, light leak | Trend, music and social formats, motivated by a beat or a sound | 6 to 15 frames | Motion Graphics builds it as a clip; FrameCut places it |
+| Whip pan | Energy, a change of place matched to camera motion | 6 to 12 frames | a short `slide` in the direction of motion plus a whoosh; for a real motion blur, build it in FrameMotion |
+| Zoom, spin, glitch, light leak | Trend, music and social formats, motivated by a beat or a sound | 6 to 15 frames | FrameMotion builds it as a clip; FrameCut places it |
 | Match cut | Ideas linked by shape or movement | 0 | a hard cut planned on the storyboard |
 
 Too many dissolves and decorative transitions are the clearest sign of an amateur edit. A transition needs handles on both clips; FrameCut refuses one without them.

@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-07
+
+- FrameCut 0.1.21: orchestration fixes: the renderer copy matches FrameMotion 0.16.1 (BT.709 export, glyph check), offers of other plugins install from the marketplace FrameCut came from, and FrameMotion is named instead of "Motion Graphics". See the [handover](docs/handover-2026-12-07.md).
+
 ## 2026-12-03
 
 - FrameCut 0.1.20: dense QA frames around every cut (`qa-frames`) and back-timed music (`backtime-music`).
