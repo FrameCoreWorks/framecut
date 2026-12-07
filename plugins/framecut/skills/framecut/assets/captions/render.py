@@ -3,7 +3,7 @@
 
 A Python port of the scene engine (../motion-scenes/motion-scenes.mjs): the same scene kinds,
 params, easings, holds, exits, captions and formats, drawn with Pillow and encoded by ffmpeg
-(H.264, yuv420p, no audio). Every visual value comes from the contract, so the same script and
+(H.264, yuv420p, BT.709, no audio). Every visual value comes from the contract, so the same script and
 the same fonts give the same frames for the same contract, and a revision changes only what its
 contract changes. Requires Python 3.8+, Pillow and an ffmpeg executable (on PATH or from the
 imageio-ffmpeg package); without ffmpeg it can still write stills.
@@ -14,7 +14,7 @@ imageio-ffmpeg package); without ffmpeg it can still write stills.
   python render.py video.motion.json video-9x16.mp4 --format 9x16 --font MyFont-Regular.ttf --font-bold MyFont-Bold.ttf
   python render.py video.motion.json video.mp4 --blur 8
   python render.py video.motion.json --check-dir phone-check --stills-width 360
-  python render.py video.motion.json video.mp4 --font-dir path/to/skills/pipeline-core/assets/fonts
+  python render.py video.motion.json video.mp4 --font-dir path/to/fonts
 
 Fonts: a contract may declare its faces in "fonts" ([{family, weight, file or data}]); the renderer then uses those
 files with the browser's weight matching, so the player and the MP4 set the same type. A "file" is looked up next to
@@ -567,11 +567,28 @@ def wrap(text, font, width):
 
 
 _CMAPS = {}
+# How the last glyph check ran: 'fonttools' (the font's character map) or 'pillow' (each character's outline compared
+# with the font's empty-box glyph, used when fontTools is not installed). Reported in the render summary.
+GLYPH_CHECK = {'method': None}
+_NOTDEF_PROBE = '\U0010FFFD'  # a private-use code point that no font maps: it draws the font's .notdef glyph
+
+
+def _pillow_missing(font, chars):
+    """Characters that Pillow draws with the font's .notdef glyph (the empty box), compared outline to outline."""
+    def outline(ch):
+        mask = font.getmask(ch)
+        return mask.size, bytes(mask)
+    try:
+        notdef = outline(_NOTDEF_PROBE)
+    except Exception:
+        return None
+    return {ch for ch in chars if outline(ch) == notdef}
 
 
 def missing_glyphs(font, text):
     """Characters of `text` that the font file cannot draw (they would render as empty boxes). Spaces and format
-    characters are skipped. Without fontTools the check is skipped and returns an empty list (UNKNOWN, not a pass)."""
+    characters are skipped. With fontTools the font's character map decides; without it each character's outline is
+    compared with the font's .notdef glyph through Pillow, so the gate still runs and the summary names the method."""
     source = getattr(font, 'path', None)
     key = source if isinstance(source, str) else id(source)
     if key not in _CMAPS:
@@ -585,9 +602,17 @@ def missing_glyphs(font, text):
         except Exception:
             _CMAPS[key] = None
     cmap = _CMAPS[key]
-    if cmap is None:
+    chars = {ch for ch in text if unicodedata.category(ch)[0] not in 'ZC'}
+    if cmap is not None:
+        GLYPH_CHECK['method'] = 'fonttools'
+        return sorted(ch for ch in chars if ord(ch) not in cmap)
+    absent = _pillow_missing(font, chars)
+    if absent is None:
+        GLYPH_CHECK['method'] = 'NOT_RUN'
         return []
-    return sorted({ch for ch in text if unicodedata.category(ch)[0] not in 'ZC' and ord(ch) not in cmap})
+    if GLYPH_CHECK['method'] != 'NOT_RUN':
+        GLYPH_CHECK['method'] = 'pillow'
+    return sorted(absent)
 
 
 class TextBlock:
@@ -1460,8 +1485,11 @@ def encode(renderer, out, crf, blur=1):
         raise RuntimeError('H.264 in yuv420p needs an even width and height')
     fps = score['fps']
     command = [ffmpeg, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f"{score['width']}x{score['height']}",
-               '-r', f"{fps['num']}/{fps['den']}", '-i', '-', '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', str(crf),
-               '-preset', 'medium', '-movflags', '+faststart', out]
+               '-r', f"{fps['num']}/{fps['den']}", '-i', '-', '-an',
+               # RGB to BT.709 in limited range, tagged as such, so players and editors (FrameCut) read the colours right.
+               '-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+               '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+               '-crf', str(crf), '-preset', 'medium', '-movflags', '+faststart', out]
     process = subprocess.Popen(command, stdin=subprocess.PIPE)
     try:
         for n in range(score['totalFrames']):
@@ -1517,6 +1545,10 @@ def main(argv=None):
     summary = {'renderer': RENDERER, 'format': score.get('format', 'base'), 'width': score['width'], 'height': score['height'],
                'fps': score['fps'], 'frames': score['totalFrames'], 'blur': args.blur, 'fonts': renderer.fonts.paths, 'stills': [],
                'player': player_link(original)}
+    summary['glyph_check'] = GLYPH_CHECK['method'] or 'no_text'
+    if GLYPH_CHECK['method'] == 'NOT_RUN':
+        sys.stderr.write('The glyph check could not run (no fontTools and the font gives no outline); missing characters '
+                         'may render as empty boxes. Install fontTools (pip install fonttools).\n')
     family = (tokens(score).get('fontFamily') or 'sans-serif').lower()
     if any(os.path.basename(str(p)).lower().startswith('dejavu') for p in renderer.fonts.paths.values()) and any(n in family for n in ('arial', 'helvetica', 'sans-serif')):
         # DejaVu Sans is about 10 % wider than Arial: a layout planned for Arial can overflow; install a metric-compatible face.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.21 (2026-12-07)
+
+Owner request 2026-12-07 ("stwórz prawidłową orkiestrację między głównym pluginem, FrameMotion i FrameCut"): fixes from an audit of the Studio, FrameMotion and FrameCut handoffs on main.
+
+- **Renderer copy (`assets/captions/render.py`)** refreshed to FrameMotion 0.16.1's bytes: caption burn-in now gets FrameMotion's glyph check without fontTools (Pillow outline comparison) and an H.264 export converted and tagged as BT.709 in limited range, like FrameCut's own renders. Before: an older copy (Studio 1.178.1) with untagged BT.601 output; after: byte-identical with FrameMotion, hash recorded in the captions README.
+- **One installation route for the other plugins (`references/companion-plugins.md`):** the offer to add FrameMotion, Toolbox, Open Assets or Creative Studio always named each plugin's own marketplace and said Studio needed three more marketplaces first, which next to Studio's single `framecore-works` marketplace installed a second copy. Now it installs from the marketplace FrameCut came from, Toolbox catalog entries from Toolbox's marketplace, as `INSTALL.md` already said.
+- The old owner name "Motion Graphics" is now FrameMotion in `references/data-motion-and-feedback.md`, `references/editor-craft.md`, `assets/framecut/fc_render.py` and the captions README.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox. Codex and ChatGPT Work untested there by policy.
+
 ## 0.1.20 (2026-12-03)
 
 - **Dense QA frames** (owner's OK 2026-12-03 for the Blind Eye "dense windows" item). New `framecut.py qa-frames <project> --bundle <render> --out <folder>` decodes frames from the delivered `video.mp4` (checked against the receipt and the current revision): a grid every 0.5 s over the whole film plus every frame within 0.5 s of each hard cut, transition, gap, the opening and the ending, in one FFmpeg pass. It writes the frames (720 px long side), labelled contact sheets per window and for the grid through the bundled board composer (frame number, time, the join marked on its frame) and `qa-frames.json` with hashes; `--every`, `--window` and `--step` change the density, at most 4,000 frames. Extraction is not a review: `SKILL.md`'s final-review step and `layered-work.md` (layer 8) say to look at every sheet before recording `review`.

@@ -11,7 +11,7 @@ python captions.py contract captions.srt video.motion.json --out video-r2.motion
 python captions.py burn video.mp4 captions.srt --out video-captioned.mp4
 ```
 
-`check`, `convert`, `build` and `contract` need only Python 3.8 or newer. `burn` also needs Pillow and ffmpeg with ffprobe, and the motion renderer (FrameMotion: `skills/framemotion/assets/motion-render/README.md`) (`render.py`), which it finds in the Motion Graphics or next to `captions.py`; copy both into a sandbox. Every command refuses to overwrite a file. Exit codes: 0 without errors, 1 with errors, 2 when an input cannot be read or a tool is missing.
+`check`, `convert`, `build` and `contract` need only Python 3.8 or newer. `burn` also needs Pillow and ffmpeg with ffprobe, and the motion renderer (FrameMotion: `skills/framemotion/assets/motion-render/README.md`) (`render.py`), which sits next to `captions.py`; copy both into a sandbox. Every command refuses to overwrite a file. Exit codes: 0 without errors, 1 with errors, 2 when an input cannot be read or a tool is missing.
 
 ## Profiles
 
@@ -42,10 +42,10 @@ Use `python captions.py contract words.json video.motion.json --words --out vide
 
 ## Renderer copy
 
-`render.py` next to `captions.py` is a copy of FrameMotion's motion renderer; `burn` draws captions with it, so caption burn-in needs no other plugin. The copy reads FrameCut's bundled fonts (`../fonts`), the only change from its source. FrameCut is the owner of `captions.py`; FrameMotion keeps its own hashed copy of it.
+`render.py` next to `captions.py` is a byte-identical copy of FrameMotion's motion renderer; `burn` draws captions with it, so caption burn-in needs no other plugin. It finds the bundled fonts at `../fonts`, which is FrameCut's font folder here. It encodes H.264 converted and tagged as BT.709 (limited range) since FrameMotion 0.16.1. FrameCut is the owner of `captions.py`; FrameMotion keeps its own hashed copy of it. Refresh this copy only together with FrameMotion's release and this table.
 
 | File | Source | Source SHA-256 | This copy SHA-256 |
 | --- | --- | --- | --- |
-| `render.py` | Creative Studio 1.178.1 (main `bc3724ea`), `skills/caption-studio/assets/captions/render.py`, itself a byte-identical copy of the motion renderer of Studio 1.177.0 | `6d88b7b2ddaf50afb768f41bbdbfd499e03b0ad5755cecf8b6ac882fb030310d` | `5fa6107b779dab769609956d1014b631a4b3d7a3d4c3c3a5f1d65dc99f1ccb25` |
+| `render.py` | FrameMotion 0.16.1, `skills/framemotion/assets/motion-render/render.py` (earlier: Creative Studio 1.178.1 `skills/caption-studio/assets/captions/render.py`) | `4653b0a83753727f699813e933fe9f4afd550cf0ccea91c146508654f3c5364a` | `4653b0a83753727f699813e933fe9f4afd550cf0ccea91c146508654f3c5364a` |
 
 A repository check compares the copy with the recorded hash.
