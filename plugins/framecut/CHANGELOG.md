@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.22 (2026-12-07)
+
+Same owner request as 0.1.21. Collaboration tests in Claude showed that a plugin used alone routes by its skill description before reading `SKILL.md`.
+
+- **Skill description:** adds "Designed motion pieces come from FrameMotion.", the counterpart of FrameMotion 0.16.2's "editing footage (FrameCut)", so either plugin alone names the other for the other half of a mixed film.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox; the collaboration prompts are in the handover. Codex and ChatGPT Work untested there by policy.
+
 ## 0.1.21 (2026-12-07)
 
 Owner request 2026-12-07 ("stwórz prawidłową orkiestrację między głównym pluginem, FrameMotion i FrameCut"): fixes from an audit of the Studio, FrameMotion and FrameCut handoffs on main.

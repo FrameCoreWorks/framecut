@@ -1,6 +1,6 @@
 ---
 name: framecut
-description: "FrameCut: video editing from footage to a delivered film: interview, analyze, transcribe, cut, caption, mix and render highlights, full films and mixed footage/motion, with a storyboard before the final render, captions and subtitles (SRT/VTT, burn-in, caption QA) and EDL/OTIO handoff to an editor. Works standalone or as Creative Studio's editing companion. Not for generator prompts."
+description: "FrameCut: video editing from footage to a delivered film: interview, analyze, transcribe, cut, caption, mix and render highlights, full films and mixed footage/motion, with a storyboard before the final render, captions and subtitles (SRT/VTT, burn-in, caption QA) and EDL/OTIO handoff to an editor. Works standalone or as Creative Studio's editing companion. Designed motion pieces come from FrameMotion. Not for generator prompts."
 ---
 
 # FrameCut
