@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.24 (2026-12-08)
+
+Owner request 2026-12-08 (Kamil: creators drop meme reaction clips into their edits; decision card "Vlipsy przez MCP + własne wstawki"). Before: FrameCut had no guidance for a reaction beat and no rule for famous reaction clips or their rights.
+
+- **New reference `references/meme-and-reaction-clips.md`:** native reaction moves (zoom punch, shake, freeze, speed ramp) with values, FrameMotion's drawn meme inserts placed as alpha overlays through `motion-request`, and famous reaction clips from the user or a connected Vlipsy MCP (`https://mcp.vlipsy.com/mcp`), never downloaded from the website. The user hears about Vlipsy once, at the moment of need, never at installation; a declined offer is not repeated; client and ad work gets one licence sentence; every third-party clip is ingested with `--rights "third-party, not licensed (user's choice)"` and its provenance. The same rule is in FrameMotion 0.18.0 and Creative Studio.
+- **`SKILL.md`** routes meme and reaction beats to the reference; **companion plugins** list FrameMotion's `meme-inserts` engine.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox. Fresh-client behaviour `NOT_RUN`. Codex and ChatGPT Work untested there by policy.
+
 ## 0.1.23 (2026-12-08)
 
 Owner request 2026-12-08 ("Wprowadź to kompendium do repo i wtyczki Creative Studio (creative-music-video-director i FrameCut). Zachowaj atrybucję vidmoat (CC-BY-4.0)").
