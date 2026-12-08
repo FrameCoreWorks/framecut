@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.23 (2026-12-08)
+
+Owner request 2026-12-08 ("Wprowadź to kompendium do repo i wtyczki Creative Studio (creative-music-video-director i FrameCut). Zachowaj atrybucję vidmoat (CC-BY-4.0)").
+
+- **New reference `references/music-video-editing.md`:** a music-video editing compendium for AI clips over a song: beat grid by formula, shot length per section, cut placement, transitions, joins of frame-extended AI clips at the matched frame, colour and grain continuity, sync limits, dance retimed to the tempo, beginner mistakes, a delivery checklist, research findings and graded sources, with [F]/[P]/[W] evidence markers. Translated to English from the owner's Polish v2; client-specific details removed. Byte-identical with Creative Studio's copy in `creative-music-video-director`.
+- **`SKILL.md`:** a "Music videos" paragraph points to sections 1, 8.2, 9, 10 and 12 next to `beats`, `qa-frames` and `backtime-music`.
+- **Attribution:** section 13b adapts rules from Vidmoat Skills (CC-BY-4.0), credited in the file, `NOTICE` and the README; no Vidmoat text or code copied.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox. Codex and ChatGPT Work untested there by policy.
+
 ## 0.1.22 (2026-12-07)
 
 Same owner request as 0.1.21. Collaboration tests in Claude showed that a plugin used alone routes by its skill description before reading `SKILL.md`.
