@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-08
+
+- FrameCut 0.1.24: meme and reaction beats: native zoom punch, shake, freeze and speed ramp, FrameMotion's drawn meme inserts as overlays, and famous reaction clips from the user or the Vlipsy MCP, offered once at the moment of need and recorded with their rights. See the [handover](docs/handover-2026-12-08b.md).
+
 ## 2026-12-07
 
 - FrameCut 0.1.22: the skill description names FrameMotion for designed motion pieces.
