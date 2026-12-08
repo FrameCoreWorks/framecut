@@ -13,6 +13,12 @@ Third-party components:
 - Fonts in skills/framecut/assets/fonts/ (Anton, Archivo, Bricolage Grotesque, Fraunces, Inter, Source Serif 4):
   SIL Open Font License 1.1, built from google/fonts at commit bd8f81ddb5c74d5c8897b36ad88b440266245103; each family
   folder keeps its OFL.txt with the copyright notice.
+- skills/framecut/references/music-video-editing.md, section 13b, restates in FrameCore Works' own words rules
+  from Vidmoat Skills (music-video-editor, music-montage, music-performance), "Vidmoat Skills contributors,
+  https://github.com/vidmoat/skills", commit ec2c2a944a2d4524d4b3affc6af315511946d6b5, licensed CC-BY-4.0
+  (https://creativecommons.org/licenses/by/4.0/). Changes: translated, condensed, renumbered and merged with
+  other sources; no Vidmoat text or code is copied. The Vidmoat name is used for attribution only. The same
+  file ships in FrameCore Works Creative Studio.
 
 Not bundled, installed only with the user's consent and used under their own licences: FFmpeg (LGPL/GPL builds of
 the host), PyWhisperCpp (MIT), the Whisper tiny model (MIT, ggerganov/whisper.cpp), OpenTimelineIO (Apache-2.0),
