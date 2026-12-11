@@ -149,14 +149,14 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats", "backtime-music", "qa-frames", "task-result"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats", "backtime-music", "qa-frames", "task-result"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "transcribe", "propose", "attach-motion", "beats", "backtime-music"):
+        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music"):
             q.add_argument("--asset", required=True)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
-        if name in ("ingest", "import-transcript", "align-script", "transcribe", "attach-motion", "apply", "undo"):
+        if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
         if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "beats", "backtime-music", "qa-frames"):
             q.add_argument("--out", required=True, help="New project-relative output path")
@@ -166,6 +166,11 @@ def main(argv=None):
         if name == "align-script":
             q.add_argument("--script", required=True, help="Text file with the known script (UTF-8)")
             q.add_argument("--min-match", type=float, default=0.6, help="Refuse when less than this share of the script matches the speech")
+        if name == "align-words":
+            q.add_argument("--python", required=True, help="Python with numpy, torch and transformers (an isolated runtime)")
+            q.add_argument("--align-model", required=True, help="Local wav2vec2 CTC model folder for the speech language")
+            q.add_argument("--min-score", type=float, default=0.3, help="Below this alignment score a word keeps its earlier time")
+            q.add_argument("--timeout", type=int, default=1800)
         if name == "transcribe":
             q.add_argument("--python", required=True); q.add_argument("--model", required=True); q.add_argument("--language", default="auto")
             q.add_argument("--word-times", action="store_true", help="Request approximate ASR token word times; review them before kinetic delivery")
@@ -244,6 +249,18 @@ def main(argv=None):
                 analysis = (transcript_import(asset, read_json(args.transcript)) if cmd == "import-transcript" else transcribe(root, asset, args.python, args.model, args.language, word_times=args.word_times))
                 project["analyses"][args.asset] = analysis
                 result = commit_revision(path, project, args.base_revision, cmd)
+            elif cmd == "align-words":
+                from fc_media import align_words
+                analysis = project["analyses"].get(args.asset)
+                aligned = align_words(root, project["assets"][args.asset], analysis, args.python, args.align_model, args.min_score, args.timeout)
+                updated = {k: v for k, v in analysis.items() if k != "fingerprint"}
+                updated.update(words=aligned["words"], timing="aligned", word_alignment=aligned["report"],
+                               limitations=[*[x for x in analysis.get("limitations", []) if "Token word timestamps are estimates" not in x],
+                                            "Word boundaries from CTC forced alignment; words in word_alignment.kept_recogniser_times keep their recogniser times."])
+                updated["fingerprint"] = fingerprint(updated)
+                project["analyses"][args.asset] = updated
+                saved = commit_revision(path, project, args.base_revision, "align word boundaries to speech")
+                result = {**aligned["report"], "revision": saved["revision"]}
             elif cmd == "align-script":
                 from fc_align import align_script
                 analysis = project["analyses"].get(args.asset)

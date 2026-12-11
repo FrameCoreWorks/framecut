@@ -287,6 +287,49 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
     return result
 
 
+
+def _weights(model_dir):
+    for name in ("model.safetensors", "pytorch_model.bin"):
+        if (model_dir / name).is_file():
+            return model_dir / name
+    return None
+
+
+def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=1800):
+    """Precise word boundaries: CTC forced alignment (ctc_align.py) of the words already in the analysis.
+
+    The words and their spelling stay; only their times move. Words the alignment model did not hear keep
+    their earlier times and are listed in the report."""
+    words = analysis.get("words", []) if analysis else []
+    timed = [i for i, w in enumerate(words) if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))]
+    require(timed, "align-words needs word times: transcribe with --word-times, import a transcript with word times or run align-script first")
+    require(0 <= min_score < 1, "--min-score must be between 0 and 1")
+    model = Path(model).resolve()
+    weights = _weights(model) if model.is_dir() else None
+    require(weights and (model / "config.json").is_file(), "Alignment model folder unavailable (config.json and model weights); "
+            "no model is downloaded automatically", "model_unavailable")
+    source = confined(root, asset["path"], True)
+    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
+    with tempfile.TemporaryDirectory(prefix="framecut-align-") as tmp:
+        wav, rough, out = Path(tmp) / "audio.wav", Path(tmp) / "words.json", Path(tmp) / "aligned.json"
+        ffmpeg(["-i", str(source), "-map", f"0:{asset['probe']['audio_index']}", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
+        rough.write_text(json.dumps([{"text": words[i]["text"], "start": words[i]["start"], "end": words[i]["end"]} for i in timed],
+                                    ensure_ascii=False), encoding="utf-8")
+        run([str(Path(python).absolute()), str(Path(__file__).resolve().parent / "ctc_align.py"), str(wav), str(rough),
+             "--model", str(model), "--min-score", str(min_score), "--out", str(out)], timeout)
+        report = json.loads(out.read_text(encoding="utf-8"))
+    placed = [w for segment in report["segments"] for w in segment["words"]]
+    require(len(placed) == len(timed), "The aligner returned a different number of words", "alignment_mismatch")
+    updated = [dict(w) for w in words]
+    kept = []
+    for i, w in zip(timed, placed):
+        if w.get("aligned"):
+            updated[i].update(start=w["start"], end=w["end"], confidence=w["score"])
+        else:
+            kept.append(updated[i]["id"])
+    return {"words": updated, "report": {"engine": "ctc-align", "model": model.name, "model_hash": file_hash(weights),
+                                         "words": len(timed), "aligned": len(timed) - len(kept), "kept_recogniser_times": kept}}
+
 if __name__ == "__main__":
     if len(sys.argv) != 6 or sys.argv[1] != "asr-worker":
         raise SystemExit("Use framecut.py; this module only exposes a fixed ASR worker.")

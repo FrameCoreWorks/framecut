@@ -20,6 +20,11 @@ Third-party components:
   other sources; no Vidmoat text or code is copied. The Vidmoat name is used for attribution only. The same
   file ships in FrameCore Works Creative Studio.
 
+- skills/framecut/assets/framecut/ctc_align.py adapts the forced alignment of WhisperX
+  (https://github.com/m-bain/whisperX, commit 8d8e43bf3698dd1df4b011c0f1a8dd1d468ae365, Copyright (c) 2024 Max Bain,
+  BSD-2-Clause); the licence text is in the file's header. Its trellis follows the PyTorch forced alignment tutorial.
+
 Not bundled, installed only with the user's consent and used under their own licences: FFmpeg (LGPL/GPL builds of
 the host), PyWhisperCpp (MIT), the Whisper tiny model (MIT, ggerganov/whisper.cpp), OpenTimelineIO (Apache-2.0),
-Pillow (MIT-CMU). No Concat or OpenCut code is included; "OpenCut" names an editor handoff format only.
+Pillow (MIT-CMU), PyTorch (BSD-3-Clause), Transformers (Apache-2.0) and the wav2vec2 alignment models
+jonatasgrosman/wav2vec2-large-xlsr-53-polish and -english (Apache-2.0). No Concat or OpenCut code is included; "OpenCut" names an editor handoff format only.
