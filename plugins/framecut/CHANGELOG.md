@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.25 (2026-12-11)
+
+Owner decision 2026-12-11 (decision card "Tak, adaptacja + test" after the WhisperX and librosa review). Before: word times came only from Whisper's token timestamps, which FrameCut itself calls estimates; on Polish test speech they started about 240 ms from the truth.
+
+- **New command `align-words`:** moves the asset's timed words onto their actual sounds by CTC forced alignment with a local wav2vec2 model, run in an isolated Python by the new `assets/framecut/ctc_align.py`. Adapted from WhisperX's alignment (BSD-2-Clause, licence in the file header and `NOTICE`), without its pyannote dependency, which sends usage data by default. Changes from WhisperX: CTC repeats allowed while a sound is held, a word ends half-way into the silence before the next word (at most 0.25 s), words the model did not hear keep their recogniser times, and times stay in order. Spelling never changes, so it combines with `align-script`.
+- **First setup:** the optional alignment runtime (torch 2.8.0 CPU, transformers 4.57.1) and the Polish and English models (Apache-2.0, 1.26 GB each), pinned by Hugging Face revision and SHA-256, offered only when word-timed captions are wanted.
+- **Test (2026-12-11, Claude cloud sandbox, CPU):** two Polish test speeches built word by word with Piper TTS (exact truth). Median start error: whisper.cpp base 242 and 260 ms, with `align-words` 51 and 53 ms; mean end error 271 and 235 ms, with it 52 and 44 ms; words within 100 ms 7 and 10 %, with it 83 and 72 %; about 3 s per 30 s of audio. The same command run through the CLI on the first clip: 36 of 39 words aligned, 3 kept. Synthetic speech, not a real recording: real interviews `NOT_RUN`. Scripts and results: project files `framecut/ctc-test-2026-12-11/`.
+- **Tests:** `tests/framecut_ctc_align_test.py` drives the alignment with a scripted emission and checks the refusals (no word times, no model folder); torch is not needed in CI.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox. Fresh-client behaviour `NOT_RUN`. Codex and ChatGPT Work untested there by policy.
+
 ## 0.1.24 (2026-12-08)
 
 Owner request 2026-12-08 (Kamil: creators drop meme reaction clips into their edits; decision card "Vlipsy przez MCP + własne wstawki"). Before: FrameCut had no guidance for a reaction beat and no rule for famous reaction clips or their rights.
