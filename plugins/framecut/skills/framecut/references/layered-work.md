@@ -8,7 +8,7 @@ Each layer is a pass of its own, recorded in the project checkpoint as `layer` n
 
 | # | Layer | Closed when | FrameCut work |
 | --- | --- | --- | --- |
-| 1 | Assembly | Everything in story order, long, nothing trimmed for rhythm yet | `ingest`, `analyze`, first `add_sequence` |
+| 1 | Assembly | Everything in story order, long, nothing trimmed for rhythm yet | `ingest`, `analyze`, `plan-assembly` (or a first `add_sequence`) |
 | 2 | Rough cut | Structure and story work with temporary music and no polish | storyboard revision shown to the user |
 | 3 | Fine cut | Timing to the frame, performance choices, music final | `apply` trims and splits, `plan-cuts`, `beats` |
 | 4 | Picture lock | The user accepted the board; timing is frozen | acceptance recorded in the project brief |

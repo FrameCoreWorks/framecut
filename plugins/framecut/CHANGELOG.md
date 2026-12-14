@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.27 (2026-12-14)
+
+Owner request 2026-12-14, second step of the plan from the 2026-12-14 evaluation (item P0-1). Before: an assembly meant hand-written operations with source PTS, frame starts and the base revision worked out by the agent; a 17-shot rebuild needed its own `build_ops.py`, and one film was cut with bare FFmpeg scripts outside FrameCut, losing revisions, QA and the authorization gate.
+
+- **New command `plan-assembly`:** an editor's list of shots in source seconds (asset, `in`/`out` or a still's `seconds`, order, `gain_db`, `mute`, audio `fade`, `transition` with style and seconds, `picture_fade_in`/`picture_fade_out`, `speed`, an `intro` and an `outro`) plus independent audio placed at timeline seconds or against a shot (`until_end` for a bed) and an optional deliverable. It converts seconds to source PTS and frames once with the engine's rounding, validates the result through the same path as `apply`, and writes the operations (`add_sequence`, or `set_sequence` with `"replace": true`, plus `set_deliverables`) and a plan with a shot table (actual in/out, start, frames, `out_error_frames`), warnings, the dry-run impact and the `base_revision` to apply at. It saves nothing. A rebuilt sequence keeps its captions settings, background, titles and overlays. The project model, the PTS time map and the closed operation set are unchanged.
+- **Docs:** runtime README section "Assembly from a list in seconds", a `SKILL.md` sentence at the apply step, and the assembly rows of `layered-work.md` and `editor-craft.md`.
+- Evidence: `tests/framecut_assembly_test.py` (six tests): 17 shots compile to the same operations as hand-written ones, to the frame; intro, outro, transition, music bed, anchored line and deliverable, rendered, with picture fades checked on pixels (first and last frame black); a short music track stops at its end and warns; typed refusals naming the shot; a rebuild needs `replace` and keeps titles and captions; the CLI writes the plan and saves nothing, then `apply` commits it. `python3 tools/check.py` in the Claude cloud sandbox. Timing an assembly before and after on a real 17-shot film `NOT_RUN`; fresh-client behaviour `NOT_RUN`.
+
 ## 0.1.26 (2026-12-14)
 
 Owner request 2026-12-14 ("wprowadzaj to, co sprawi, że FrameCut będzie pełnoprawnym narzędziem do montażu w kodzie"), first step of the plan from the 2026-12-14 evaluation (items P1-8 and P1-7): documentation that promised more than the engine does, and version drift.
