@@ -149,7 +149,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "beats", "backtime-music", "qa-frames", "task-result"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music"):
             q.add_argument("--asset", required=True)
@@ -158,7 +158,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "beats", "backtime-music", "qa-frames"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -199,6 +199,9 @@ def main(argv=None):
             q.add_argument("--pre-pad", type=int, default=3, help="Frames kept before the next word")
             q.add_argument("--post-pad", type=int, default=6, help="Frames kept after the last sound")
             q.add_argument("--min-cut", type=int, default=6, help="Shorter silences stay")
+            q.add_argument("--ops-out", required=True, help="New project-relative path for the operations to review and apply")
+        if name == "plan-assembly":
+            q.add_argument("--spec", required=True, help="Assembly list JSON: shots by asset and source seconds, in order, with audio")
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operations to review and apply")
         if name == "beats": q.add_argument("--fps", help="Rational num/den for beat frame numbers")
         if name == "backtime-music":
@@ -287,6 +290,14 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "removed_frames", "removed_seconds", "skipped") if k in plan}
                 result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then review the joins")
+            elif cmd == "plan-assembly":
+                from fc_assembly import plan_assembly
+                plan = plan_assembly(project, read_json(args.spec))
+                atomic_json(confined_output(root, args.ops_out), plan["operations"])
+                atomic_json(confined_output(root, args.out), plan)
+                result = {k: plan[k] for k in ("status", "sequence", "fps", "base_revision", "duration_frames", "duration_seconds", "warnings")}
+                result.update(shots=len(plan["shots"]), audio=len(plan["audio"]), dry_run=plan["dry_run"]["status"], plan=args.out, ops=args.ops_out,
+                              next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --reason \"assembly\" (add --dry-run to see the impact first)")
             elif cmd == "beats":
                 from fc_editor import beat_grid
                 asset = project["assets"][args.asset]

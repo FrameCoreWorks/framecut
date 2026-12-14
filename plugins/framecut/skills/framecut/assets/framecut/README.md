@@ -147,6 +147,20 @@ Applied effects use `{ "id":"brightness", "version":1, "params":{"amount":1.1}, 
 
 Add a new versioned manifest under `effects/` using bounded supported primitives, numeric parameters and executable fixtures. Manifests cannot inject Python, shell commands or raw FFmpeg expressions. Picture fixtures check actual pixels/alpha; audio manifest fixtures check the compiled filter contract, supplemented by decoded-audio regressions. `effects --check` runs the catalogue fixtures. Run `tests/framecut_test.py` and `tests/framecut_development_test.py` from the plugin root's parent path as appropriate, plus the repository release gates. This catalogue does not add preselected creative directions.
 
+### Assembly from a list in seconds
+
+```bash
+python3 framecut.py plan-assembly job/project.json --spec plans/assembly.json --out plans/assembly-plan.json --ops-out plans/assembly-ops.json
+python3 framecut.py apply job/project.json --ops plans/assembly-ops.json --base-revision 4 --reason "assembly" --dry-run
+```
+
+`plan-assembly` builds a whole sequence from an editor's list instead of hand-written operations. The list (`--spec`) names `sequence`, `fps` (25, `"30000/1001"`, or `{num, den}`; a rebuilt sequence keeps its own), optional `intro` and `outro` shots, `clips` in order, independent `audio`, and an optional `deliverable` (`{id, width, height, ...}`, added when missing):
+
+- a video shot: `asset`, source `in` and `out` in seconds; a still: `asset` and `seconds`. Optional `id` (default `c01`, `c02`, ...; `intro`, `outro`), `speed` (`2`, `"1/2"`), `gain_db`, `mute`, `fit`, `crop`, `fade` (the shot's audio fade, seconds), `transition` (`{"style": "dissolve", "seconds": 0.5}`, any `transition_style`), `picture_fade_in` and `picture_fade_out` (seconds, opacity over the background), `note`;
+- an audio event: `asset`, `bus` (`dialogue|music|sfx`, required), source `in` (default 0) and `out`, or `until_end: true` to the sequence end; placed with `at` (timeline seconds) or `anchor: {"clip": "u03", "offset": 0.2}`; optional `id` (default `a01`, ...), `gain_db`, `fade`, `duck_db`, `note`.
+
+Seconds become source PTS (`start_pts + round(s / time_base)`) and whole frames once, with the engine's own rounding; the plan's `shots` table shows each shot's actual in and out, its start, its length in frames and `out_error_frames` (at most half a frame from the asked out point). A transition overlaps the previous shot, so the film is shorter by its length. A shot past its source end is refused (`insufficient_handles`); audio longer than its source or the sequence stops there and warns. An existing sequence is rebuilt only with `"replace": true`: its clips and audio come from the list, its captions settings, background, titles and overlays stay. The operations (`add_sequence` or `set_sequence`, and `set_deliverables`) are validated through the same path as `apply`; nothing is saved until you apply them at the `base_revision` the plan names.
+
 ### Editor helpers: transitions, micro-fades, silence plans and beats
 
 A base clip with `transition` overlap frames may set `transition_style`: `dissolve` (default), `dip_black`, `dip_white`, `wipe_left|right|up|down` or `slide_left|right|up|down`, rendered with FFmpeg `xfade`. Audio still crossfades over the same overlap. Stills and storyboards draw wipes and slides with the same geometry as the render; dips are a linear approximation of FFmpeg's curve, so check a dip's darkest frame in the video. Which transition fits, and for how long, is in [editor craft](../../references/editor-craft.md#transitions).

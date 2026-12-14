@@ -42,7 +42,7 @@ A pro moves through these stages and does not polish before the structure works.
 | --- | --- | --- |
 | Ingest, organise | Checksummed copies, named bins, metadata, proxies | `ingest` (hash, probe, rights, provenance); asset IDs are the bins |
 | Selects | Best moments pulled out; for interviews a transcript and a paper edit | `analyze` (scenes, silences, thumbnails), `transcribe` / `import-transcript`, `propose` candidates for review |
-| Assembly | Everything in story order, long | first `add_sequence` |
+| Assembly | Everything in story order, long | `plan-assembly` from a shot list in seconds |
 | Rough cut | Structure and story working, temp music | storyboard revision shown to the user |
 | Fine cut | Timing to the frame, performance choices, music final | `apply` revisions: trims, splits, `plan-cuts`, keyframes, beats |
 | Picture lock | No more timing changes | storyboard acceptance recorded in the project brief |
