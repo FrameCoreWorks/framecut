@@ -223,6 +223,7 @@ def main(argv=None):
             q.add_argument("--every", type=float, default=0.5, help="Grid spacing over the whole film, seconds")
             q.add_argument("--window", type=float, default=0.5, help="Seconds before and after each cut and transition with every frame")
             q.add_argument("--step", type=int, default=1, help="Frame step inside a window (1 = every frame)")
+            q.add_argument("--max-memory-mb", type=int, help="Memory the extraction may use (default: half the available memory, at most 1024 MB)")
         if name == "task-result":
             q.add_argument("--bundle", required=True); q.add_argument("--out", required=True, help="New project-relative path for the framecore-task-result/1 JSON")
             q.add_argument("--request", help="The framecore-task-request/1 the caller sent; the result answers it"); q.add_argument("--host")
@@ -332,7 +333,8 @@ def main(argv=None):
                 result.update(plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then listen to the entry and the ending")
             elif cmd == "qa-frames":
                 from fc_qa import qa_frames
-                result = qa_frames(project, root, args.bundle, args.out, args.every, args.window, args.step)
+                require(args.max_memory_mb is None or 64 <= args.max_memory_mb <= 65536, "--max-memory-mb must be 64..65536")
+                result = qa_frames(project, root, args.bundle, args.out, args.every, args.window, args.step, max_memory_mb=args.max_memory_mb)
             elif cmd == "apply":
                 require(project["revision"] == args.base_revision, "Project revision changed", "stale_revision")
                 candidate, invalidated = apply_operations(project, read_json(args.ops))

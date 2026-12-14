@@ -3,14 +3,67 @@
 The frames come from the delivered video.mp4, not from stills, so they show what the viewer gets. Extracting them is not a
 review: the host (or a fresh reviewer) looks at every sheet and records what it saw with `review`."""
 import os
+import re
+import resource
+import subprocess
 import sys
 import tempfile
+import time
 from fractions import Fraction
 from pathlib import Path
-from fc_core import atomic_json, confined, file_hash, fingerprint, number, ratio, read_json, require
+from fc_core import FrameCutError, atomic_json, confined, file_hash, fingerprint, number, plugin_version, ratio, read_json, require
 
 MAX_FRAMES = 4000
 FRAME_EDGE = 720  # long side of an extracted frame, in pixels
+
+# Memory model (2026-12-14, evaluation P0-3), measured in the Claude cloud sandbox on a synthetic 2:37 1080x1920 film with 17
+# cuts (714 frames): the board composer keeps every page of a board in memory until it writes the PDF, so the 328-panel
+# grid board (17 screen pages) peaked at 164 MB and grows with the film; the one-pass FFmpeg extraction peaked at 76 MB and
+# depends on the frame size only. Boards are therefore split into parts small enough for the memory limit.
+PAGE_MB = 10  # one screen page of contact-sheet frames in the composer
+BOARD_BASE_MB = 40
+MIN_PANELS_PER_PAGE = 12  # the fewest panels a screen page holds (6 landscape columns in two rows)
+MAX_PANELS_PER_BOARD = 120
+DECODE_BASE_MB, DECODE_MB_PER_MEGAPIXEL = 40, 18
+DEFAULT_MEMORY_MB = 1024
+
+
+def available_memory_mb():
+    """Memory the system can give now (Linux MemAvailable, macOS free + inactive pages), or None when unknown."""
+    try:
+        if sys.platform.startswith("linux"):
+            text = Path("/proc/meminfo").read_text()
+            return int(re.search(r"^MemAvailable:\s+(\d+) kB", text, re.M).group(1)) // 1024
+        if sys.platform == "darwin":
+            text = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
+            size = int(re.search(r"page size of (\d+) bytes", text).group(1))
+            pages = sum(int(re.search(rf"^{name}:\s+(\d+)", text, re.M).group(1)) for name in ("Pages free", "Pages inactive", "Pages speculative"))
+            return pages * size // 1024**2
+    except (OSError, AttributeError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def peak_child_mb():
+    """Peak resident memory of the largest finished child process so far (not the sum)."""
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return round(peak / 1024**2 if sys.platform == "darwin" else peak / 1024)
+
+
+def memory_plan(width, height, limit_mb=None):
+    """Panels per board part and the expected peak for a memory limit; refuses a limit below the fixed decoding need."""
+    available = available_memory_mb()
+    limit = limit_mb if limit_mb is not None else min(DEFAULT_MEMORY_MB, available // 2) if available else DEFAULT_MEMORY_MB
+    decode = DECODE_BASE_MB + DECODE_MB_PER_MEGAPIXEL * width * height / 1e6
+    board_floor = BOARD_BASE_MB + PAGE_MB
+    require(limit >= max(decode, board_floor), f"QA frames need about {round(max(decode, board_floor))} MB for this frame size and "
+            f"{limit} MB are allowed{f' ({available} MB available)' if available is not None else ''}; free memory or raise --max-memory-mb",
+            "resource_limit")
+    pages = max(1, int((limit - BOARD_BASE_MB) // PAGE_MB))
+    panels = max(MIN_PANELS_PER_PAGE, min(MAX_PANELS_PER_BOARD, pages * MIN_PANELS_PER_PAGE))
+    board = BOARD_BASE_MB + PAGE_MB * -(-panels // MIN_PANELS_PER_PAGE)
+    return {"memory_limit_mb": limit, "available_mb": available, "panels_per_board": panels,
+            "estimated_peak_mb": round(max(decode, board)), "limit_source": "explicit" if limit_mb is not None else "available memory"}
 
 
 def boundaries(seq):
@@ -33,8 +86,32 @@ def boundaries(seq):
     return marks
 
 
-def frame_plan(seq, every=0.5, window=0.5, step=1):
-    """Which frames to extract: a grid every `every` seconds and every `step`-th frame within `window` seconds of a join."""
+def frame_plan(seq, every=0.5, window=0.5, step=1, fit=False):
+    """Which frames to extract: a grid every `every` seconds and every `step`-th frame within `window` seconds of a join.
+
+    With `fit`, a plan over MAX_FRAMES is thinned (window step first, then the grid) instead of refused, and the plan's
+    `density` says what was asked and what was kept."""
+    requested = {"every_seconds": every, "step_frames": step}
+    while True:
+        try:
+            plan = _frame_plan(seq, every, window, step)
+            break
+        except FrameCutError:
+            if not fit:
+                raise
+            if step < 30:
+                step = min(30, step * 2)
+            else:
+                every = every * 2
+                require(every <= 600, "The film is too long for QA frames even at a sparse grid", "resource_limit")
+    plan["density"] = {"requested": requested, "actual": {"every_seconds": every, "step_frames": step},
+                       "reduced": (every, step) != (requested["every_seconds"], requested["step_frames"]),
+                       "reason": None if (every, step) == (requested["every_seconds"], requested["step_frames"])
+                       else f"more than {MAX_FRAMES} frames at the asked density; the window step and then the grid were widened"}
+    return plan
+
+
+def _frame_plan(seq, every=0.5, window=0.5, step=1):
     fps = ratio(seq["fps"])
     duration = seq["duration"]
     grid_step = max(1, round(Fraction(str(every)) * fps))
@@ -77,8 +154,21 @@ def _label(seq, frame, mark_by_frame):
     return panel
 
 
-def qa_frames(project, root, bundle_relative, out_relative, every=0.5, window=0.5, step=1, timeout=900):
+def _compose(project, receipt, seq, marks, aspect, columns, script, folder, name, subtitle, frames, timeout, run):
+    board = {"title": f"{project['id']} QA frames: {name}", "subtitle": f"Revision {project['revision']} | {receipt['deliverable']['id']} | {subtitle}",
+             "frame": aspect, "columns": columns, "page": "screen", "fit": "contain",
+             "panels": [dict(_label(seq, f, marks), image=f"../frames/f{f:06d}.jpg") for f in frames],
+             "notes": "Frames decoded from the delivered video.mp4. Look at every frame: text on screen, faces and subjects, flashes, "
+                      "black or frozen frames, jumps at the join, and what the first frame after each cut shows."}
+    atomic_json(folder / "boards" / f"{name}.json", board)
+    run([sys.executable, str(script), str(folder / "boards" / f"{name}.json"), "--out-dir", str(folder / "sheets")], timeout)
+    pages = sorted(folder.joinpath("sheets").glob(f"{name}-p*.png"), key=lambda p: int(p.stem.rsplit("-p", 1)[1]))
+    return [p.name for p in pages]
+
+
+def qa_frames(project, root, bundle_relative, out_relative, every=0.5, window=0.5, step=1, timeout=None, max_memory_mb=None):
     from fc_media import ffmpeg, run
+    began = time.monotonic()
     number(every, "--every seconds", 0.04, 10)
     number(window, "--window seconds", 0.04, 5)
     require(type(step) is int and 1 <= step <= 30, "--step must be 1..30 frames")
@@ -88,7 +178,12 @@ def qa_frames(project, root, bundle_relative, out_relative, every=0.5, window=0.
     video = bundle / "video.mp4"
     require(video.is_file() and file_hash(video) == receipt["files"].get("video.mp4"), "Bundle video changed since render", "qa_failed")
     seq = next(s for s in project["sequences"] if s["id"] == receipt["sequence"])
-    plan = frame_plan(seq, every, window, step)
+    plan = frame_plan(seq, every, window, step, fit=True)
+    every, step = plan["density"]["actual"]["every_seconds"], plan["density"]["actual"]["step_frames"]
+    memory = memory_plan(receipt["deliverable"]["width"], receipt["deliverable"]["height"], max_memory_mb)
+    if timeout is None:
+        from fc_render import estimate_render_time
+        timeout = max(900, estimate_render_time(seq, receipt["deliverable"])["step_timeout_seconds"])
     output = confined(root, out_relative)
     require(not output.exists(), "QA frame output exists; choose a new folder")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -124,23 +219,26 @@ def qa_frames(project, root, bundle_relative, out_relative, every=0.5, window=0.
         boards += [(w["id"], f"Frames {w['from']}-{w['to']} around {', '.join(m['kind'] for m in w['marks'])}", w["frames"]) for w in plan["windows"]]
         (folder / "boards").mkdir()
         sheets = {}
-        for name, subtitle, frames in boards:
-            board = {"title": f"{project['id']} QA frames: {name}", "subtitle": f"Revision {project['revision']} | {receipt['deliverable']['id']} | {subtitle}",
-                     "frame": aspect, "columns": columns, "page": "screen", "fit": "contain",
-                     "panels": [dict(_label(seq, f, marks), image=f"../frames/f{f:06d}.jpg") for f in frames],
-                     "notes": "Frames decoded from the delivered video.mp4. Look at every frame: text on screen, faces and subjects, flashes, "
-                              "black or frozen frames, jumps at the join, and what the first frame after each cut shows."}
-            atomic_json(folder / "boards" / f"{name}.json", board)
-            run([sys.executable, str(script), str(folder / "boards" / f"{name}.json"), "--out-dir", str(folder / "sheets")], timeout)
-            sheets[name] = sorted(p.name for p in (folder / "sheets").glob(f"{name}-p*.png"))
+        size = memory["panels_per_board"]
+        for owner, subtitle, all_frames in boards:
+            # The composer holds a whole board in memory: a long film's board is split into parts within the memory limit.
+            parts = [all_frames[i:i + size] for i in range(0, len(all_frames), size)]
+            sheets[owner] = []
+            for number_, frames in enumerate(parts, 1):
+                name = owner if len(parts) == 1 else f"{owner}-{number_:02d}"
+                part = "" if len(parts) == 1 else f" | part {number_} of {len(parts)}"
+                sheets[owner] += _compose(project, receipt, seq, marks, aspect, columns, script, folder, name, subtitle + part, frames, timeout, run)
         for w in plan["windows"]:
             w["sheets"] = [f"sheets/{s}" for s in sheets[w["id"]]]
+        resources = {**memory, "measured_peak_child_mb": peak_child_mb(), "seconds": round(time.monotonic() - began, 1),
+                     "note": "Peak of the largest child process (FFmpeg or the board composer), not the sum; the main process is not counted."}
         manifest = {"schema_version": 1, "status": "frames_ready", "project_id": project["id"], "project_revision": project["revision"],
                     "project_hash": fingerprint(project), "bundle": bundle_relative, "video_hash": receipt["files"]["video.mp4"],
                     "sequence": seq["id"], "fps": plan["fps"], "every_seconds": every, "window_seconds": window,
                     "grid_step_frames": plan["grid_step_frames"], "window_frames": plan["window_frames"], "step_frames": step,
                     "grid": {"frames": plan["grid"], "sheets": [f"sheets/{s}" for s in sheets["grid"]]},
-                    "windows": plan["windows"], "frame_count": len(plan["frames"]),
+                    "windows": plan["windows"], "frame_count": len(plan["frames"]), "density": plan["density"],
+                    "resources": resources, "plugin_version": plugin_version(),
                     "review": "Extraction only. Looking at the sheets is the review: record what was watched with `review`.",
                     "files": {p.relative_to(folder).as_posix(): file_hash(p) for p in sorted(folder.rglob("*")) if p.is_file()}}
         atomic_json(folder / "qa-frames.json", manifest)
@@ -149,4 +247,6 @@ def qa_frames(project, root, bundle_relative, out_relative, every=0.5, window=0.
     return {"status": "frames_ready", "output": out_relative, "frames": len(plan["frames"]), "windows": len(plan["windows"]),
             "grid_sheets": [f"{out_relative}/sheets/{s}" for s in sheets["grid"]],
             "window_sheets": {w["id"]: [f"{out_relative}/{s}" for s in w["sheets"]] for w in plan["windows"]},
-            "manifest": f"{out_relative}/qa-frames.json"}
+            "manifest": f"{out_relative}/qa-frames.json", "density": plan["density"], "resources": resources,
+            "warnings": [f"density_reduced: {plan['density']['reason']}; look closer at a join with a shorter --window or a later range"]
+            if plan["density"]["reduced"] else []}
