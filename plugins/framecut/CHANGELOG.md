@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.28 (2026-12-14)
+
+Owner request 2026-12-14, third step of the plan from the 2026-12-14 evaluation (item P0-2). Before: every render step had a fixed 600 s budget; a real final of about 2:37 in 1080x1920 failed on it and needed `--timeout 3600` by hand, and a hung step was only noticed when its budget ran out. Raising the default for everyone was rejected: it hides the missing estimate and delays the detection of a hang.
+
+- **Time estimate and step budget:** `render --estimate` reports the typical seconds of an uncached render, its longest step and each step's budget, without rendering. The model was measured in the Claude cloud sandbox (clip stage 0.056 s per frame per megapixel of source plus delivery, the rest about 0.03 s per delivery megapixel-frame; a 10 s 1080x1920 final: estimate 72 s, measured 74 s). Each step's budget is 8 times its typical time, at least 600 s, at most 7200 s; `--timeout` still sets it by hand. `verify` uses the same budget instead of a fixed 300 s.
+- **Stall watchdog:** every FFmpeg step writes `-progress`; one whose frame, output time and size stop moving for 300 s is stopped with the new error code `stalled`. The budget message now names the frame reached and points to the background job.
+- **Long renders as jobs:** when the typical time is above 300 s, `render` checks the same refusals (authorization, blocking warnings, existing output) and starts a background job, returning `job_started` and the job ID, so a host's command time limit cannot kill a long final; `--foreground` keeps the old behaviour. A job request's `timeout` is now optional (absent: from the estimate).
+- **Review stills in one pass:** the receipt's review stills were extracted one FFmpeg run per still, each decoding the film from its start; now one pass extracts all. On a synthetic 2:37 1080x1920 film, 35 stills took 143 s before and 8 s after.
+- **Receipt `timing`:** the estimate, the budget and its source (`explicit` or `estimate`) and the measured seconds of each stage, to check the model against real renders.
+- Evidence: `tests/framecut_render_budget_test.py` (11 tests: estimate floor, the 2:37 17-shot case goes to a job with a budget above 600 s, the cap; a child without progress is stopped as `stalled` in seconds, a progressing one is not; the budget message; a long estimate starts a job that completes with `timing` in the receipt; a final without authorization is refused before any job; `--foreground` and `--timeout` kept; review stills on both sides of a cut). `python3 tools/check.py` in the Claude cloud sandbox. A real 2:37 final on the owner's computer `NOT_RUN` (heavy renders run only on the user's computer); the model's figures on macOS `NOT_RUN`.
+
 ## 0.1.27 (2026-12-14)
 
 Owner request 2026-12-14, second step of the plan from the 2026-12-14 evaluation (item P0-1). Before: an assembly meant hand-written operations with source PTS, frame starts and the base revision worked out by the agent; a 17-shot rebuild needed its own `build_ops.py`, and one film was cut with bare FFmpeg scripts outside FrameCut, losing revisions, QA and the authorization gate.

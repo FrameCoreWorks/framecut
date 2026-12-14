@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
-from fc_media import LIBASS_MISSING, ass_events, capabilities, ffmpeg, probe, run
+from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
 from fc_captions import ass_document, caption_font_warnings, project_captions, sidecars
 
 
@@ -555,7 +556,51 @@ def disk_preflight(root, seq, d, max_disk_mb, assets=None):
                      if low else "Free space covers the estimate and the cache budget.")}
 
 
-def render(project, root, deliverable_id, out_relative, mode="preview", timeout=600, max_disk_mb=2048):
+# Render time model (2026-12-14, evaluation P0-2), measured in the Claude cloud sandbox (4 cores, FFmpeg -threads 2) on a
+# 1080x1920 25 fps source rendered to 1080x1920: a clip stage (decode, Pillow transform, x264 veryfast CRF 16 yuv444p) took
+# 0.056 s per frame per megapixel of source plus delivery, and the rest of a final (medium encode, verification, review
+# stills) about 0.03 s per delivery megapixel-frame. "typical_seconds" uses these figures; each step's time budget is
+# BUDGET_FACTOR times its own typical time, at least 600 s, so a slower computer still finishes, while a hung step is
+# stopped by the stall watchdog (fc_media.STALL_SECONDS) long before its budget ends.
+SECONDS_PER_MEGAPIXEL_FRAME = {"clip_stage": 0.056, "assembly": 0.008, "preview": 0.006, "final": 0.012, "verify": 0.004, "stills": 0.003}
+BUDGET_FACTOR = 8
+MIN_STEP_SECONDS, MAX_STEP_SECONDS = 600, 7200
+JOB_THRESHOLD_SECONDS = 300  # longer renders start as a background job: host shells often stop a command after ten minutes
+
+
+def estimate_render_time(seq, d, mode="preview", assets=None):
+    """Typical seconds per step of one uncached render, the step budget and whether to run it as a background job."""
+    assets = assets or {}
+    k = SECONDS_PER_MEGAPIXEL_FRAME
+    out_mp = d["width"] * d["height"] / 1e6
+    frames = int(seq["duration"])
+
+    def source_mp(event):
+        probe = (assets.get(event.get("asset")) or {}).get("probe", {})
+        return probe.get("width", d["width"]) * probe.get("height", d["height"]) / 1e6
+    steps = []
+    for event in seq.get("clips", []):
+        steps.append((f"picture:{event['id']}", event["duration"] * (source_mp(event) + out_mp) * k["clip_stage"]))
+    for event in seq.get("overlays", []):
+        area = out_mp * event["rect"][2] * event["rect"][3]
+        steps.append((f"overlay:{event['id']}", event["duration"] * (source_mp(event) + area) * k["clip_stage"]))
+    if len(seq.get("clips", [])) != 1:
+        steps.append(("assembly", frames * out_mp * k["assembly"]))
+    steps.append(("encode", frames * out_mp * k["final" if mode == "final" else "preview"]))
+    steps += [(f"verify:{n}", frames * out_mp * k["verify"]) for n in ("frames", "errors", "loudness")]
+    steps.append(("review_stills", frames * out_mp * k["stills"]))
+    typical = sum(seconds for _, seconds in steps)
+    longest = max(steps, key=lambda s: s[1])
+    budget = int(min(MAX_STEP_SECONDS, max(MIN_STEP_SECONDS, math.ceil(longest[1] * BUDGET_FACTOR))))
+    return {"typical_seconds": round(typical), "longest_step": longest[0], "longest_step_seconds": round(longest[1], 1),
+            "step_timeout_seconds": budget, "stall_seconds": STALL_SECONDS, "background_job_recommended": typical > JOB_THRESHOLD_SECONDS,
+            "basis": "Measured 2026-12-14 in the Claude cloud sandbox; cached stages are not subtracted, and footage or a "
+                     "computer slower than that can take several times longer. The step budget covers it; a hung step is "
+                     "stopped after stall_seconds without progress."}
+
+
+def render_preflight(project, root, deliverable_id, out_relative, mode="preview", max_disk_mb=2048):
+    """The refusals a render makes before any work, so a background job is not started only to fail."""
     plan = compile_project(project, root, deliverable_id)
     seq, d = plan["sequence"], plan["deliverable"]
     blockers = final_blockers(plan["warnings"], seq)
@@ -566,6 +611,18 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     require(not output.exists(), "Output directory already exists; use a new revision path")
     require(output != Path(root).resolve(), "Cannot overwrite project root")
     require(max_disk_mb >= 64, "Render disk budget must be at least 64 MB", "resource_limit")
+    return plan, seq, d, output
+
+
+def render(project, root, deliverable_id, out_relative, mode="preview", timeout=None, max_disk_mb=2048):
+    """Render a deliverable. `timeout` is each step's budget in seconds; None takes it from the time estimate."""
+    plan, seq, d, output = render_preflight(project, root, deliverable_id, out_relative, mode, max_disk_mb)
+    estimate = estimate_render_time(seq, d, mode, project["assets"])
+    timing = {**{k: estimate[k] for k in ("typical_seconds", "longest_step", "step_timeout_seconds", "stall_seconds")},
+              "timeout_source": "explicit" if timeout else "estimate", "stages": {}}
+    if timeout:
+        timing["step_timeout_seconds"] = timeout
+    timeout = timing["step_timeout_seconds"]
     disk = disk_preflight(root, seq, d, max_disk_mb, project["assets"])
     env = capabilities()
     from fc_effects import catalogue_info
@@ -588,8 +645,15 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     try:
         cache.watch(root, project)
         started = time.monotonic()
+
+        def timed(label, since):
+            timing["stages"][label] = round(time.monotonic() - since, 3)
+            return time.monotonic()
+        mark = started
         picture = base_picture(root, project, seq, d, cache)
+        mark = timed("picture", mark)
         audio = soundtrack(root, project, seq, d, cache)
+        mark = timed("audio", mark)
         layers = []
         for e in seq.get("overlays", []):
             layer_d = dict(d)
@@ -618,9 +682,11 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
                     "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4"], timeout, work)
+            mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
             checkpoint("verification")
             checks = verify_video(work / "video.mp4", seq, d, timeout)
+            mark = timed("verify", mark)
             mix_info = audio.with_suffix(".loudnorm.json")
             checks["loudnorm_mode"] = read_json(mix_info).get("normalization_type") if mix_info.is_file() else None
             if checks["loudnorm_mode"] == "dynamic":
@@ -639,13 +705,22 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                 t = event_start(event, seq)
                 moments.update((max(0, t-1), t, min(seq["duration"]-1, t+event["duration"]//2)))
             (work / "review").mkdir()
-            for n in sorted(moments)[:100]:
-                ffmpeg(["-i", "video.mp4", "-vf", f"select=eq(n\\,{n}),scale=640:-2", "-frames:v", "1", f"review/frame-{n:08d}.jpg"], timeout, work)
+            # One decoding pass for all stills: a pass per still decoded the film from its start each time, which on a
+            # long final cost more than the encode itself.
+            stills = sorted(moments)[:100]
+            from fc_qa import _select
+            ffmpeg(["-i", "video.mp4", "-an", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough",
+                    "review/%06d.jpg"], timeout, work)
+            extracted = sorted((work / "review").glob("*.jpg"))
+            require(len(extracted) == len(stills), f"Extracted {len(extracted)} review stills, expected {len(stills)}", "render_failed")
+            for path, n in zip(extracted, stills):
+                os.rename(path, work / "review" / f"frame-{n:08d}.jpg")
+            mark = timed("review_stills", mark)
             receipt = {"schema_version": 1, "engine": VERSION, "plugin_version": plugin_version(), "status": "render_complete", "mode": mode,
                        "project_id": project["id"], "project_revision": project["revision"], "project_hash": fingerprint(project),
                        "deliverable": d, "sequence": seq["id"], "technical": checks, "warnings": plan["warnings"],
                        "visual_audio_review": {"status": "NOT_RUN", "note": "Inspect actual media and record scope; encoder success is not acceptance."},
-                       "disk": disk, "cache_hits": cache.hits, "cache_built": cache.built, "elapsed_seconds": round(time.monotonic()-started, 3),
+                       "disk": disk, "timing": timing, "cache_hits": cache.hits, "cache_built": cache.built, "elapsed_seconds": round(time.monotonic()-started, 3),
                        "environment": env, "files": {p.relative_to(work).as_posix(): file_hash(p) for p in work.rglob('*') if p.is_file()}}
             atomic_json(work / "receipt.json", receipt)
             require(not output.exists(), "Output created concurrently")
@@ -654,7 +729,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             validate(project, root, True)
             os.rename(work, output)
         return {"status": "render_complete", "output": out_relative, "receipt": f"{out_relative}/receipt.json", "cache_hits": cache.hits,
-                "cache_built": cache.built, "review_status": "NOT_RUN", "warnings": plan["warnings"], "disk": disk}
+                "cache_built": cache.built, "review_status": "NOT_RUN", "warnings": plan["warnings"], "disk": disk, "timing": timing}
     finally:
         lock.unlink(missing_ok=True)
 
@@ -696,7 +771,8 @@ def verify_delivery(project, root, relative):
         path = confined(folder, relative_path, True)
         require(file_hash(path) == expected, f"Delivery content changed: {relative_path}", "qa_failed")
     seq = next(s for s in project["sequences"] if s["id"] == receipt["sequence"])
-    checks = verify_video(folder / "video.mp4", seq, receipt["deliverable"])
+    checks = verify_video(folder / "video.mp4", seq, receipt["deliverable"],
+                          estimate_render_time(seq, receipt["deliverable"], receipt.get("mode", "preview"), project["assets"])["step_timeout_seconds"])
     review = receipt["visual_audio_review"]
     if (folder / "review-evidence.json").exists():
         evidence = read_json(confined(folder, "review-evidence.json", True))

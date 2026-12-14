@@ -181,7 +181,10 @@ def main(argv=None):
         if name in ("compile", "render", "motion-request", "preview-frame", "storyboard"): q.add_argument("--deliverable", required=True)
         if name == "render":
             q.add_argument("--mode", choices=("preview", "final"), default="preview")
-            q.add_argument("--timeout", type=int, default=600); q.add_argument("--max-disk-mb", type=int, default=2048)
+            q.add_argument("--timeout", type=int, help="Seconds each render step may take (default: from the render time estimate)")
+            q.add_argument("--max-disk-mb", type=int, default=2048)
+            q.add_argument("--estimate", action="store_true", help="Report the time estimate and the step budget; render nothing")
+            q.add_argument("--foreground", action="store_true", help="Render here even when the estimate says to use a background job")
         if name in ("verify", "review"): q.add_argument("--bundle", required=True)
         if name == "export": q.add_argument("--sequence", required=True); q.add_argument("--otio", action="store_true")
         if name == "motion-request": q.add_argument("--event", required=True, help="JSON event with local duration and global start/anchor")
@@ -346,8 +349,27 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), plan)
                 result = {"status": "compiled", "path": args.out, "warnings": plan["warnings"]}
             elif cmd == "render":
-                require(1 <= args.timeout <= 7200 and 64 <= args.max_disk_mb <= 102400, "Render resource limits invalid")
-                result = render(project, root, args.deliverable, args.out, args.mode, args.timeout, args.max_disk_mb)
+                require((args.timeout is None or 1 <= args.timeout <= 7200) and 64 <= args.max_disk_mb <= 102400, "Render resource limits invalid")
+                from fc_render import estimate_render_time, render_preflight
+                deliverable = next((d for d in project["deliverables"] if d["id"] == args.deliverable), None)
+                require(deliverable is not None, "Unknown deliverable")
+                sequence = next(s for s in project["sequences"] if s["id"] == deliverable["sequence"])
+                estimate = estimate_render_time(sequence, deliverable, args.mode, project["assets"])
+                if args.estimate:
+                    result = {"status": "estimate", "mode": args.mode, **estimate}
+                elif estimate["background_job_recommended"] and not args.foreground:
+                    # A long render runs as a durable job, so a host's command time limit cannot kill it half-way.
+                    render_preflight(project, root, args.deliverable, args.out, args.mode, args.max_disk_mb)
+                    request = {"kind": "render", "deliverable": args.deliverable, "out": args.out, "mode": args.mode, "max_disk_mb": args.max_disk_mb}
+                    if args.timeout:
+                        request["timeout"] = args.timeout
+                    from fc_jobs import start as start_job
+                    state = start_job(path, request)
+                    result = {"status": "job_started", "job": state["id"], "estimate": estimate,
+                              "reason": f"About {estimate['typical_seconds']} s of typical render time, so it runs as a background job.",
+                              "next": f"job-status {path} --job {state['id']} every minute or two until completed; job-cancel stops it, job-resume continues a stopped one"}
+                else:
+                    result = render(project, root, args.deliverable, args.out, args.mode, args.timeout, args.max_disk_mb)
             elif cmd == "timeline-read":
                 from fc_edit import timeline_read
                 result = timeline_read(project, args.sequence)
