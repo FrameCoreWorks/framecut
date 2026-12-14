@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.26 (2026-12-14)
+
+Owner request 2026-12-14 ("wprowadzaj to, co sprawi, że FrameCut będzie pełnoprawnym narzędziem do montażu w kodzie"), first step of the plan from the 2026-12-14 evaluation (items P1-8 and P1-7): documentation that promised more than the engine does, and version drift.
+
+- **HDR:** `SKILL.md` said mixed sources are conformed "HDR to Rec.709" without saying where; the engine has no tone mapping and refuses HLG and PQ sources at render (`unsupported_operation`). `SKILL.md` and `references/mixed-source-footage.md` now say the conform runs with the reference's FFmpeg commands on the source before `ingest`.
+- **Editor export:** the READMEs promised "EDL, OTIO and CSV handoff"; the export carries picture cuts only. They now say picture-cut EDL/OTIO, name what stays in the project (independent audio, gain and ducking, titles, caption styling, motion, keyframes, effects, framing), point to the loss report and keep editor import `NOT_RUN`.
+- **Release in every report:** `capabilities`, the render receipt (`plugin_version`) and `verify` (`rendered_by`, `verified_by`) now name the plugin release read from `plugin.json`, next to the engine format `engine` (1.1.0, the cache and project format, unchanged). `task-result` already named it and now shares the same reader.
+- **One release history:** the repository changelog lacked 0.1.25, 0.1.23, 0.1.4 and a 0.1.0 line, and the README still said 0.1.24. Both are fixed, and `tools/check.py` now fails when a plugin changelog entry has no repository line, when the plugin changelog does not start with the manifest version, or when the README names another version.
+- **`tools/bump.py X.Y.Z`** sets the release in the three manifests, `capabilities.json`, the marketplace and the README in one command.
+- Evidence: new test `test_receipt_and_verify_name_the_plugin_release`; `python3 tools/check.py` in the Claude cloud sandbox. Fresh-client behaviour `NOT_RUN`.
+
 ## 0.1.25 (2026-12-11)
 
 Owner decision 2026-12-11 (decision card "Tak, adaptacja + test" after the WhisperX and librosa review). Before: word times came only from Whisper's token timestamps, which FrameCut itself calls estimates; on Polish test speech they started about 240 ms from the truth.

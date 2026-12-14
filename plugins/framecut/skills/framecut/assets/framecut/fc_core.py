@@ -12,7 +12,17 @@ from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
+# VERSION is the engine's data and cache format, not the release: it changes only when cached stages or projects change
+# meaning. The release a user installed is plugin_version(), read from plugin.json, and every report carries both.
 VERSION = "1.1.0"
+
+
+def plugin_version():
+    """The plugin's release (plugin.json), not the engine format: callers compare it with their reviewed pin."""
+    try:
+        return json.loads((Path(__file__).resolve().parents[4] / "plugin.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return None
 MAX_INTEGER = 2**53 - 1
 
 

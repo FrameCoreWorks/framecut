@@ -11,7 +11,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
+from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
 from fc_media import LIBASS_MISSING, ass_events, capabilities, ffmpeg, probe, run
 from fc_captions import ass_document, caption_font_warnings, project_captions, sidecars
@@ -641,7 +641,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             (work / "review").mkdir()
             for n in sorted(moments)[:100]:
                 ffmpeg(["-i", "video.mp4", "-vf", f"select=eq(n\\,{n}),scale=640:-2", "-frames:v", "1", f"review/frame-{n:08d}.jpg"], timeout, work)
-            receipt = {"schema_version": 1, "engine": VERSION, "status": "render_complete", "mode": mode,
+            receipt = {"schema_version": 1, "engine": VERSION, "plugin_version": plugin_version(), "status": "render_complete", "mode": mode,
                        "project_id": project["id"], "project_revision": project["revision"], "project_hash": fingerprint(project),
                        "deliverable": d, "sequence": seq["id"], "technical": checks, "warnings": plan["warnings"],
                        "visual_audio_review": {"status": "NOT_RUN", "note": "Inspect actual media and record scope; encoder success is not acceptance."},
@@ -702,6 +702,8 @@ def verify_delivery(project, root, relative):
         evidence = read_json(confined(folder, "review-evidence.json", True))
         require(evidence.get("project_hash") == fingerprint(project) and evidence.get("video_hash") == file_hash(folder / "video.mp4"), "Review belongs to stale media", "stale_revision")
         review = evidence["evidence"]
+    rendered_by = {"engine": receipt.get("engine"), "plugin_version": receipt.get("plugin_version")}
     return {"status": "PASS", "project_revision": project["revision"], "technical": checks,
+            "rendered_by": rendered_by, "verified_by": {"engine": VERSION, "plugin_version": plugin_version()},
             "visual_audio_review": review, "delivery_readiness": delivery_readiness(review, receipt),
             "acceptance": "Readiness reflects recorded review, not independent proof or user acceptance"}

@@ -2,9 +2,18 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-14
+
+- FrameCut 0.1.26: honest documentation (HDR conform runs before `ingest`, editor export is picture cuts only) and the plugin release named in capabilities, receipts and `verify`; `tools/check.py` keeps the changelogs and README in step, `tools/bump.py` sets the release everywhere.
+
+## 2026-12-11
+
+- FrameCut 0.1.25: precise word times (`align-words`): CTC forced alignment adapted from WhisperX (BSD-2-Clause) with local wav2vec2 models, offered at first setup only for word-timed captions. See the [handover](docs/handover-2026-12-11.md).
+
 ## 2026-12-08
 
 - FrameCut 0.1.24: meme and reaction beats: native zoom punch, shake, freeze and speed ramp, FrameMotion's drawn meme inserts as overlays, and famous reaction clips from the user or the Vlipsy MCP, offered once at the moment of need and recorded with their rights. See the [handover](docs/handover-2026-12-08b.md).
+- FrameCut 0.1.23: a music-video editing compendium (`references/music-video-editing.md`, byte-identical with Creative Studio's copy), crediting Vidmoat Skills (CC-BY-4.0).
 
 ## 2026-12-07
 
@@ -47,6 +56,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 - FrameCut 0.1.6: the checkpoint records the current layer.
 - FrameCut 0.1.5: mandatory layered work (assembly to QC), one layer at a time with a check after each.
+- FrameCut 0.1.4: Earshot through FrameMotion when Toolbox is absent, and motion returns as ProRes 4444 (alpha) or H.264.
 
 ## 2026-11-14
 
@@ -59,4 +69,4 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-11-12
 
-- Repository created with the FrameCut 0.1.0 plugin, a single-plugin marketplace, installation guide, repository check, reproducible package script and CI.
+- FrameCut 0.1.0: repository created with the plugin, a single-plugin marketplace, installation guide, repository check, reproducible package script and CI.

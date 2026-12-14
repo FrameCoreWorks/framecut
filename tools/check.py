@@ -52,6 +52,15 @@ def main():
     entry = market['plugins'][0]
     require(entry['name'] == 'framecut' and entry['version'] == version, 'Marketplace identity differs')
     require((ROOT / entry['source']).resolve() == PLUGIN, 'Marketplace points outside the plugin')
+    # One release history: every plugin changelog entry has its line in the repository changelog, and the README
+    # names the current release (the 2026-12-14 evaluation found 0.1.23 missing and the README one release behind).
+    released = re.findall(r'^## (\d+\.\d+\.\d+) ', files['CHANGELOG.md'].decode(), re.M)
+    require(released and released[0] == version, f'plugins/framecut/CHANGELOG.md must start with {version}')
+    root_log = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+    missing = [v for v in released if f'FrameCut {v}:' not in root_log]
+    require(not missing, f'Repository CHANGELOG.md lacks FrameCut {", ".join(missing)} (source of truth: plugins/framecut/CHANGELOG.md)')
+    require(f'**Current plugin version: {version}.**' in (ROOT / 'README.md').read_text(encoding='utf-8'),
+            f'README.md must name the current plugin version {version} (source of truth: plugin.json)')
     caps = json.loads(files['capabilities.json'])
     require(caps['plugin'] == {'name': 'framecut', 'version': version}, 'capabilities.json identity differs')
     require(hashlib.sha256(files['contracts/framecore-task.schema.json']).hexdigest() == CONTRACT_SHA == caps['contract_schema']['sha256'],
