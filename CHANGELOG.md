@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-14
 
+- FrameCut 0.1.28: render time estimate and step budgets instead of a fixed 600 s, a stall watchdog, long renders started as background jobs, and review stills in one decoding pass (143 s to 8 s on a synthetic 2:37 film).
 - FrameCut 0.1.27: `plan-assembly` builds a sequence from a shot list in source seconds (gain, fades, transitions, intro, outro, independent audio) and writes reviewed operations instead of hand-written ones or a script.
 - FrameCut 0.1.26: honest documentation (HDR conform runs before `ingest`, editor export is picture cuts only) and the plugin release named in capabilities, receipts and `verify`; `tools/check.py` keeps the changelogs and README in step, `tools/bump.py` sets the release everywhere.
 

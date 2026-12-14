@@ -82,7 +82,8 @@ def validate_request(request):
     require(request['kind'] in ('render', 'storyboard'), 'Unknown job kind')
     identifier(request['deliverable'])
     require(request.get('mode', 'preview') in ('preview', 'final'), 'Unknown render mode')
-    integer(request.get('timeout', 600), 'timeout', 1, 7200)
+    if request.get('timeout') is not None:  # absent: each render step's budget comes from its time estimate
+        integer(request['timeout'], 'timeout', 1, 7200)
     integer(request.get('max_disk_mb', 2048), 'disk budget', 64, 102400)
     return request
 
@@ -156,10 +157,10 @@ def worker(project_path, job_id):
             require(fingerprint(project) == state['project_hash'] == fingerprint(current), 'Queued project changed before execution', 'stale_revision')
             if request['kind'] == 'render':
                 from fc_render import render
-                result = render(project, path.parent, request['deliverable'], request['out'], request.get('mode', 'preview'), request.get('timeout', 600), request.get('max_disk_mb', 2048))
+                result = render(project, path.parent, request['deliverable'], request['out'], request.get('mode', 'preview'), request.get('timeout'), request.get('max_disk_mb', 2048))
             else:
                 from fc_board import storyboard
-                result = storyboard(project, path.parent, request['deliverable'], request['out'], request.get('panels'), request.get('timeout', 600))
+                result = storyboard(project, path.parent, request['deliverable'], request['out'], request.get('panels'), request.get('timeout') or 600)
             state.update(status='completed', result=result, stage='completed')
         except BaseException as error:
             state.update(status='cancelled' if getattr(error, 'code', None) == 'cancelled' or isinstance(error, KeyboardInterrupt) else 'failed',

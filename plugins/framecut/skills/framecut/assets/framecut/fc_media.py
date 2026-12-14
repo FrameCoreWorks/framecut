@@ -17,8 +17,32 @@ from fc_core import (FrameCutError, VERSION, plugin_version, atomic_json, confin
                      identifier, number, require, source_clock)
 
 
-def run(argv, timeout=300, cwd=None):
-    """No shell or remote protocol inputs; kill the whole owned process group on timeout/cancel."""
+# A step that reports no progress for this long is hung, however much of its time budget is left (2026-12-14, P0-2):
+# long renders get a generous budget, and a hang is still caught within minutes instead of at the end of it.
+STALL_SECONDS = 300
+
+
+def progress_mark(path):
+    """The last frame, output time and size FFmpeg wrote to its -progress file, or None before the first report."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 4096))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    marks = {}
+    for key in ("frame", "out_time_us", "total_size"):
+        found = re.findall(rf"^{key}=(\S+)$", tail, re.M)
+        if found:
+            marks[key] = found[-1]
+    return tuple(sorted(marks.items())) or None
+
+
+def run(argv, timeout=300, cwd=None, progress=None, stall=None):
+    """No shell or remote protocol inputs; kill the whole owned process group on timeout/cancel.
+
+    With `progress` (an FFmpeg -progress file) and `stall` seconds, a child whose progress stops moving is stopped as
+    `stalled` before its time budget runs out."""
     require(argv and all(isinstance(x, str) and "\x00" not in x for x in argv), "Invalid process arguments")
     executable = shutil.which(argv[0]) if not Path(argv[0]).is_absolute() else argv[0]
     require(executable is not None and Path(executable).is_file(), f"Missing executable: {Path(argv[0]).name}", "missing_capability")
@@ -28,10 +52,21 @@ def run(argv, timeout=300, cwd=None):
         try:
             from fc_jobs import checkpoint
             deadline = time.monotonic() + timeout
+            mark, moved, looked = None, time.monotonic(), 0.0
             while proc.poll() is None:
                 checkpoint()
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if now >= deadline:
                     raise subprocess.TimeoutExpired(argv, timeout)
+                if progress is not None and stall and now - looked >= 1:
+                    looked, current = now, progress_mark(progress)
+                    if current != mark:
+                        mark, moved = current, now
+                    elif now - moved >= stall:
+                        where = dict(mark).get("frame", "none") if mark else "none"
+                        raise FrameCutError("stalled", f"{Path(argv[0]).name} made no progress for {stall} s (last frame: {where}) "
+                                            "and was stopped; no final was published. Check that the sources are readable and "
+                                            "memory is free, then render again.")
                 if stdout.tell() > 64 * 1024 * 1024 or stderr.tell() > 64 * 1024 * 1024:
                     raise FrameCutError("resource_limit", f"{Path(argv[0]).name} wrote more than 64 MiB of output and was stopped")
                 try:
@@ -48,8 +83,11 @@ def run(argv, timeout=300, cwd=None):
                 raise
             if isinstance(stopped, KeyboardInterrupt):
                 raise FrameCutError("cancelled", "Child cancelled; no final was published") from None
-            raise FrameCutError("resource_limit", f"{Path(argv[0]).name} timed out after {timeout} s; no final was published. "
-                                "Raise --timeout for long sources or split the work.") from None
+            reached = dict(progress_mark(progress) or ()).get("frame") if progress is not None else None
+            raise FrameCutError("resource_limit", f"{Path(argv[0]).name} reached its {timeout} s step budget"
+                                + (f" while still working (frame {reached})" if reached else "") + "; no final was published. "
+                                "Render long films in the background (`render` starts a job by itself when its estimate is long; "
+                                "`job-start` otherwise), or pass a larger --timeout.") from None
         require(stdout.tell() <= 64 * 1024 * 1024 and stderr.tell() <= 64 * 1024 * 1024,
                 "Process evidence exceeds 64 MiB", "resource_limit")
         stdout.seek(0); stderr.seek(0)
@@ -59,9 +97,14 @@ def run(argv, timeout=300, cwd=None):
     return out, err
 
 
-def ffmpeg(args, timeout=300, cwd=None):
-    return run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "warning", "-threads", "2",
-                "-filter_threads", "1", "-filter_complex_threads", "1", *args], timeout, cwd)
+def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS):
+    fd, progress = tempfile.mkstemp(prefix="framecut-progress-", suffix=".txt")
+    os.close(fd)
+    try:
+        return run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "warning", "-progress", progress, "-threads", "2",
+                    "-filter_threads", "1", "-filter_complex_threads", "1", *args], timeout, cwd, progress, stall)
+    finally:
+        Path(progress).unlink(missing_ok=True)
 
 
 def probe(path):
