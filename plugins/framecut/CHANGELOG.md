@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.29 (2026-12-14)
+
+Owner request 2026-12-14, fourth step of the plan from the 2026-12-14 evaluation (item P0-3). Before: `qa-frames` built each storyboard PDF with every page in memory, so a long film's grid board grew with its length (a 10-minute film peaked at 530 MB), and a run over the 4,000-frame cap was refused instead of thinned.
+
+- **Bounded memory:** the run reads the free memory (Linux `/proc/meminfo`, macOS `vm_stat`) or takes `--max-memory-mb` (64 to 65536), plans how many panels one board may hold and splits longer boards into parts (`grid-01`, `grid-02`, ...). A limit below the floor is refused with `resource_limit`.
+- **Density instead of refusal:** above the frame cap the frames inside cut windows are thinned first (step doubled, up to every 30th frame), then the grid; every join keeps its frames. `density` (requested, actual, reason) and a `density_reduced` warning say so.
+- **Report:** `qa-frames.json` and the result carry `resources` (the memory plan, the measured peak memory of the child processes, seconds) and the plugin release. The run's budget follows the render estimate (at least 900 s).
+- Measured in the Claude cloud sandbox, same frames and sheets: a synthetic 2:37 1080x1920 film with 17 cuts (714 frames) peaked at 164 MB before and 84 MB after; a synthetic 10-minute 480x854 film with 60 cuts (2,621 frames, 63 grid sheets) at 530 MB before and 77 MB after. FFmpeg extraction alone peaks at about 76 MB.
+- Evidence: `tests/framecut_qa_memory_test.py` (six tests: a limit below the decoding need is refused with the need, a smaller limit gives smaller board parts, the default follows the free memory, a long film is thinned with a report instead of refused, a short film keeps the asked density, boards split into parts with every frame kept). `python3 tools/check.py` in the Claude cloud sandbox. A real long film on the owner's computer `NOT_RUN`; the memory reading on macOS `NOT_RUN`.
+
 ## 0.1.28 (2026-12-14)
 
 Owner request 2026-12-14, third step of the plan from the 2026-12-14 evaluation (item P0-2). Before: every render step had a fixed 600 s budget; a real final of about 2:37 in 1080x1920 failed on it and needed `--timeout 3600` by hand, and a hung step was only noticed when its budget ran out. Raising the default for everyone was rejected: it hides the missing estimate and delays the detection of a hang.
