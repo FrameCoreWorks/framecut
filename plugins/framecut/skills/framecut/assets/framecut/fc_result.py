@@ -9,15 +9,8 @@ import json
 import platform
 from pathlib import Path
 
-from fc_core import confined, file_hash, read_json, require
+from fc_core import confined, file_hash, plugin_version, read_json, require
 from fc_render import verify_delivery
-
-def plugin_version():
-    """The plugin's release (plugin.json), not the engine version: callers compare it with their reviewed pin."""
-    try:
-        return json.loads((Path(__file__).resolve().parents[4] / "plugin.json").read_text(encoding="utf-8"))["version"]
-    except (OSError, ValueError, KeyError):
-        return None
 
 
 OPERATIONS = ("brief", "analyze", "transcribe", "edit", "captions", "storyboard", "render", "review", "export")

@@ -265,6 +265,19 @@ class Media(unittest.TestCase):
         with self.assertRaises(FrameCutError) as e:render(self.p,self.root,'wide','blocked',mode='final',max_disk_mb=128)
         self.assertEqual(e.exception.code,'qa_failed');self.assertFalse((self.root/'blocked').exists())
 
+    def test_receipt_and_verify_name_the_plugin_release(self):
+        plugin = json.loads((Path(__file__).resolve().parents[1]/'plugin.json').read_text())['version']
+        self.p['sequences'][0]['texts']=[]
+        self.p=commit_revision(self.root/'project.json',self.p,1,'assemble')
+        render(self.p,self.root,'wide','versioned',max_disk_mb=128)
+        receipt=json.loads((self.root/'versioned/receipt.json').read_text())
+        self.assertEqual(receipt['plugin_version'],plugin)
+        checked=verify_delivery(self.p,self.root,'versioned')
+        self.assertEqual(checked['rendered_by']['plugin_version'],plugin)
+        self.assertEqual(checked['verified_by']['plugin_version'],plugin)
+        from fc_media import capabilities
+        self.assertEqual(capabilities()['plugin_version'],plugin)
+
     @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_review_cli_records_partial_then_full_without_losing_previous_evidence(self):
         self.p=commit_revision(self.root/'project.json',self.p,1,'assemble')

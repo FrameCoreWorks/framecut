@@ -36,7 +36,7 @@ ffmpeg -i phone.mov -vf "fps=30,scale=1920:1080:flags=lanczos,setsar=1" \
   -c:a aac -ar 48000 phone_cfr.mp4
 ```
 
-**HDR (HLG or PQ) to SDR Rec.709.** Linearise, map primaries, tone-map, then apply the 709 curve; re-tagging alone gives a washed-out picture. Hable keeps shadow and highlight detail at the cost of slightly darker overall ([ffmpeg tonemap](https://ffmpeg.org/ffmpeg-filters.html#tonemap-1)). Needs a build with `zscale` (Linux builds usually have it; check `ffmpeg -filters | grep zscale`):
+**HDR (HLG or PQ) to SDR Rec.709.** This conform runs outside the FrameCut engine, on the source file before `ingest`: the engine has no tone mapping and refuses an HLG or PQ asset at render (`unsupported_operation`); ingest the converted file. Linearise, map primaries, tone-map, then apply the 709 curve; re-tagging alone gives a washed-out picture. Hable keeps shadow and highlight detail at the cost of slightly darker overall ([ffmpeg tonemap](https://ffmpeg.org/ffmpeg-filters.html#tonemap-1)). Needs a build with `zscale` (Linux builds usually have it; check `ffmpeg -filters | grep zscale`):
 
 ```bash
 ffmpeg -i hdr.mov -vf "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\

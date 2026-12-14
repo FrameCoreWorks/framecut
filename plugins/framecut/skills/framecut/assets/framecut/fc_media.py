@@ -13,7 +13,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 
-from fc_core import (FrameCutError, VERSION, atomic_json, confined, file_hash, fingerprint,
+from fc_core import (FrameCutError, VERSION, plugin_version, atomic_json, confined, file_hash, fingerprint,
                      identifier, number, require, source_clock)
 
 
@@ -135,7 +135,7 @@ def has_filter(name):
 
 
 def capabilities():
-    result = {"engine": "FrameCut", "version": VERSION, "installs_performed": False, "tools": {}}
+    result = {"engine": "FrameCut", "version": VERSION, "plugin_version": plugin_version(), "installs_performed": False, "tools": {}}
     for name in ("ffmpeg", "ffprobe"):
         try:
             out, _ = run([name, "-version"], 10)
