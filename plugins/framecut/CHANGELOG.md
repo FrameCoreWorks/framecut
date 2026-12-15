@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.30 (2026-12-15)
+
+Owner request 2026-12-15 ("Tak, wszystkie 4 PR-y"): the lessons from the owner's generative music-video compendium v3, gathered on two complete music-video and lyric-video productions from AI clips. Trigger: real-use defects the client caught (cuts about 0.2 s off the beat from 2:20 after a 126.15 instead of 126.00 BPM measurement, cuts half a bar beside a bass hit, a character entering 0.33 s after the chorus kick, a dance tempo guessed by eye, an old repeat brought back by a rebuild).
+
+- **`references/music-video-editing.md` version 3** (shared byte for byte with Creative Studio 1.188.0): precise tempo measurement with a drift test and a tempo map for live songs (1.1), the bass-accent map and the measured chorus entry (1.2), cutting on accents, a repeated gesture of fixed length and the carry-over move (3), the ECC join of a zoomed first frame (8.2), repairs only with consent and the methods that worked (8.4), 25 to 24 fps conform and RIFE slow motion (8.5), colour and grain lessons (9), singing in frame, the artist's master kept with one constant gain, measured dance tempo (10, 10.1), title and closing frame (10.2), flashes (10.3), an edit built in code (10.4), client notes (11.1) and the delivery checklist (12).
+- **Corrected:** a bar at 126 BPM and 25 fps is 47.62 frames (was 47.56) and adding 48 frames drifts about 0.3 s after 20 bars (was 0.4 s); 104 to 126 BPM is ×1.2115 (was ×1.208).
+- **Copy pin:** `tools/check.py` pins the page's SHA-256, the same hash Creative Studio's `knowledge_wiring_test.py` pins, so the two copies cannot drift apart unnoticed.
+- Evidence: `python3 tools/check.py` in the Claude cloud sandbox. The tools that measure drift, accents and dance tempo follow in the next releases; fresh-client behaviour `NOT_RUN`.
+
 ## 0.1.29 (2026-12-14)
 
 Owner request 2026-12-14, fourth step of the plan from the 2026-12-14 evaluation (item P0-3). Before: `qa-frames` built each storyboard PDF with every page in memory, so a long film's grid board grew with its length (a 10-minute film peaked at 530 MB), and a run over the 4,000-frame cap was refused instead of thinned.

@@ -15,6 +15,9 @@ import zipfile
 
 from package import ROOT, PLUGIN, build, source_files
 
+# Shared byte for byte with Creative Studio (skills/creative-music-video-director/references/music-video-editing.md),
+# whose knowledge_wiring_test pins the same hash: change both copies and both pins in the same release.
+MUSIC_VIDEO_EDITING_SHA = 'a6173ed5da81024871194ae22a76130cc6314c7113f8209b7cbc9fc11333ec1d'
 CONTRACT_SHA = 'e7cc0f4e612395768e8c8c6cf2a033a555bc69b4c8ea5ca45c4db019a342897a'
 STUDIO_SKILLS = ('opencut-video-studio', 'caption-studio', 'hyperframes-workflow', 'remotion-video-production')
 FAST = ('captions_test.py', 'welcome_test.py', 'edit_export_test.py', 'framecut_editor_test.py', 'framecut_pixel_test.py')
@@ -81,6 +84,8 @@ def main():
     descriptions = [meta['description'], entry['description'], *(m['description'] for m in manifests),
                     manifests[1]['interface']['longDescription'], market['description']]
     require(not any(NOT_IN_DESCRIPTIONS.search(d) for d in descriptions), 'A description presents FrameCut as taken out of another plugin')
+    require(hashlib.sha256(files['skills/framecut/references/music-video-editing.md']).hexdigest() == MUSIC_VIDEO_EDITING_SHA,
+            'music-video-editing.md differs from the hash shared with Creative Studio')
     for copy in COPIES:
         readme = (PLUGIN / copy).parent / 'README.md'
         recorded = re.findall(r'`([0-9a-f]{64})`', readme.read_text())
