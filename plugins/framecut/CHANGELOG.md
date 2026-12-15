@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.31 (2026-12-15)
+
+Owner request 2026-12-15 ("Tak, wszystkie 4 PR-y"), from the generative music-video compendium v3: the client heard cuts drift off the beat after two minutes because the tempo was measured to two decimals, and cuts landed beside the bass hits.
+
+- **`beats` precise tempo:** every clear onset is numbered by its whole-beat distance from the previous one and a straight line is fitted through them, so `bpm_precise` (three decimals) and the steady `grid` (`first_beat`, `period`) hold over a whole song; the grid is then re-snapped from that line. A synthetic 128.37 BPM, three-minute track now measures within 0.02 BPM with late beats within 15 ms (the old grid was 0.5 BPM off).
+- **Drift test:** `drift` gives the median offset of the snapped beats from the steady line per 20 s window, with a `tempo_drift` warning over 20 ms (live playing or a tempo change).
+- **`--bpm`** takes the tempo from the artist or the project file and detects only the phase; **`--accents`** adds each beat's 30-120 Hz energy against the median beat and lists the kick hits (`strong`); **`--click`** writes the song with a click on every grid beat (louder every `--accent-every` beats from `--downbeat`) to check by ear before cutting.
+- Editor craft and the runtime README describe the new fields. Evidence: `python3 tools/check.py` in the Claude cloud sandbox with synthetic tracks; a real song and macOS `NOT_RUN`. Dance-tempo measurement and `qa-frames --compare` are not in this release.
+
 ## 0.1.30 (2026-12-15)
 
 Owner request 2026-12-15 ("Tak, wszystkie 4 PR-y"): the lessons from the owner's generative music-video compendium v3, gathered on two complete music-video and lyric-video productions from AI clips. Trigger: real-use defects the client caught (cuts about 0.2 s off the beat from 2:20 after a 126.15 instead of 126.00 BPM measurement, cuts half a bar beside a bass hit, a character entering 0.33 s after the chorus kick, a dance tempo guessed by eye, an old repeat brought back by a rebuild).

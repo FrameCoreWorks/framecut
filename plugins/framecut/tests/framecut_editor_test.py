@@ -16,7 +16,7 @@ from fc_core import FrameCutError, apply_operations, validate  # noqa: E402
 from fc_media import ffmpeg, ingest  # noqa: E402
 from fc_render import render  # noqa: E402
 from fc_board import preview_frame  # noqa: E402
-from fc_editor import audible_end, beat_grid, plan_music_backtime, plan_silence_cuts  # noqa: E402
+from fc_editor import audible_end, beat_grid, plan_music_backtime, plan_silence_cuts, write_click  # noqa: E402
 from fc_qa import frame_plan, qa_frames  # noqa: E402
 from framecut import project_init  # noqa: E402
 
@@ -157,6 +157,50 @@ class Media(unittest.TestCase):
                 self.assertLess(abs(phase - round(phase)) * period, 0.03, (bpm, beat))
             self.assertEqual(grid['beat_frames'][3], round(grid['beats'][3] * 30))
             self.assertGreater(grid['confidence'], 0.6)
+
+    def test_long_song_tempo_is_precise_and_steady(self):
+        # 128.37 BPM over three minutes: a tempo rounded to whole hops would drift by a whole beat; the line fit must not.
+        path = self.root / 'long.wav'
+        click_track(path, 128.37, seconds=180, rate=11025, offset=0.4)
+        grid = beat_grid(path, fps=25, accents=True)
+        self.assertAlmostEqual(grid['bpm_precise'], 128.37, delta=0.02)
+        period = 60 / 128.37
+        late = [b for b in grid['beats'] if b > 170]
+        for beat in late:
+            phase = (beat - 0.4) / period
+            self.assertLess(abs(phase - round(phase)) * period, 0.015, beat)
+        self.assertLess(grid['drift']['max_ms'], 10)
+        self.assertNotIn('warnings', grid)
+        self.assertEqual(len(grid['accents']['ratio']), len(grid['beats']))
+
+    def test_supplied_tempo_click_and_accents(self):
+        path = self.root / 'kick.wav'
+        rate, seconds, bpm = 11025, 16, 100
+        samples = array.array('h', [0]) * (rate * seconds)
+        period = 60 / bpm
+        for index in range(int((seconds - 0.5) / period)):
+            start = int((0.3 + index * period) * rate)
+            kick = index % 4 == 0  # a low thump on every bar, a high tick on the other beats
+            for i in range(int(0.06 * rate)):
+                f = 60 if kick else 3000
+                samples[start + i] = int(18000 * math.exp(-i / (0.012 * rate)) * math.sin(2 * math.pi * f * i / rate))
+        with wave.open(str(path), 'wb') as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(samples.tobytes())
+        grid = beat_grid(path, bpm=100, accents=True)
+        self.assertEqual(grid['bpm_precise'], 100.0)
+        self.assertEqual(grid['grid']['source'], 'supplied tempo')
+        self.assertAlmostEqual(grid['grid']['first_beat'], 0.3, delta=0.015)
+        strong = grid['accents']['strong']
+        self.assertTrue(strong and all((i - strong[0]) % 4 == 0 for i in strong), strong)
+        out = self.root / 'checks' / 'click.wav'
+        first, step = grid['grid']['first_beat'], grid['grid']['period']
+        info = write_click(path, out, [first + k * step for k in range(10)], 16, accent_every=4)
+        self.assertEqual(info['clicks'], 10)
+        with wave.open(str(out)) as w:
+            self.assertEqual(w.getframerate(), 22050)
+            self.assertAlmostEqual(w.getnframes() / 22050, 16, delta=0.1)
+        with self.assertRaises(FrameCutError):
+            beat_grid(path, bpm=500)
 
     def test_beat_grid_flags_music_without_a_pulse(self):
         ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=8', str(self.root / 'tone.wav')])
