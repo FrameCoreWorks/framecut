@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-15
 
+- FrameCut 0.1.31: `beats` measures a precise tempo over the whole song (line fit), reports drift per 20 s, takes a known `--bpm`, marks kick accents and writes a click file to check the grid by ear.
 - FrameCut 0.1.30: music-video editing page version 3 (shared with Creative Studio): precise tempo with a drift test, accent map, measured dance tempo, AI-clip joins and repairs, colour lessons, client notes and file checks; its hash is pinned in both repositories.
 
 ## 2026-12-14

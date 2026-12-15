@@ -127,6 +127,7 @@ These are editing patterns, not a measured virality score; never present them as
 
 - Run `beats` on the music asset. Put strong picture changes on downbeats (beat one of a bar), shot changes on beats, scene changes on 4- or 8-bar phrase boundaries. Cutting a frame or two early or on an off-beat reads looser and more organic; choose it on purpose.
 - `beats` finds the pulse, not the bar: count bars from a strong beat you can hear, and check for half or double tempo. With a `low_confidence` warning, cut by ear.
+- For a music video or any cut longer than a minute, build on `bpm_precise` and the steady `grid`, not the two-decimal `bpm` (that rounding alone drifts about 0.3 s over four minutes). When the artist or the project file gives the tempo, pass `--bpm`. Write `--click` (with `--accent-every 4 --downbeat N` once you hear the bar) and listen to the whole song before the first cut; a `tempo_drift` warning means live playing or a tempo change, so cut to the snapped `beats` there. `--accents` marks the kick hits (`strong`): land flashes and hard cuts on those, not on every beat.
 - **Edit music to length** by removing whole bars or phrases at matching musical points and crossfading over a beat; check that no downbeat doubles at the joint. Avoid stretching music audibly.
 - **Hit the ending:** back-time the track (start it earlier) so its real ending lands on the last frame or the logo, instead of fading out a song mid-phrase. `backtime-music` plans it: it finds the track's audible end, cuts the head instead of the tail, moves the entry to a beat when you pass the `beats` grid, ramps the entry and never fades the ending. Pass `--land-at` with the final hit's time to land the hit on the logo and let the tail ring on. Listen to the entry, which now starts mid-song.
 - Vary cut density with the energy of the section: every beat only at peaks or a drop, every two beats for most social edits, every bar (four beats) in calm passages (*practitioner rule*). Cutting on every beat from start to finish reads mechanical; let movement inside the shot land on the beat too.
@@ -216,7 +217,7 @@ Say so plainly and offer the route that exists, instead of approximating silentl
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
 - **Colour pipeline** (LUTs, curves, wheels, qualifiers, scopes, log transforms): not available; see [colour](#colour-for-editors).
 - **Voice isolation, dialogue levelling, compression and de-essing:** use the high-pass, low-pass and denoise effects, or Earshot through Toolbox for analysis.
-- **Downbeat and bar detection:** `beats` gives the pulse only.
+- **Downbeat and bar detection:** `beats` gives the pulse and the kick accents; choose the downbeat by ear with the click file.
 - **Adjustment layers and nesting:** per-clip effects, or render a section and ingest it.
 
 ## Sources

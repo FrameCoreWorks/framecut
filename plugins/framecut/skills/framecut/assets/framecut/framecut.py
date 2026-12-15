@@ -206,7 +206,13 @@ def main(argv=None):
         if name == "plan-assembly":
             q.add_argument("--spec", required=True, help="Assembly list JSON: shots by asset and source seconds, in order, with audio")
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operations to review and apply")
-        if name == "beats": q.add_argument("--fps", help="Rational num/den for beat frame numbers")
+        if name == "beats":
+            q.add_argument("--fps", help="Rational num/den for beat frame numbers")
+            q.add_argument("--bpm", type=float, help="Known tempo (from the artist or the project file); only the phase is detected")
+            q.add_argument("--accents", action="store_true", help="Add the low-band (kick) strength of every beat")
+            q.add_argument("--click", help="New project-relative WAV: the song with a click on every steady-grid beat, to check by ear")
+            q.add_argument("--accent-every", type=int, help="Louder click every N beats (4 for 4/4 bars), counted from --downbeat")
+            q.add_argument("--downbeat", type=int, default=0, help="Index of the first downbeat in the grid (default 0)")
         if name == "backtime-music":
             q.add_argument("--sequence", required=True)
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operation to review and apply")
@@ -308,11 +314,24 @@ def main(argv=None):
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
                 source = confined(root, asset["path"], True)
                 require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
-                grid = beat_grid(source, Fraction(args.fps) if args.fps else None)
+                grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents)
                 grid["source_hash"] = asset["sha256"]
+                if args.click:
+                    from fc_editor import write_click
+                    require("grid" in grid, "No steady grid to click: the song has too few clear beats; supply --bpm")
+                    first, period = grid["grid"]["first_beat"], grid["grid"]["period"]
+                    steady = [first + k * period for k in range(int((grid["analyzed_seconds"] - first) / period) + 1) if first + k * period >= 0]
+                    grid["click"] = write_click(source, confined_output(root, args.click), steady, grid["analyzed_seconds"],
+                                                args.accent_every, args.downbeat)
+                    grid["click"]["path"] = args.click
                 atomic_json(confined_output(root, args.out), grid)
                 result = {k: grid[k] for k in ("status", "bpm", "confidence", "analyzed_seconds")}
-                result.update(beats=len(grid["beats"]), path=args.out)
+                result.update({k: grid[k] for k in ("bpm_precise", "warnings") if k in grid})
+                if "drift" in grid:
+                    result["drift_max_ms"] = grid["drift"]["max_ms"]
+                if "accents" in grid:
+                    result["strong_beats"] = len(grid["accents"]["strong"])
+                result.update(beats=len(grid["beats"]), path=args.out, click=args.click)
             elif cmd == "backtime-music":
                 from fc_editor import audible_end, plan_music_backtime
                 asset = project["assets"][args.asset]
