@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-15
+
+- FrameCut 0.1.30: music-video editing page version 3 (shared with Creative Studio): precise tempo with a drift test, accent map, measured dance tempo, AI-clip joins and repairs, colour lessons, client notes and file checks; its hash is pinned in both repositories.
+
 ## 2026-12-14
 
 - FrameCut 0.1.29: `qa-frames` in bounded memory: boards split into parts, density thinned above the frame cap instead of a refusal, and a report of density and peak memory (a synthetic 10-minute film: 530 MB to 77 MB).
