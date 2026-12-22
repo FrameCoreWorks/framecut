@@ -199,7 +199,7 @@ def capabilities():
         result["pillow"] = {"status": "installed", "version": PIL.__version__}
     except ImportError:
         result["pillow"] = {"status": "missing", "plan": "Install Pillow in the selected local Python environment before native transforms/storyboards."}
-    result["features"] = ["timeline-read", "transactional-edits", "preview-frame", "storyboard", "durable-jobs", "keyframes", "variant-framing", "freeze-frame", "speed-curve", "effect-catalogue", "transition-styles", "audio-micro-fades", "silence-cut-plan", "beat-grid", "shot-list", "contact-sheets"]
+    result["features"] = ["timeline-read", "transactional-edits", "preview-frame", "storyboard", "durable-jobs", "keyframes", "variant-framing", "freeze-frame", "speed-curve", "effect-catalogue", "transition-styles", "audio-micro-fades", "silence-cut-plan", "beat-grid", "shot-list", "contact-sheets", "speech-reading", "speech-check"]
     result["installation_policy"] = "Use the existing complete inventory and disclose its missing-tool plan; this probe installs nothing."
     return result
 
@@ -312,6 +312,23 @@ def model_language_check(model, language):
             "speech in another language will come out as English guesses") if language == "auto" else None
 
 
+def fit_recogniser_words(source, asset, data):
+    """Recogniser word times (`asr_word`) moved onto the measured sound and inside the file; other timing is left alone."""
+    length, words = asset["probe"]["duration"], data.get("words") or []
+    data = dict(data, segments=[dict(s, end=min(s["end"], length)) if isinstance(s.get("end"), (int, float)) else s
+                                for s in data.get("segments", []) if not isinstance(s.get("start"), (int, float)) or s["start"] < length - 0.02])
+    if data.get("timing") != "asr_word" or not words or not asset["probe"].get("has_audio") \
+            or not all(isinstance(w.get(k), (int, float)) for w in words for k in ("start", "end")):
+        return data
+    from fc_speech import fit_to_sound
+    levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run)
+    data["words"], lost = fit_to_sound(words, fc_shots.pauses(levels, length, .2)[0], length)
+    data["limitations"] = [*data.get("limitations", []), "Word edges beside a pause were moved onto the measured sound; edges inside running speech stay estimates."]
+    if lost:
+        data["limitations"].append(f"{lost} word(s) the recogniser placed after the end of the file were left out")
+    return data
+
+
 def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False):
     require(asset["probe"].get("has_audio"), "Source has no speech/audio stream")
     require(re.fullmatch(r"[a-z]{2,3}|auto", language), "Invalid language code")
@@ -326,6 +343,7 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
         # Fixed worker, not a user-authored Python expression. Explicit runtime can be an isolated environment.
         out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, "words" if word_times else "segments"], timeout)
         data = json.loads(out.strip().splitlines()[-1])
+    data = fit_recogniser_words(source, asset, data)
     data.update(model_hash=file_hash(model), source_hash=asset["sha256"])
     result = transcript_import(asset, data)
     if language_warning:

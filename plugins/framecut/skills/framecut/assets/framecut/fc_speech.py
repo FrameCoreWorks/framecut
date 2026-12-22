@@ -1,0 +1,472 @@
+"""Reading speech for an edit: what was said, which lines are takes of each other, and what a cut did to the meaning.
+
+`read_speech` turns a timed transcript into sentences with pauses, take groups, fillers and the words that carry meaning.
+`check_speech` reads a sequence back as the viewer will hear it and names joins that change what a person said.
+Both compare text and times only. They choose nothing: which take is better is a matter of listening."""
+import re
+from difflib import SequenceMatcher
+from fractions import Fraction
+
+from fc_core import event_start, ratio, require, span_seconds
+
+LONG_PAUSE = 0.8            # shown in the sheet; ends a line when the transcript has no punctuation
+LINE_BREAK = 2.5            # ends a line in a punctuated transcript too
+CLEAN_GAP = 0.08            # room on both sides of a filler that a cut can use
+TAKE_WINDOW = 180.0         # takes of a line are said close together
+TAKE_ALIKE = 0.7
+SHORT_WORD = 0.12           # a word moved out of a pause keeps at least this much sound
+LEAD, TAIL, END_TAIL = 0.1, 0.15, 0.2   # kept before the first word, after the last one at a join, and where a passage ends
+EDGE = 0.06                 # a cut this close to a word's edge is not inside the word
+
+ABBREVIATIONS = {"dr", "mr", "mrs", "ms", "prof", "st", "vs", "etc", "e.g", "i.e", "np", "itd", "itp", "tzw", "m.in", "inż", "mgr", "ul", "nr", "tzn", "tj", "św"}
+
+FILLERS = {"en": r"u+m+|u+h+|e+r+m*|h+m+|m+h*m+|e+h+m*", "pl": r"y+m*|e+|e+m+|h+m+|m+h*m+|u+m+|ekhm"}
+HABITS = {"en": ("you know", "i mean", "sort of", "kind of", "like", "basically", "actually"),
+          "pl": ("znaczy", "jakby", "w sensie", "wiesz", "prawda", "generalnie", "po prostu", "tak naprawdę")}
+MEANING = {
+    "en": r"not|no|never|nobody|nothing|none|nowhere|without|neither|nor|cannot|\w+n['’]t|only|almost|nearly|some|sometimes|maybe|perhaps|probably|"
+          r"possibly|might|could|about|around|roughly|if|unless|except|until|more|less|fewer|most|least|few|hardly|barely|rarely|allegedly|"
+          r"two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundreds?|thousands?|millions?|billions?|half|percent",
+    "pl": r"nie|nigdy|nikt|nikogo|nic|niczego|żad\w+|bez|ani|tylko|prawie|może|chyba|raczej|czasem|czasami|niektór\w+|około|jeśli|jeżeli|gdyby|"
+          r"oprócz|dopóki|więcej|mniej|najwyżej|najmniej|ledwo|rzadko|podobno|rzekomo|pół|połow\w+|dwa|dwie|dwóch|trzy|trzech|cztery|czterech|pięć|"
+          r"sześć|siedem|osiem|dziewięć|dziesięć|dwadzieścia|sto|stu|tysiąc\w*|tysięcy|milion\w*|miliard\w*|procent"}
+# Openers that carry nothing back by themselves; the word after them decides.
+OPENERS = {"en": "and so well now then".split(), "pl": "i a no więc to wtedy".split()}
+LEANS = {"en": "but because or he she they him her them this these those which that's that’s he's he’s she's she’s they're they’re they've they’ve they'd he'd she'd also instead however".split(),
+         "pl": "ale bo ponieważ albo lub dlatego natomiast jednak on ona oni one ich jego jej potem też zresztą".split()}
+
+
+def _bare(token):
+    return re.sub(r"^[^\w]+|[^\w%]+$", "", token)
+
+
+def _is(patterns, language, token):
+    pattern = patterns.get(language)
+    return bool(pattern and re.fullmatch(pattern, _bare(token).casefold()))
+
+
+def _keeps(language, token):
+    return bool(re.search(r"\d", token)) or _is(MEANING, language, token)
+
+
+def _ends(token, following):
+    """True when this token closes a sentence. `following` is the next token or None."""
+    core = token.rstrip("\"'”’»)")
+    if core.endswith(("?", "!", "…", "...")):
+        return True
+    if not core.endswith("."):
+        return False
+    if core[:-1].casefold().lstrip("(\"'„“«") in ABBREVIATIONS or re.fullmatch(r"[^\W\dI]", core[:-1]):
+        return following is None
+    return following is None or not following.lstrip("\"'„“«(")[:1].islower()
+
+
+def _language(analysis):
+    return str(analysis.get("language") or "unknown").casefold()[:2]
+
+
+def _units(analysis):
+    """Timed pieces of text: words when they have times, otherwise the transcript's segments."""
+    def timed(items):
+        return sorted((x for x in items if isinstance(x.get("start"), (int, float)) and isinstance(x.get("end"), (int, float)) and (x.get("text") or "").strip()),
+                      key=lambda x: (x["start"], x["end"]))
+    words = timed(analysis.get("words", []))
+    return (words, True) if words else (timed(analysis.get("segments", [])), False)
+
+
+def _points_back(tokens, language):
+    words = [_bare(t).casefold() for t in tokens if not _is(FILLERS, language, t)]
+    while words and words[0] in OPENERS.get(language, ()):
+        words.pop(0)
+    return bool(words) and words[0] in LEANS.get(language, ())
+
+
+def _punctuated(units):
+    tokens = [t for u in units for t in u["text"].split()]
+    return sum(_ends(t, None) for t in tokens) * 40 >= len(tokens)
+
+
+def _sentences(units, language):
+    groups, current = [], []
+    line_break = LINE_BREAK if _punctuated(units) else LONG_PAUSE
+    for i, unit in enumerate(units):
+        after = units[i + 1] if i + 1 < len(units) else None
+        current.append(unit)
+        closed = _ends(unit["text"].split()[-1], after["text"].split()[0] if after else None)
+        # The speaker stopped and began the same line again.
+        restart = len(current) >= 3 and [_bare(u["text"]).casefold() for u in units[i + 1:i + 4]] == [_bare(u["text"]).casefold() for u in current[:3]]
+        if closed or restart or after is None or after["start"] - unit["end"] >= line_break or after.get("speaker") != unit.get("speaker"):
+            groups.append((current, closed))
+            current = []
+    result, before = [], None
+    for number, (group, closed) in enumerate(groups, 1):
+        text = " ".join(u["text"].strip() for u in group)
+        tokens = text.split()
+        inside = [{"after": _bare(a["text"].split()[-1]), "after_word": a["id"], "seconds": round(b["start"] - a["end"], 3)}
+                  for a, b in zip(group, group[1:]) if b["start"] - a["end"] >= LONG_PAUSE]
+        result.append({"id": f"s{number:03d}", "start": group[0]["start"], "end": group[-1]["end"], "speaker": group[0].get("speaker"), "text": text,
+                       "pause_before": round(max(0.0, group[0]["start"] - before), 3) if before is not None else None,
+                       "unfinished": not closed or tokens[-1].rstrip("\"'”’»)").endswith(("…", "...")),
+                       "leans_on_previous": _points_back(tokens, language),
+                       "keep": [_bare(t) for t in tokens if _keeps(language, t)], "pauses_inside": inside, "words": [u["id"] for u in group]})
+        before = group[-1]["end"]
+    return result
+
+
+def _plain(sentence, language):
+    return [_bare(t).casefold() for t in sentence["text"].split() if _bare(t) and not _is(FILLERS, language, t)]
+
+
+def _alike(first, second, first_unfinished):
+    if min(len(first), len(second)) >= 4 and SequenceMatcher(None, first, second, autojunk=False).ratio() >= TAKE_ALIKE:
+        return True
+    # A broken start: the speaker stopped and began the same line again.
+    head = second[:len(first)]
+    return first_unfinished and 3 <= len(first) <= len(second) and SequenceMatcher(None, first, head, autojunk=False).ratio() >= 0.8
+
+
+def _takes(sentences, language):
+    plain = [_plain(s, language) for s in sentences]
+    group = list(range(len(sentences)))
+    for i, first in enumerate(sentences):
+        for j in range(i + 1, len(sentences)):
+            second = sentences[j]
+            if second["start"] - first["end"] > TAKE_WINDOW:
+                break
+            if first["speaker"] == second["speaker"] and _alike(plain[i], plain[j], first["unfinished"]):
+                old, new = group[j], group[i]
+                group = [new if g == old else g for g in group]
+    takes = []
+    for root in sorted(set(group)):
+        members = [i for i, g in enumerate(group) if g == root]
+        if len(members) < 2:
+            continue
+        complete = [i for i in members if not sentences[i]["unfinished"]]
+        base = complete[0] if complete else members[0]
+        differences = []
+        for i in members:
+            if i == base or (i not in complete and complete):
+                continue
+            only_first, only_this = [], []
+            for tag, a, b, c, d in SequenceMatcher(None, plain[base], plain[i], autojunk=False).get_opcodes():
+                if tag != "equal":
+                    only_first += plain[base][a:b]
+                    only_this += plain[i][c:d]
+            differences.append({"first": sentences[base]["id"], "this": sentences[i]["id"], "only_first": only_first, "only_this": only_this})
+        takes.append({"id": f"t{len(takes) + 1}", "sentences": [sentences[i]["id"] for i in members], "complete": [sentences[i]["id"] for i in complete],
+                      "differences": differences,
+                      "meaning_differs": any(_keeps(language, w) for d in differences for w in d["only_first"] + d["only_this"])})
+    return takes
+
+
+def read_speech(analysis):
+    language = _language(analysis)
+    units, has_words = _units(analysis)
+    require(units, "No timed speech for this asset: transcribe it or import a transcript first", "needs_transcript")
+    sentences = _sentences(units, language)
+    warnings = []
+    if not has_words:
+        warnings.append("No word times: lines follow the transcript's segments, and fillers and repeats cannot be placed. Use transcribe --word-times or align-words")
+    if language not in MEANING:
+        warnings.append(f"Language '{language}': no word lists, so negation, numbers in words, fillers and dependent openings are not marked; read for them")
+    tokens = sum(len(s["text"].split()) for s in sentences)
+    if tokens >= 40 and not _punctuated(units):
+        warnings.append("Almost no punctuation in this transcript: lines follow pauses, not sentences, and 'unfinished' means little")
+    fillers, repeats = [], []
+    for i, unit in enumerate(units if has_words else ()):
+        before = unit["start"] - units[i - 1]["end"] if i else CLEAN_GAP
+        after = units[i + 1]["start"] - unit["end"] if i + 1 < len(units) else CLEAN_GAP
+        if _is(FILLERS, language, unit["text"]):
+            fillers.append({"word": unit["id"], "text": _bare(unit["text"]), "start": unit["start"], "end": unit["end"],
+                            "clean_cut": before >= CLEAN_GAP - 1e-6 and after >= CLEAN_GAP - 1e-6})
+        elif i and unit.get("speaker") == units[i - 1].get("speaker") and _bare(unit["text"]) and after is not None \
+                and _bare(unit["text"]).casefold() == _bare(units[i - 1]["text"]).casefold() and not re.search(r"[.!?,;:]$", units[i - 1]["text"]):
+            repeats.append({"words": [units[i - 1]["id"], unit["id"]], "text": f"{_bare(units[i - 1]['text'])} {_bare(unit['text'])}",
+                            "start": units[i - 1]["start"], "end": unit["end"]})
+    if has_words and not fillers and tokens >= 150 and language in FILLERS:
+        warnings.append("Not one \"um\" in this transcript: recognisers usually leave fillers out of the text, so the speech can still have them; listen at the joins")
+    whole = " " + " ".join(_bare(t).casefold() for s in sentences for t in s["text"].split()) + " "
+    habits = {h: n for h in HABITS.get(language, ()) if (n := len(re.findall(rf"(?<= ){re.escape(h)}(?= )", whole))) >= 3}
+    spoken = sum(s["end"] - s["start"] for s in sentences)
+    return {"language": language, "word_times": has_words, "texts": {u["id"]: u["text"].strip() for u in units}, "sentences": sentences, "takes": _takes(sentences, language), "fillers": fillers,
+            "repeats": repeats, "habits": habits, "words_per_minute": round(tokens / spoken * 60) if spoken > 0 else None, "warnings": warnings,
+            "review": "Text and times only. Listen before choosing a take: the last one is not always the best, and similar lines can be a deliberate list."}
+
+
+def _clock(seconds):
+    tenths = round(seconds * 10)
+    return f"{tenths // 600}:{tenths // 10 % 60:02d}.{tenths % 10}"
+
+
+def _with_pauses(sentence, texts):
+    waits = {p["after_word"]: p["seconds"] for p in sentence["pauses_inside"]}
+    if not waits:
+        return sentence["text"]
+    return " ".join(texts[w] + (f" ({waits[w]:.1f} s)" if w in waits else "") for w in sentence["words"])
+
+
+def sheet(reading):
+    """The reading as plain text: one line a sentence, for choosing lines by content."""
+    take_of = {s: t for t in reading["takes"] for s in t["sentences"]}
+    lines = [f"language {reading['language']}, {len(reading['sentences'])} lines, {reading['words_per_minute']} words a minute"]
+    for s in reading["sentences"]:
+        marks = []
+        if s["unfinished"]: marks.append("unfinished")
+        if s["leans_on_previous"]: marks.append("needs the line before")
+        if s["id"] in take_of: marks.append("take " + take_of[s["id"]]["id"])
+        if s["keep"]: marks.append("keep: " + ", ".join(s["keep"]))
+        if s["pause_before"] and s["pause_before"] >= LONG_PAUSE:
+            lines.append(f"      (pause {s['pause_before']:.1f} s)")
+        who = f"{s['speaker']}: " if s["speaker"] else ""
+        lines.append(f"{s['id']}  {_clock(s['start'])}-{_clock(s['end'])}  {who}{_with_pauses(s, reading['texts'])}" + (f"  [{'; '.join(marks)}]" if marks else ""))
+    for t in reading["takes"]:
+        lines.append(f"take {t['id']}: {', '.join(t['sentences'])}" + ("  MEANING DIFFERS" if t["meaning_differs"] else ""))
+        for d in t["differences"]:
+            if d["only_first"] or d["only_this"]:
+                lines.append(f"  {d['first']} has [{' '.join(d['only_first'])}], {d['this']} has [{' '.join(d['only_this'])}]")
+    if reading["fillers"]:
+        clean = sum(f["clean_cut"] for f in reading["fillers"])
+        lines.append(f"fillers: {len(reading['fillers'])}, of which {clean} have room for a clean cut")
+    lines += [f"warning: {w}" for w in reading["warnings"]]
+    return "\n".join(lines) + "\n"
+
+
+def fit_to_sound(words, silences, duration):
+    """(words, dropped): recogniser word times moved onto the sound.
+
+    A recogniser hands out time without gaps, so a word before a pause seems to last through it and the pause disappears.
+    Each measured silence pushes the words that reach into it back to the side where most of them lies; text and order stay."""
+    kept = [dict(w, end=min(w["end"], duration)) for w in words if w["start"] < duration - 0.02]
+    first = 0
+    for silence in sorted(silences, key=lambda s: s["start"]):
+        a, b = silence["start"], silence["end"]
+        while first < len(kept) and kept[first]["end"] <= a:
+            first += 1
+        last = first
+        while last < len(kept) and kept[last]["start"] < b:
+            last += 1
+        middle = (a + b) / 2
+        split = first
+        while split < last and a > 0.05 and (b >= duration - 0.05 or (kept[split]["start"] + kept[split]["end"]) / 2 < middle):
+            split += 1
+        left, right = kept[first:split], kept[split:last]
+        if left:
+            _spread(left, max(0.0, min(left[0]["start"], a - sum(min(SHORT_WORD, w["end"] - w["start"]) for w in left))), a)
+            _make_room(kept, first)
+        if right:
+            shortest = sum(min(SHORT_WORD, w["end"] - w["start"]) for w in right)
+            _spread(right, b, min(duration, max(right[-1]["end"], b + shortest)))
+            for following in range(last, len(kept)):
+                if kept[following]["start"] >= kept[following - 1]["end"]:
+                    break
+                kept[following]["start"] = kept[following - 1]["end"]
+                kept[following]["end"] = max(kept[following]["end"], kept[following]["start"] + 0.02)
+    return [dict(w, start=round(w["start"], 3), end=round(w["end"], 3)) for w in kept if w["end"] - w["start"] >= 0.002], len(words) - len(kept)
+
+
+def _spread(words, low, high):
+    """Give the words the stretch low..high; one that already fits keeps its own inner edge."""
+    if len(words) == 1:
+        word, shortest = words[0], min(SHORT_WORD, words[0]["end"] - words[0]["start"], high - low)
+        start = max(low, min(word["start"], high - shortest))
+        word.update(start=start, end=max(start + shortest, min(word["end"], high)))
+        return
+    lengths = [max(0.02, w["end"] - w["start"]) for w in words]
+    at, scale = low, (high - low) / sum(lengths)
+    for word, length in zip(words, lengths):
+        word["start"], word["end"] = at, at + length * scale
+        at = word["end"]
+
+
+def _make_room(words, index):
+    """Shorten earlier words when a later one had to start sooner."""
+    while index and words[index - 1]["end"] > words[index]["start"]:
+        before = words[index - 1]
+        before["end"] = words[index]["start"]
+        if before["start"] < before["end"] - 0.02:
+            break
+        before["start"] = max(0.0, before["end"] - 0.02)
+        index -= 1
+
+
+def expand_lines(analysis, lines, drop=(), tighten=None, duration=None):
+    """(cuts, warnings): numbered lines of the reading as source in and out seconds.
+
+    One passage is one cut; a dropped word, or a pause longer than `tighten` seconds, opens a new one."""
+    require(isinstance(lines, str) and (match := re.fullmatch(r"(s\d+)(?:-(s\d+))?", lines.replace(" ", ""))),
+            "lines: expected one line or a range from read-speech, such as \"s013\" or \"s004-s006\"")
+    require(tighten is None or (type(tighten) in (int, float) and LEAD + TAIL <= tighten <= 60),
+            f"tighten: expected seconds from {LEAD + TAIL} to 60 (a shortened pause keeps {LEAD + TAIL} s)")
+    require(isinstance(drop, (list, tuple)) and all(isinstance(w, str) for w in drop), "drop: expected a list of word ids from read-speech")
+    reading = read_speech(analysis)
+    require(reading["word_times"], "Cutting by lines needs word times: use transcribe --word-times or align-words", "needs_word_times")
+    order = {s["id"]: i for i, s in enumerate(reading["sentences"])}
+    first, last = match[1], match[2] or match[1]
+    for name in (first, last):
+        require(name in order, f"lines: no line {name} in this transcript; it has {reading['sentences'][0]['id']}-{reading['sentences'][-1]['id']}")
+    require(order[first] <= order[last], f"lines: {first}-{last} is out of order; give two items to swap lines")
+    units, _ = _units(analysis)
+    place = {u["id"]: i for i, u in enumerate(units)}
+    chosen = [w for s in reading["sentences"][order[first]:order[last] + 1] for w in s["words"]]
+    for word in drop:
+        require(word in chosen, f"drop: {word} is not a word of {lines}")
+    kept = [place[w] for w in chosen if w not in set(drop)]
+    require(kept, f"{lines}: drop leaves nothing to hear")
+    passages = [[kept[0]]]
+    for a, b in zip(kept, kept[1:]):
+        if b != a + 1 or (tighten is not None and units[b]["start"] - units[a]["end"] > tighten):
+            passages.append([])
+        passages[-1].append(b)
+    cuts, warnings = [], []
+    for number, passage in enumerate(passages):
+        a, b = passage[0], passage[-1]
+        before = units[a - 1]["end"] if a else 0.0
+        after = units[b + 1]["start"] if b + 1 < len(units) else (duration if duration is not None else units[b]["end"] + END_TAIL)
+        cuts.append({"in": round(max(0.0, min(units[a]["start"], max(before, units[a]["start"] - LEAD))), 3),
+                     "out": round(max(units[b]["end"], min(after, units[b]["end"] + (END_TAIL if number == len(passages) - 1 else TAIL))), 3),
+                     "text": " ".join(units[i]["text"].strip() for i in passage)})
+        for edge, room, word in (("before", units[a]["start"] - before if a else CLEAN_GAP, a), ("after", after - units[b]["end"] if b + 1 < len(units) else CLEAN_GAP, b)):
+            if room < CLEAN_GAP - 1e-6:
+                warnings.append(f"{lines}: no pause {edge} \"{units[word]['text'].strip()}\"; the cut sits right at the word, listen to it")
+    return cuts, warnings
+
+
+def _heard_spans(project, seq):
+    """Every stretch of transcribed source sound the sequence plays, in timeline order; stretches that continue each other are one."""
+    fps, spans = ratio(seq["fps"]), []
+    for lane in ("clips", "audio"):
+        for event in seq.get(lane, []):
+            if event.get("mute") or event.get("freeze") or event["asset"] not in project.get("analyses", {}):
+                continue
+            start, length = span_seconds(project["assets"][event["asset"]], event, fps)
+            spans.append({"asset": event["asset"], "from": float(start), "to": float(start + length), "at": event_start(event, seq), "events": [event["id"]]})
+    spans.sort(key=lambda s: s["at"])
+    joined = []
+    for span in spans:
+        last = joined[-1] if joined else None
+        if last and last["asset"] == span["asset"] and abs(last["to"] - span["from"]) <= float(1 / fps):
+            last["to"] = span["to"]
+            last["events"] += span["events"]
+        else:
+            joined.append(span)
+    return joined, fps
+
+
+def check_speech(project, sequence_id):
+    seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
+    require(seq is not None, "Unknown sequence")
+    spans, fps = _heard_spans(project, seq)
+    require(spans, "No heard clip on this sequence has a transcript", "needs_transcript")
+    readings, findings, heard, skipped = {}, [], [], []
+    for asset in {s["asset"] for s in spans}:
+        reading = read_speech(project["analyses"][asset])
+        if reading["word_times"]:
+            units, _ = _units(project["analyses"][asset])
+            readings[asset] = {"language": reading["language"], "sentences": reading["sentences"], "units": {u["id"]: u for u in units},
+                               "of": {w: i for i, s in enumerate(reading["sentences"]) for w in s["words"]},
+                               "spare": {f["word"] for f in reading["fillers"]} | {r["words"][0] for r in reading["repeats"]},
+                               "takes": [set(t["sentences"]) for t in reading["takes"]]}
+        else:
+            skipped.append(asset)
+    require(readings, "The check needs word times: use transcribe --word-times or align-words", "needs_word_times")
+
+    def report(code, span, words, message):
+        findings.append({"code": code, "at_seconds": round(float(Fraction(span["at"]) / fps), 3), "events": span["events"], "words": words, "message": message})
+
+    lines = []          # (span, reading, heard word ids)
+    for span in spans:
+        r = readings.get(span["asset"])
+        if r is None:
+            continue
+        ids = []
+        for word_id, u in r["units"].items():
+            middle = (u["start"] + u["end"]) / 2
+            if span["from"] <= middle < span["to"]:
+                ids.append(word_id)
+            if word_id not in r["spare"] and any(u["start"] + EDGE < edge < u["end"] - EDGE for edge in (span["from"], span["to"])):
+                report("cut_inside_word", span, [u["text"]], f"The cut falls inside \"{u['text']}\"")
+        if ids:
+            lines.append((span, r, ids))
+    everywhere = {}
+    for span, r, ids in lines:
+        everywhere.setdefault(span["asset"], set()).update(ids)
+    seen = set()
+    previous = None     # (asset, reading, last heard word id)
+    for span, r, ids in lines:
+        asset, sentences = span["asset"], r["sentences"]
+        text = ""
+        for i, word_id in enumerate(ids):
+            text += (" " if text else "") + r["units"][word_id]["text"]
+        opening = sentences[r["of"][ids[0]]]
+        starts_whole = ids[0] in _lead(opening, r)
+        if starts_whole and opening["leans_on_previous"]:
+            before = r["of"][ids[0]] - 1
+            if not (previous and previous[0] == asset and r["of"][previous[2]] == before):
+                report("starts_without_context", span, [r["units"][ids[0]]["text"]], f"\"{opening['text']}\" leans on the line before it, which is not heard before it")
+        if previous:
+            p_asset, p_r, p_word = previous
+            last = p_r["sentences"][p_r["of"][p_word]]
+            tail_missing = p_word not in _tail(last, p_r)
+            if tail_missing and (p_asset != asset or last is not opening):
+                report("sentences_spliced", span, [], f"\"{last['text']}\" is cut before its end and runs into \"{opening['text']}\"")
+        for index in dict.fromkeys(r["of"][w] for w in ids):
+            s = sentences[index]
+            if index and not s["text"].rstrip("\"'”’»)").endswith("?") and starts_whole and index == r["of"][ids[0]] and sentences[index - 1]["text"].rstrip("\"'”’»)").endswith("?") \
+                    and (sentences[index - 1]["speaker"] != s["speaker"] or s["speaker"] is None) and previous:
+                question = previous[1]["sentences"][previous[1]["of"][previous[2]]]
+                if question["text"].rstrip("\"'”’»)").endswith("?") and question is not sentences[index - 1]:
+                    report("answer_under_another_question", span, [], f"\"{s['text']}\" answered \"{sentences[index - 1]['text']}\", not \"{question['text']}\"")
+            if (asset, index) in seen:
+                continue
+            seen.add((asset, index))
+            missing = [w for w in s["words"] if w not in everywhere[asset] and w not in r["spare"]]
+            if missing:
+                lost = [_bare(r["units"][w]["text"]) for w in missing if _keeps(r["language"], r["units"][w]["text"])]
+                gone = " ".join(r["units"][w]["text"] for w in missing)
+                if lost:
+                    report("meaning_word_removed", span, lost, f"\"{s['text']}\" loses \"{gone}\"")
+                else:
+                    report("sentence_shortened", span, [], f"\"{s['text']}\" loses \"{gone}\"")
+        heard.append({"at_seconds": round(float(Fraction(span["at"]) / fps), 3), "asset": asset, "events": span["events"], "text": text})
+        previous = (asset, r, ids[-1])
+    for n, (span, r, ids) in enumerate(lines):
+        last_index = r["of"][ids[-1]]
+        s = r["sentences"][last_index]
+        if not s["unfinished"] or ids[-1] not in _tail(s, r) or last_index + 1 >= len(r["sentences"]):
+            continue
+        after = r["sentences"][last_index + 1]
+        follows = n + 1 < len(lines) and lines[n + 1][0]["asset"] == span["asset"] and r["of"][lines[n + 1][2][0]] == last_index + 1
+        restarted = any({s["id"], after["id"]} <= take for take in r["takes"])
+        if not follows and not restarted and after["speaker"] == s["speaker"]:
+            report("thought_cut_off", span, after["keep"], f"\"{s['text']}\" goes on after a pause with \"{after['text']}\", which is not heard")
+    merged = []
+    for h in heard:         # neighbouring pieces read as one line, with | at each join
+        if merged and merged[-1]["asset"] == h["asset"]:
+            merged[-1]["text"] += " | " + h["text"]
+            merged[-1]["events"] += h["events"]
+        else:
+            merged.append(dict(h, events=list(h["events"])))
+    findings.sort(key=lambda f: f["at_seconds"])
+    return {"status": "read_the_findings" if findings else "no_findings", "sequence": sequence_id, "heard": merged, "findings": findings,
+            "not_checked": sorted(skipped),
+            "word_timing": {a: project["analyses"][a].get("timing", "unknown") for a in sorted(readings)},
+            "review": "Findings are places to read and hear, not verdicts; a join can also change meaning in ways that no word list shows. Read `heard` as the viewer hears it."}
+
+
+def _lead(sentence, r):
+    """The word ids a sentence may start on without losing anything but fillers."""
+    allowed = []
+    for w in sentence["words"]:
+        allowed.append(w)
+        if w not in r["spare"]:
+            break
+    return allowed
+
+
+def _tail(sentence, r):
+    allowed = []
+    for w in reversed(sentence["words"]):
+        allowed.append(w)
+        if w not in r["spare"]:
+            break
+    return allowed
