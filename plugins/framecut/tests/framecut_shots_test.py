@@ -1,0 +1,179 @@
+"""Shot list, noise-aware pauses and the contact sheet that `analyze` gives a person who has to look at footage."""
+import json
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+ENGINE = Path(__file__).resolve().parents[1] / 'skills/framecut/assets/framecut'
+sys.path.insert(0, str(ENGINE))
+from fc_media import ingest, inspect_media  # noqa: E402
+
+W, H, FPS = 320, 180, 25
+
+
+def world(seed, base, spread):
+    r = random.Random(seed)
+    image = Image.new('RGB', (W * 3, H * 2), base)
+    draw = ImageDraw.Draw(image)
+    for _ in range(80):
+        x, y = r.randrange(W * 3), r.randrange(H * 2)
+        colour = tuple(max(0, min(255, int(c + r.gauss(0, spread)))) for c in base)
+        draw.rectangle((x, y, x + r.randrange(15, 130), y + r.randrange(15, 90)), fill=colour)
+    return image
+
+
+def shot(seed, base, frames, spread=55, pan=.5, x0=100, shake=0):
+    image, r = world(seed, base, spread), random.Random(seed + 1)
+    result = []
+    for i in range(frames):
+        x, y = int(x0 + pan * i + r.gauss(0, shake)), int(70 + r.gauss(0, shake))
+        result.append(image.crop((x, y, x + W, y + H)))
+    return result
+
+
+def dissolve(a, b, n):
+    return a[:-n] + [Image.blend(a[len(a) - n + i], b[i], (i + 1) / (n + 1)) for i in range(n)] + b[n:]
+
+
+def fade(a, b, n):
+    black = Image.new('RGB', (W, H))
+    out = [Image.blend(f, black, (i + 1) / n) for i, f in enumerate(a[-n:])]
+    return a[:-n] + out + [Image.blend(black, f, (i + 1) / n) for i, f in enumerate(b[:n])] + b[n:]
+
+
+RED, BLUE, GREEN, DARK = (150, 90, 70), (70, 120, 160), (90, 140, 90), (17, 17, 23)
+
+
+class Analysis(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+
+    def analyze(self, frames=None, audio=None, **options):
+        path = self.root / ('clip.mp4' if frames else 'clip.wav')
+        command = ['ffmpeg', '-y', '-v', 'error']
+        if frames:
+            command += ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(FPS), '-i', '-']
+        if audio:
+            command += ['-f', 'lavfi', '-i', audio]
+        command += (['-c:v', 'libx264', '-crf', '20', '-pix_fmt', 'yuv420p'] if frames else []) + ['-shortest', str(path)]
+        subprocess.run(command, input=b''.join(f.tobytes() for f in frames or []), check=True)
+        return inspect_media(self.root, ingest(self.root, path.name, 'clip'), self.root / 'analysis', **options)
+
+    def changes(self, frames):
+        return [(c['kind'], c['start'], c['end']) for c in self.analyze(frames)['changes']]
+
+    def assert_cuts(self, frames, *expected):
+        found = self.changes(frames)
+        self.assertEqual([k for k, *_ in found], ['cut'] * len(expected), found)
+        for (_, start, _), frame in zip(found, expected):
+            self.assertAlmostEqual(start, frame / FPS, delta=.001)
+
+    def test_cuts_between_dark_shots(self):
+        self.assert_cuts(shot(5, DARK, 40, 9) + shot(6, DARK, 40, 9) + shot(7, DARK, 40, 9), 40, 80)
+
+    def test_cuts_between_shots_of_one_palette(self):
+        self.assert_cuts(shot(21, RED, 40, 22) + shot(22, RED, 40, 22) + shot(23, RED, 40, 22), 40, 80)
+
+    def test_fast_cuts(self):
+        colours = (RED, BLUE, GREEN)
+        self.assert_cuts([f for i in range(8) for f in shot(30 + i, colours[i % 3], 8)], *range(8, 64, 8))
+
+    def test_jump_cut_in_one_framing(self):
+        self.assert_cuts(shot(31, BLUE, 40, pan=0, x0=100) + shot(31, BLUE, 40, pan=0, x0=130), 40)
+
+    def test_dissolve_has_its_kind_and_extent(self):
+        kind, start, end = self.changes(dissolve(shot(1, RED, 70), shot(2, BLUE, 70), 20))[0]
+        self.assertEqual(kind, 'dissolve')
+        self.assertAlmostEqual(start, 2.0, delta=.2)
+        self.assertAlmostEqual(end, 2.8, delta=.2)
+
+    def test_fade_through_black(self):
+        found = self.changes(fade(shot(1, RED, 60), shot(2, BLUE, 60), 10))
+        self.assertEqual([k for k, *_ in found], ['fade'])
+        self.assertAlmostEqual(found[0][1], 2.0, delta=.2)
+        self.assertAlmostEqual(found[0][2], 2.8, delta=.2)
+
+    def test_flash_shake_and_whip_pan_are_one_shot(self):
+        white = Image.new('RGB', (W, H), (250, 250, 250))
+        flash = shot(43, GREEN, 60)
+        flash[20] = flash[21] = flash[45] = white
+        for name, frames in (('flash', flash), ('shake', shot(42, GREEN, 90, shake=4)),
+                             ('whip', shot(41, RED, 25, pan=0, x0=50) + shot(41, RED, 14, pan=18, x0=50) + shot(41, RED, 40, pan=0, x0=302))):
+            with self.subTest(name):
+                self.setUp()
+                self.assertEqual(self.changes(frames), [])
+
+    def test_shot_cards_and_sheet(self):
+        steady, shaky = shot(1, RED, 50, pan=0), shot(2, DARK, 50, 9, pan=0, shake=4)
+        result = self.analyze(steady + shaky, "sine=440:duration=2,apad=whole_dur=4")
+        first, second = result['shots']
+        self.assertEqual((first['start'], first['end'], second['start']), (0, 2, 2))
+        self.assertAlmostEqual(second['end'], 4, delta=.05)
+        self.assertGreater(first['brightness'], second['brightness'] + 20)
+        self.assertGreater(second['shake'], 4 * first['shake'] + .1)
+        self.assertGreater(first['level_db'], second['level_db'] + 20)
+        self.assertIn('sharpness', first)
+        self.assertEqual(len(result['sheets']), 1)
+        with Image.open(self.root / 'analysis' / result['sheets'][0]['file']) as sheet:
+            self.assertLessEqual(max(sheet.size), 1600)
+        cells = result['sheets'][0]['cells']
+        self.assertEqual({c['shot'] for c in cells}, {1, 2})
+        for cell in cells:
+            card = result['shots'][cell['shot'] - 1]
+            self.assertTrue(card['start'] <= cell['source_seconds'] < card['end'], cell)
+        self.assertEqual(result['scenes'], [2.0])
+        saved = json.loads((self.root / 'analysis/analysis.json').read_text())
+        self.assertEqual(saved['shots'], result['shots'])
+
+    def test_all_clips_get_one_overview_and_finished_ones_are_reused(self):
+        self.analyze(shot(1, RED, 30) + shot(2, BLUE, 30))
+        (self.root / 'clip.mp4').rename(self.root / 'one.mp4')
+        subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=s=180x320:r=25:d=2', '-pix_fmt', 'yuv420p', str(self.root / 'two.mp4')], check=True)
+        cli = lambda *a: json.loads(subprocess.run([sys.executable, '-B', str(ENGINE / 'framecut.py'), a[0], str(self.root / 'project.json'), *a[1:]],
+                                                   capture_output=True, text=True).stdout)
+        cli('init', '--id', 'p')
+        for n, name in enumerate(('one', 'two')):
+            cli('ingest', '--media', f'{name}.mp4', '--asset', name, '--base-revision', str(n + 1))
+        report = cli('analyze', '--asset', 'all', '--out', 'look')
+        self.assertEqual({a: r['shots'] for a, r in report['assets'].items()}, {'one': 2, 'two': 1})
+        self.assertEqual({c['asset'] for c in report['overview'][0]['cells']}, {'one', 'two'})
+        self.assertTrue((self.root / 'look' / report['overview'][0]['file']).is_file())
+        before = (self.root / 'look/one/analysis.json').stat().st_mtime_ns
+        self.assertEqual(cli('analyze', '--asset', 'all', '--out', 'look')['assets'], report['assets'])
+        self.assertEqual((self.root / 'look/one/analysis.json').stat().st_mtime_ns, before)
+
+    def test_command_prints_a_short_shot_table(self):
+        self.analyze(shot(1, RED, 30) + shot(2, BLUE, 30))
+        from framecut import analysis_summary
+        summary = analysis_summary(json.loads((self.root / 'analysis/analysis.json').read_text()), 'analysis')
+        self.assertEqual((summary['shots'], summary['changes']), (2, {'cut': 1}))
+        self.assertEqual(summary['sheets'], ['analysis/sheet-01.jpg'])
+        self.assertTrue(summary['table'][0].startswith('S01 00:00.00-00:01.20'), summary['table'])
+
+    def test_pause_is_found_in_room_noise(self):
+        # Speech-like bursts at about -14 dB over a -31 dB room: an absolute -35 dB gate never opens.
+        voice = "aevalsrc='0.3*sin(2*PI*180*t)*(lt(t,2)+gt(t,3.2))+0.055*(2*random(0)-1)':s=48000:d=5"
+        result = self.analyze(None, voice)
+        self.assertEqual(len(result['silences']), 1, result['silences'])
+        self.assertAlmostEqual(result['silences'][0]['start'], 2, delta=.06)
+        self.assertAlmostEqual(result['silences'][0]['end'], 3.2, delta=.06)
+        self.assertGreater(result['silence_gate']['threshold_db'], -31)
+
+    def test_continuous_sound_has_no_pause(self):
+        self.assertEqual(self.analyze(None, "anoisesrc=a=0.05:d=5:s=1")['silences'], [])
+
+    def test_quiet_recording_is_not_all_silence(self):
+        result = self.analyze(None, "aevalsrc='0.012*sin(2*PI*180*t)*(lt(t,2)+gt(t,3))':s=48000:d=5")
+        self.assertEqual(len(result['silences']), 1)
+        self.assertAlmostEqual(result['silences'][0]['start'], 2, delta=.06)
+
+
+if __name__ == '__main__':
+    unittest.main()

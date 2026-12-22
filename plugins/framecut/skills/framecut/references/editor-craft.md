@@ -41,7 +41,7 @@ A pro moves through these stages and does not polish before the structure works.
 | Editor's stage | What happens | In FrameCut |
 | --- | --- | --- |
 | Ingest, organise | Checksummed copies, named bins, metadata, proxies | `ingest` (hash, probe, rights, provenance); asset IDs are the bins |
-| Selects | Best moments pulled out; for interviews a transcript and a paper edit | `analyze` (scenes, silences, thumbnails), `transcribe` / `import-transcript`, `propose` candidates for review |
+| Selects | Best moments pulled out; for interviews a transcript and a paper edit | `analyze` (shot list, contact sheets, pauses), `transcribe` / `import-transcript`, `propose` candidates for review |
 | Assembly | Everything in story order, long | `plan-assembly` from a shot list in seconds |
 | Rough cut | Structure and story working, temp music | storyboard revision shown to the user |
 | Fine cut | Timing to the frame, performance choices, music final | `apply` revisions: trims, splits, `plan-cuts`, keyframes, beats |
@@ -123,13 +123,25 @@ Rhythm is variation, not speed: alternate short and long shots and give a held s
 
 These are editing patterns, not a measured virality score; never present them as one.
 
+## Reading the footage
+
+1. **Overview first.** With several sources, `analyze --asset all --out analysis/all` writes one overview sheet of every shot of every source, plus a folder for each. Look at the overview, then at the sheets of the sources that matter.
+2. **Read the sheets as pictures.** Each picture carries its shot number and source time, so a note like "shot 7, 0:41.2, she looks up" can go straight into an edit. A long or busy shot gets several pictures.
+3. **Use the cards to sort, not to choose.** High `shake`, low `sharpness` or a very dark shot is a reason to look, not to reject: a shaky shot may hold the only true reaction. `motion` and `pan` help match movement across a cut.
+4. **Write the source log.** One line a shot: subject, size (wide, medium, close), action, direction of look or movement, light, sound, usable in and out, and a mark for the best takes. Say "measured" for numbers from the tool and "seen" for your own reading; never state what a sheet cannot show (a word said, a breath, the timing of a gesture) without checking frames or sound.
+5. **Go closer where a decision depends on it:** `preview-frame` or a few FFmpeg stills around the moment, the transcript for speech, and the sound itself for pauses.
+
+`changes` lists every cut, dissolve and fade; `effect` marks a burst of very short pictures (a glitch or a flash montage) and `flashes` single bright frames, which are not cuts. A cut between two nearly identical pictures (a jump cut in a talking head) can be missed: check the transcript's joins.
+
 ## Cutting to music
 
 - Run `beats` on the music asset. Put strong picture changes on downbeats (beat one of a bar), shot changes on beats, scene changes on 4- or 8-bar phrase boundaries. Cutting a frame or two early or on an off-beat reads looser and more organic; choose it on purpose.
-- `beats` finds the pulse, not the bar: count bars from a strong beat you can hear, and check for half or double tempo. With a `low_confidence` warning, cut by ear.
-- For a music video or any cut longer than a minute, build on `bpm_precise` and the steady `grid`, not the two-decimal `bpm` (that rounding alone drifts about 0.3 s over four minutes). When the artist or the project file gives the tempo, pass `--bpm`. Write `--click` (with `--accent-every 4 --downbeat N` once you hear the bar) and listen to the whole song before the first cut; a `tempo_drift` warning means live playing or a tempo change, so cut to the snapped `beats` there. `--accents` marks the kick hits (`strong`): land flashes and hard cuts on those, not on every beat.
+- `beats` writes a map of the song: `beats`, `bars`, `sections` (letters for parts that sound alike, their energy and whether they enter as a lift or a drop-out), and `tempo`: `steady`, `steps` (it changes at given times) or `varying` (played live). Plan the film on the sections, the scene changes on their first bars, and the cuts on bars and beats inside them.
+- Trust it as far as it trusts itself. `pulse` weak, a `low_confidence` warning or an `uncertain` downbeat means listen first. A warning that the hits "also carry a count of" another tempo, and half or double tempo, are choices for the ear: pass `--bpm`, `--beats-per-bar` or `--downbeat-at` (seconds of any beat one) and run it again. A letter is not a chorus: the lyrics or a person say which part is.
+- `carried` marks stretches where the beat is only counted on (a breakdown): cut there to the phrase or the voice, not to a beat nobody hears.
+- For a music video or any cut longer than a minute, build on `bpm_precise` and the steady `grid`, not the two-decimal `bpm` (that rounding alone drifts about 0.3 s over four minutes). When the artist or the project file gives the tempo, pass `--bpm`. Write `--click` (louder on the bar lines) and have a person listen to the song with it before the first cut. A song without a `grid` changes tempo: cut to its listed `beats`, never to one BPM. `--accents` marks the kick hits (`strong`): land flashes and hard cuts on those, not on every beat.
 - **Edit music to length** by removing whole bars or phrases at matching musical points and crossfading over a beat; check that no downbeat doubles at the joint. Avoid stretching music audibly.
-- **Hit the ending:** back-time the track (start it earlier) so its real ending lands on the last frame or the logo, instead of fading out a song mid-phrase. `backtime-music` plans it: it finds the track's audible end, cuts the head instead of the tail, moves the entry to a beat when you pass the `beats` grid, ramps the entry and never fades the ending. Pass `--land-at` with the final hit's time to land the hit on the logo and let the tail ring on. Listen to the entry, which now starts mid-song.
+- **Hit the ending:** back-time the track (start it earlier) so its real ending lands on the last frame or the logo, instead of fading out a song mid-phrase. `backtime-music` plans it: it finds the track's audible end, cuts the head instead of the tail, moves the entry to a bar line (or a beat when the bars are unknown) when you pass the `beats` file, ramps the entry and never fades the ending. Pass `--land-at` with the final hit's time to land the hit on the logo and let the tail ring on. Listen to the entry, which now starts mid-song.
 - Vary cut density with the energy of the section: every beat only at peaks or a drop, every two beats for most social edits, every bar (four beats) in calm passages (*practitioner rule*). Cutting on every beat from start to finish reads mechanical; let movement inside the shot land on the beat too.
 - Sound can lead picture: start a musical change a few frames before the visual change, or land a hit exactly on the cut.
 
@@ -217,7 +229,7 @@ Say so plainly and offer the route that exists, instead of approximating silentl
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
 - **Colour pipeline** (LUTs, curves, wheels, qualifiers, scopes, log transforms): not available; see [colour](#colour-for-editors).
 - **Voice isolation, dialogue levelling, compression and de-essing:** use the high-pass, low-pass and denoise effects, or Earshot through Toolbox for analysis.
-- **Downbeat and bar detection:** `beats` gives the pulse and the kick accents; choose the downbeat by ear with the click file.
+- **Certain bars and song parts:** `beats` finds bars of 3 or 4 and parts that sound alike, with its doubt stated; odd metres, rubato and the names of the parts (verse, chorus) come from a person or the lyrics.
 - **Adjustment layers and nesting:** per-clip effects, or render a section and ingest it.
 
 ## Sources

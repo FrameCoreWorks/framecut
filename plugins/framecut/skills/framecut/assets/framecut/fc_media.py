@@ -16,6 +16,8 @@ from pathlib import Path
 from fc_core import (FrameCutError, VERSION, plugin_version, atomic_json, confined, file_hash, fingerprint,
                      identifier, number, require, source_clock)
 
+import fc_shots
+
 
 # A step that reports no progress for this long is hung, however much of its time budget is left (2026-12-14, P0-2):
 # long renders get a generous budget, and a hang is still caught within minutes instead of at the end of it.
@@ -197,13 +199,13 @@ def capabilities():
         result["pillow"] = {"status": "installed", "version": PIL.__version__}
     except ImportError:
         result["pillow"] = {"status": "missing", "plan": "Install Pillow in the selected local Python environment before native transforms/storyboards."}
-    result["features"] = ["timeline-read", "transactional-edits", "preview-frame", "storyboard", "durable-jobs", "keyframes", "variant-framing", "freeze-frame", "speed-curve", "effect-catalogue", "transition-styles", "audio-micro-fades", "silence-cut-plan", "beat-grid"]
+    result["features"] = ["timeline-read", "transactional-edits", "preview-frame", "storyboard", "durable-jobs", "keyframes", "variant-framing", "freeze-frame", "speed-curve", "effect-catalogue", "transition-styles", "audio-micro-fades", "silence-cut-plan", "beat-grid", "shot-list", "contact-sheets"]
     result["installation_policy"] = "Use the existing complete inventory and disclose its missing-tool plan; this probe installs nothing."
     return result
 
 
 def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8):
-    """Scene/silence evidence plus timestamped thumbnails; never a semantic/whole-film judgment."""
+    """Shot list with measured cards, labelled contact sheets, pauses and thumbnails; never a semantic judgment."""
     source = confined(root, asset["path"], True)
     require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     final = Path(out_dir)
@@ -224,13 +226,21 @@ def _inspect(source, asset, folder, max_seconds, thumbnails):
     length = min(asset["probe"]["duration"], max_seconds)
     result = {"source_hash": asset["sha256"], "engine": f"FrameCut {VERSION} / FFmpeg", "analyzed_seconds": length,
               "partial": length < asset["probe"]["duration"], "scenes": [], "silences": [], "thumbnails": [],
-              "limitations": ["Scene/silence detections are candidate signals, not semantic edit decisions.", "Thumbnails prove sampled frames only."]}
+              "limitations": ["Shots, pauses and card values are measurements, not edit decisions; what a shot shows is read from the sheets.", "Sheets and thumbnails prove sampled frames only."]}
     if asset["kind"] == "image":
         length = 1
     if asset["kind"] != "audio":
-        _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-threads", "2", "-i", str(source),
-                      "-t", str(length), "-an", "-vf", "setpts=PTS-STARTPTS,select='gt(scene,0.3)',showinfo", "-f", "null", "-"], max(60, int(length * 3)))
-        result["scenes"] = [float(x) for x in re.findall(r"pts_time:([\d.]+)", log)]
+        if asset["kind"] == "video" and fc_shots.available():
+            listed, times = fc_shots.shot_list(source, asset["probe"], length, folder, run)
+            result.update(listed, scenes=[c["end"] for c in listed["changes"]])
+            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg)
+            if omitted:
+                result["limitations"].append(f"The contact sheets leave out the last {omitted} shots; analyze a shorter stretch to see them.")
+        elif asset["kind"] == "video":
+            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-threads", "2", "-i", str(source),
+                          "-t", str(length), "-an", "-vf", "setpts=PTS-STARTPTS,select='gt(scene,0.3)',showinfo", "-f", "null", "-"], max(60, int(length * 3)))
+            result["scenes"] = [float(x) for x in re.findall(r"pts_time:([\d.]+)", log)]
+            result["limitations"].append("Pillow is missing, so there is no shot list or contact sheet and only strong hard cuts are listed in scenes; install Pillow and analyze again.")
         for i in range(1 if asset["kind"] == "image" else thumbnails):
             # The last picture of a short clip can end before the nominal grid point, so stay inside the clip.
             t = 0 if asset["kind"] == "image" else min(max(0, (i + 0.5) * length / thumbnails), max(0, length - 0.15))
@@ -242,18 +252,12 @@ def _inspect(source, asset, folder, max_seconds, thumbnails):
                                  "-show_frames", "-show_entries", "frame=best_effort_timestamp,best_effort_timestamp_time", "-of", "json", str(source)], max(60, int(length * 2)))[0])
         atomic_json(folder / "source-pts.json", pts_raw)
         result["decoded_pts_file"] = "source-pts.json"
+    result["silence_gate"] = None
     if asset["probe"].get("has_audio"):
-        _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-threads", "2", "-i", str(source), "-t", str(length),
-                      "-map", f"0:{asset['probe']['audio_index']}", "-af", "asetpts=PTS-STARTPTS,silencedetect=noise=-35dB:d=0.35", "-f", "null", "-"], max(60, int(length * 2)))
-        silence_start = None
-        for field, value in re.findall(r"silence_(start|end):\s*([\d.]+)", log):
-            if field == "start":
-                silence_start = float(value)
-            elif silence_start is not None:
-                result["silences"].append({"start": silence_start, "end": float(value)})
-                silence_start = None
-        if silence_start is not None:
-            result["silences"].append({"start": silence_start, "end": length})
+        levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run)
+        result["silences"], result["silence_gate"] = fc_shots.pauses(levels, length)
+        for shot in result.get("shots", []):
+            shot["level_db"] = fc_shots.level_between(levels, shot["start"], shot["end"])
     atomic_json(folder / "analysis.json", result)
     return result
 
