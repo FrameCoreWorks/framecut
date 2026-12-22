@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 (2026-12-22)
+
+- Caption burn-in keeps the BT.709 colour tags with FFmpeg 8 and later (the renderer copy matches FrameMotion 0.33.1).
+
 ## 0.4.1 (2026-12-22)
 
 Owner request 2026-12-22 (evaluation of the whole set, package 4: one sound map for editing and motion).

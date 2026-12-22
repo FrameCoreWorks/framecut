@@ -1487,7 +1487,9 @@ def encode(renderer, out, crf, blur=1):
     command = [ffmpeg, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f"{score['width']}x{score['height']}",
                '-r', f"{fps['num']}/{fps['den']}", '-i', '-', '-an',
                # RGB to BT.709 in limited range, tagged as such, so players and editors (FrameCut) read the colours right.
-               '-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+               # FFmpeg 8 and later take the tags from the frames and ignore the output options, so the frames carry them too.
+               '-vf', 'scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
+               '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
                '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
                '-crf', str(crf), '-preset', 'medium', '-movflags', '+faststart', out]
     process = subprocess.Popen(command, stdin=subprocess.PIPE)
