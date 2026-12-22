@@ -1,0 +1,33 @@
+name: macOS smoke test
+
+# Quick suites on macOS, which the owner uses; the required check stays the Ubuntu run in ci.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg (with libass) and the test packages
+        timeout-minutes: 20
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --no-deps --only-binary :all: -r requirements-ci.txt
+      - name: Quick suites
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 tools/check.py --fast
