@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-22
+
+- FrameCut 0.2.0: `analyze` gives a shot list with contact sheets and pauses measured against the recording's noise, for one source or all of them; `beats` gives a music map with bars, sections and tempo changes; the skill reads the sheets before it plans.
+
 ## 2026-12-15
 
 - FrameCut 0.1.31: `beats` measures a precise tempo over the whole song (line fit), reports drift per 20 s, takes a known `--bpm`, marks kick accents and writes a click file to check the grid by ear.

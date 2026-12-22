@@ -3,6 +3,7 @@ import array
 import copy
 import json
 import math
+import random
 import shutil
 import sys
 import tempfile
@@ -69,6 +70,25 @@ class Contracts(unittest.TestCase):
         plan = plan_silence_cuts(p, 'main', [{'start': 2.0, 'end': 4.0}], pre_pad=3, post_pad=6, min_cut=6)
         self.assertEqual(plan['cuts'], [])
         self.assertEqual(plan['skipped'][0]['reason'], 'overlaps_timed_word')
+
+
+def band_track(path, bpm, seconds, later=None, rate=11025):
+    """Kick on one and three, noise on two and four, a new chord on every bar; `later` is the tempo of the second half."""
+    noise, samples = random.Random(2), array.array('f', [0]) * (seconds * rate)
+    t, k = 0.3, 0
+    while t < seconds - 0.5:
+        start = int(t * rate)
+        for i in range(int(0.2 * rate)):
+            hit = 0.5 * math.sin(2 * math.pi * 58 * i / rate) * math.exp(-i / 900) if k % 2 == 0 else 0.3 * noise.uniform(-1, 1) * math.exp(-i / 400)
+            samples[start + i] += hit
+        if k % 4 == 0:
+            root = (220, 196, 262, 175)[k // 4 % 4]
+            for i in range(min(int(0.8 * rate), len(samples) - start)):
+                samples[start + i] += 0.08 * math.exp(-i / 6000) * sum(math.sin(2 * math.pi * root * q * i / rate) for q in (1, 1.26, 1.5))
+        k, t = k + 1, t + 60 / (later if later and t > seconds / 2 else bpm)
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(array.array('h', (int(26000 * max(-1, min(1, v))) for v in samples)).tobytes())
 
 
 def click_track(path, bpm, seconds=12, rate=22050, offset=0.25):
@@ -170,8 +190,33 @@ class Media(unittest.TestCase):
             phase = (beat - 0.4) / period
             self.assertLess(abs(phase - round(phase)) * period, 0.015, beat)
         self.assertLess(grid['drift']['max_ms'], 10)
-        self.assertNotIn('warnings', grid)
+        self.assertFalse([w for w in grid.get('warnings', []) if not w.startswith('downbeat_uncertain')], grid.get('warnings'))
         self.assertEqual(len(grid['accents']['ratio']), len(grid['beats']))
+
+    def test_beats_carry_the_music_map(self):
+        """Bars, sections and the tempo's kind come with the beats, so nobody has to count or measure again."""
+        path = self.root / 'song.wav'
+        band_track(path, 120, 40)
+        grid = beat_grid(path)
+        self.assertEqual((grid['tempo']['kind'], grid['meter']['beats_per_bar'], grid['meter']['confidence']), ('steady', 4, 'clear'))
+        self.assertAlmostEqual(grid['bars'][1]['start'], 2.3, delta=0.03)
+        self.assertTrue(grid['sections'])
+        self.assertGreater(grid['confidence'], 0.6)
+
+    def test_changing_tempo_has_no_single_grid(self):
+        path = self.root / 'steps.wav'
+        band_track(path, 100, 50, later=128)
+        grid = beat_grid(path)
+        self.assertEqual([round(s['bpm']) for s in grid['tempo']['segments']], [100, 128])
+        self.assertNotIn('grid', grid)
+        self.assertTrue(any(w.startswith('tempo_changes') for w in grid['warnings']))
+
+    def test_known_bar_and_downbeat_are_used(self):
+        path = self.root / 'waltz.wav'
+        click_track(path, 120, seconds=20)
+        grid = beat_grid(path, beats_per_bar=3, downbeat=0.75)
+        self.assertEqual((grid['meter']['beats_per_bar'], grid['meter']['source']), (3, 'supplied'))
+        self.assertAlmostEqual(grid['bars'][0]['start'], 0.75, delta=0.03)
 
     def test_supplied_tempo_click_and_accents(self):
         path = self.root / 'kick.wav'
@@ -241,6 +286,16 @@ class Backtime(unittest.TestCase):
         self.assertTrue(8.75 - 1 / 30 < head <= 8.75)  # at most one frame before the beat
         self.assertAlmostEqual(head + (300 - plan['entry_frame']) / 30, 18.5, places=4)
         self.assertEqual(plan['fade_in_frames'], 3)
+
+    def test_entry_moves_to_a_bar_when_the_bars_are_known(self):
+        p = with_music(20)
+        beats = {'beats': [i * 0.5 + 0.25 for i in range(40)], 'meter': {'confidence': 'clear'}, 'bars': [{'start': i * 2 + 0.75} for i in range(9)]}
+        plan = plan_music_backtime(p, 'main', 'm', ending=18.5, beats=beats)
+        self.assertEqual(plan['entry_beat_seconds'], 8.75)
+        beats['bars'] = [{'start': i * 2 + 0.25} for i in range(9)]
+        self.assertEqual(plan_music_backtime(p, 'main', 'm', ending=18.5, beats=beats)['entry_beat_seconds'], 10.25)
+        beats['meter']['confidence'] = 'uncertain'
+        self.assertEqual(plan_music_backtime(p, 'main', 'm', ending=18.5, beats=beats)['entry_beat_seconds'], 8.75)
 
     def test_short_track_starts_late_and_says_so(self):
         p = with_music(6)

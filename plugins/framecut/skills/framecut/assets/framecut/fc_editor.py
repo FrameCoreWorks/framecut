@@ -120,159 +120,41 @@ def _decode(path, rate, max_seconds, timeout, audio_filter=None):
     return samples
 
 
-def beat_grid(path, fps=None, max_seconds=900, min_bpm=60, max_bpm=200, timeout=300, bpm=None, accents=False):
-    """Tempo and beat times of a music file from its energy onsets (a steady grid snapped to nearby onsets).
+def beat_grid(path, fps=None, max_seconds=900, timeout=300, bpm=None, accents=False, beats_per_bar=None, downbeat=None):
+    """Beats, bars, sections and tempo of a music file: the music map (music_map.py) plus what an edit needs.
 
-    Suits music with a clear pulse; rubato, live drift and beatless pads give low confidence. Bars and downbeats
-    are not detected: the host counts them from the first strong beat and checks by ear.
-
-    The tempo is refined over the whole song by a straight-line fit through the beats that land on clear onsets, so
-    `bpm_precise` holds over minutes (a two-decimal tempo drifts about 0.3 s over four minutes); `drift` reports how far
-    the snapped beats wander from that steady line in 20 s windows. `bpm` replaces the detected tempo when the artist
-    or the project file gives it. `accents` adds the low-band (30-120 Hz, kick) energy of every beat relative to the
-    song's median beat, so the edit can tell hits from ordinary beats."""
-    rate, hop = 11025, 128
-    samples = _decode(path, rate, max_seconds, timeout)
-    require(len(samples) > rate * 2, "Need at least two seconds of audio for a beat grid")
-    count = len(samples) // hop
-    energy = [math.log10(1e-3 + sum(v * v for v in samples[k * hop:(k + 1) * hop]) / hop) for k in range(count)]
-    onset = [0.0] + [max(0.0, energy[k] - energy[k - 1]) for k in range(1, count)]
-    mean = sum(onset) / len(onset)
-    centred = [v - mean for v in onset]
-    per_second = rate / hop
-    best = None
-    scores = {}
-    for lag in range(int(per_second * 60 / max_bpm), int(per_second * 60 / min_bpm) + 2):
-        value = sum(centred[k] * centred[k + lag] for k in range(count - lag)) / (count - lag)
-        tempo = 60 * per_second / lag
-        weight = math.exp(-0.5 * (math.log2(tempo / 120) / 0.9) ** 2)
-        scores[lag] = value
-        if best is None or value * weight > best[1]:
-            best = (lag, value * weight)
-    lag = best[0]
-    left, mid, right = scores.get(lag - 1, scores[lag]), scores[lag], scores.get(lag + 1, scores[lag])
-    denominator = left - 2 * mid + right
-    period = lag + (0.5 * (left - right) / denominator if denominator < 0 else 0)
-    period = min(per_second * 60 / min_bpm, max(per_second * 60 / max_bpm, period))
-    if bpm is not None:
-        require(20 <= float(bpm) <= 300, "--bpm must be between 20 and 300")
-        period = per_second * 60 / float(bpm)
-    phase_scores = []
-    for phase in range(int(period) + 1):
-        total, k = 0.0, 0
-        while phase + k * period < count:
-            n = min(count - 1, int(round(phase + k * period)))
-            total += max(onset[max(0, n - 1):n + 2])
-            k += 1
-        phase_scores.append(total)
-    phase = max(range(len(phase_scores)), key=phase_scores.__getitem__)
-    def snap(phase, period):
-        beats, strength, anchored = [], [], []
-        k = 0
-        while phase + k * period < count:
-            n = min(count - 1, int(round(phase + k * period)))
-            window = range(max(0, n - 3), min(count, n + 4))
-            peak = max(window, key=onset.__getitem__)
-            if onset[peak] > mean * 2:
-                n = peak
-                anchored.append((k, (n + 0.5) * hop / rate))
-            beats.append(round((n + 0.5) * hop / rate, 4))
-            strength.append(round(onset[n], 4))
-            k += 1
-        return beats, strength, anchored
-
-    beats, strength, anchored = snap(phase, period)
-    fit = None
-    if bpm is None:
-        # The autocorrelation tempo is only good to about half a percent, so a grid built from it slips by a beat over
-        # a long song. Number every clear onset by its distance from the previous one (an exact whole number of beats),
-        # fit a line through them, then snap a grid built from that line.
-        peaks = [n for n in range(1, count - 1) if onset[n] > mean * 2 and onset[n] == max(onset[max(0, n - 3):n + 4])]
-        numbered, k, last = [], 0, None
-        for n in peaks:
-            if last is not None:
-                steps = (n - last) / period
-                if abs(steps - round(steps)) > 0.2 or round(steps) == 0:
-                    continue
-                k += round(steps)
-            numbered.append((k, (n + 0.5) * hop / rate))
-            last = n
-        fit = _fit_grid(numbered, period * hop / rate, phase * hop / rate)
-        if fit:
-            period = fit[1] * rate / hop
-            phase = (fit[0] * rate / hop - 0.5) % period
-            beats, strength, anchored = snap(phase, period)
-            fit = _fit_grid(anchored, period * hop / rate, phase * hop / rate)
-    variance = sum(v * v for v in centred) / count
-    # Periodicity of the onsets at the chosen lag relative to their total variance: near 1 for a steady pulse.
-    confidence = max(0.0, min(1.0, scores[lag] / variance)) if variance > 0 else 0.0
-    result = {"status": "beat_grid", "bpm": round(60 * per_second / period, 2), "confidence": round(confidence, 3),
-              "beats": beats, "strength": strength, "analyzed_seconds": round(len(samples) / rate, 3),
-              "method": "energy onsets, autocorrelation tempo, steady grid snapped to onsets within 3 hops (35 ms)",
-              "limitations": ["Downbeats and bars are not detected; count them from a strong beat and check by ear.",
-                              "Tempo changes, rubato and beatless music give an unreliable grid.",
-                              "Half or double tempo is possible; check against the music before cutting."]}
-    typical = sorted(strength)[len(strength) // 2] if strength else 0
-    if typical < 0.15:
-        # The grid lands on rises of under about 1.5 dB: a periodic level ripple, not audible beats.
-        confidence = min(confidence, 0.2)
-        result["confidence"] = round(confidence, 3)
-    warnings = []
-    if confidence < 0.3:
-        warnings.append("low_confidence: no steady pulse found; cut to the music by ear or supply the tempo.")
-    if bpm is not None:
-        first = _fit_phase(anchored, period * hop / rate, phase * hop / rate)
-        result["bpm_precise"] = round(float(bpm), 3)
-        result["grid"] = {"first_beat": round(first, 4), "period": round(60 / float(bpm), 6), "source": "supplied tempo"}
-        result["drift"] = _drift(anchored, first, 60 / float(bpm))
-    elif fit:
-        first, beat_period = fit
-        result["bpm_precise"] = round(60 / beat_period, 3)
-        result["grid"] = {"first_beat": round(first, 4), "period": round(beat_period, 6),
-                          "source": f"line fit through {len(anchored)} onset beats"}
-        result["drift"] = _drift(anchored, first, beat_period)
-    if result.get("drift", {}).get("max_ms", 0) > 20:
-        warnings.append(f"tempo_drift: the snapped beats wander up to {result['drift']['max_ms']} ms from a steady grid "
-                        "(live playing or a tempo change); cut to the snapped beats and check by ear.")
-    if warnings:
-        result["warnings"] = warnings
+    `bpm`, `beats_per_bar` and `downbeat` (seconds of any beat one) replace detection when somebody knows them. A steady
+    song has `grid` and `bpm_precise`, which hold over minutes; `drift` reports how far the played attacks wander from that
+    grid in 20 s windows. A song whose tempo changes has no single grid: use its `beats` and `tempo.segments`. `accents`
+    adds the low-band (30-120 Hz, kick) energy of every beat, so the edit can tell hits from ordinary beats."""
+    from music_map import MusicMapError, music_map
+    try:
+        song = music_map(path, bpm=bpm, beats_per_bar=beats_per_bar, downbeat=downbeat, max_seconds=max_seconds)
+    except MusicMapError as error:
+        raise FrameCutError("invalid_input", str(error)) from error
+    attacks = song.pop("attacks", [])
+    tempo, beats = song["tempo"], song["beats"]
+    confidence = {"clear": round(0.6 + 0.4 * song.get("clarity", 0), 3), "weak": 0.4, "none": 0.1}[song["pulse"]]
+    typical = tempo.get("bpm") or (sorted(s["bpm"] for s in tempo["segments"])[len(tempo["segments"]) // 2] if tempo["segments"] else None)
+    result = {"status": "beat_grid", "bpm": round(typical, 2) if typical else None, "confidence": confidence, **song}
+    if song["pulse"] != "clear":
+        result["warnings"] = ["low_confidence: " + ("no steady pulse found; cut to the music by ear or supply the tempo." if song["pulse"] == "none"
+                              else "the pulse is faint; listen to the click file before cutting to it."), *song["warnings"]]
+    if "grid" in tempo:
+        first, period = tempo["grid"]["first_beat"], tempo["grid"]["period"]
+        result["bpm_precise"] = round(60 / period, 3)
+        result["grid"] = {**tempo["grid"], "source": "supplied tempo" if bpm is not None else "one tempo through the whole song"}
+        result["drift"] = _drift([(k, t) for k, t in enumerate(attacks) if t is not None], first, period)
+        if result["drift"]["max_ms"] > 20:
+            result["warnings"].append(f"tempo_drift: the played beats wander up to {result['drift']['max_ms']} ms from the steady grid; check by ear.")
     if accents:
         result["accents"] = beat_accents(path, beats, max_seconds, timeout)
     if fps is not None:
         rate_fps = Fraction(str(fps)) if not isinstance(fps, Fraction) else fps
         result["fps"] = str(rate_fps)
         result["beat_frames"] = [int(round(Fraction(str(b)) * rate_fps)) for b in beats]
+        result["bar_frames"] = [int(round(Fraction(str(b["start"])) * rate_fps)) for b in song["bars"]]
     return result
-
-
-def _fit_phase(anchored, period, fallback):
-    if not anchored:
-        return fallback
-    offsets = sorted(t - k * period for k, t in anchored)
-    return offsets[len(offsets) // 2]
-
-
-def _fit_grid(anchored, period, fallback):
-    """Least-squares line t = first + k * period through the onset-anchored beats, after dropping outliers over 40 ms."""
-    if len(anchored) < 8:
-        return None
-    points = anchored
-    for _ in range(2):
-        n = len(points)
-        mk = sum(k for k, _ in points) / n
-        mt = sum(t for _, t in points) / n
-        sxx = sum((k - mk) ** 2 for k, _ in points)
-        if sxx == 0:
-            return None
-        slope = sum((k - mk) * (t - mt) for k, t in points) / sxx
-        first = mt - slope * mk
-        kept = [(k, t) for k, t in points if abs(t - first - k * slope) <= 0.04]
-        if len(kept) < 8 or len(kept) == len(points):
-            break
-        points = kept
-    if abs(slope - period) > 0.05 * period:
-        return None
-    return first, slope
 
 
 def _drift(anchored, first, period, window=20.0):
@@ -285,7 +167,7 @@ def _drift(anchored, first, period, window=20.0):
         values = sorted(groups[index])
         rows.append({"from": index * window, "median_ms": round(values[len(values) // 2], 1), "beats": len(values)})
     return {"window_seconds": window, "windows": rows, "max_ms": max((abs(r["median_ms"]) for r in rows), default=0.0),
-            "note": "Onsets are measured on 11.6 ms steps; under about 10 ms is measurement noise."}
+            "note": "Attacks are measured on 5 ms steps; under about 10 ms is measurement noise."}
 
 
 def beat_accents(path, beats, max_seconds=900, timeout=300):
@@ -346,7 +228,7 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
 
     `ending` is the track's audible end in seconds (from audible_end); `land_at` is the moment of the track to land on
     end_frame (default: the ending itself, so the last sound stops on that frame; pass the final hit to let the tail ring on).
-    With a beat grid the entry moves to the next beat (at most one frame early, so its attack is kept). The head is
+    With a beat grid the entry moves to the next bar, or beat when the bars are unknown (at most one frame early, so its attack is kept). The head is
     cut, so the entry gets a short gain ramp; the ending never fades. Returns a plan and one set_audio operation to review."""
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
@@ -364,14 +246,16 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
     start = end_frame - math.floor(land * fps) if whole else start_frame
     head = land - Fraction(end_frame - start) / fps
     if beats is not None and not whole:
-        candidates = [b for b in (Fraction(str(v)) for v in beats["beats"]) if b < land
+        # A bar line is the natural place to come in; a beat is the fallback when nothing shows where the bars start.
+        bars = [b["start"] for b in beats.get("bars", [])] if (beats.get("meter") or {}).get("confidence") in ("clear", "likely") else []
+        candidates = [b for b in (Fraction(str(v)) for v in bars or beats["beats"]) if b < land
                       and end_frame - math.ceil((land - b) * fps) >= start]
         if candidates:
             snapped = candidates[0]
             start = end_frame - math.ceil((land - snapped) * fps)
             head = land - Fraction(end_frame - start) / fps
             if Fraction(start - start_frame) / fps > 2:
-                warnings.append(f"beat_shift: the entry moved {float(Fraction(start - start_frame) / fps):.2f} s later to reach a beat; "
+                warnings.append(f"beat_shift: the entry moved {float(Fraction(start - start_frame) / fps):.2f} s later to reach a {'bar' if bars else 'beat'}; "
                                 "listen, or pass a lower --start-frame")
         else:
             warnings.append("no_beat: no beat left between the entry and the landing point; the entry is not on a beat")
@@ -406,5 +290,5 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
             "fade_in_frames": fade_in_frames, "warnings": warnings, "operations": [operation],
             "limitations": ["The ending is the last sound above the threshold; a long reverb tail can make it later than the final hit "
                             "(pass --land-at with the hit time).",
-                            "Bars and downbeats are not detected: check that the entry sits on a bar's first beat by ear.",
+                            "The bars come from the beat file: check by ear that the entry sits on a bar's first beat.",
                             "A cut inside the track (removing bars to fit) is not planned here; split the music by hand on a downbeat."]}

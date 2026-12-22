@@ -138,6 +138,45 @@ def write_export(project, seq, output, relative, otio):
     return {"status": "exported", "output": relative, "losses": losses, "editor_import": "NOT_RUN"}
 
 
+def analysis_summary(data, out):
+    """What to read first: the sheets to open and one line per shot. Everything else stays in analysis.json."""
+    kinds = [c["kind"] for c in data.get("changes", [])]
+    table = []
+    for s in data.get("shots", []):
+        start, end = (f"{int(t // 60):02d}:{t % 60:05.2f}" for t in (s["start"], s["end"]))
+        table.append(f"S{s['shot']:02d} {start}-{end} bright {s['brightness']:.0f} contrast {s['contrast']:.0f} sharp {s.get('sharpness', '-')} "
+                     f"motion {s['motion']} pan {s['pan'][0]}/{s['pan'][1]} shake {s['shake']}" + (f" sound {s['level_db']} dB" if s.get("level_db") is not None else ""))
+    return {"out": out, "analyzed_seconds": data["analyzed_seconds"], "partial": data["partial"], "shots": len(table),
+            "changes": {k: kinds.count(k) for k in sorted(set(kinds))}, "flashes": data.get("flashes", []), "silences": len(data["silences"]),
+            "silence_gate": data.get("silence_gate"), "sheets": [f"{out}/{s['file']}" for s in data.get("sheets", [])],
+            "table": table[:150], "limitations": data["limitations"] + ([f"The table shows 150 of {len(table)} shots; the rest is in analysis.json."] if len(table) > 150 else [])}
+
+
+def analyze_all(root, project, out, max_seconds, thumbnails):
+    """Every picture and sound source, each in its own folder, plus one overview; finished analyses are reused."""
+    from fc_shots import available, overview
+    from fc_media import ffmpeg
+    folder = confined_output(root, out)
+    folder.mkdir(parents=True, exist_ok=True)
+    assets, entries = {}, []
+    for name, asset in project["assets"].items():
+        if asset["kind"] == "image":
+            continue
+        saved = folder / name / "analysis.json"
+        data = read_json(saved) if saved.is_file() else None
+        if data and data["source_hash"] == asset["sha256"] and data["analyzed_seconds"] == min(asset["probe"]["duration"], max_seconds) and "silence_gate" in data:
+            require(file_hash(confined(root, asset["path"], True)) == asset["sha256"], f"Source changed: {name}", "stale_source")
+        else:
+            data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails)
+        summary = analysis_summary(data, f"{out}/{name}")
+        assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences")}
+        if data.get("shots"):
+            entries.append((name, confined(root, asset["path"], True), asset["probe"], data["shots"]))
+    require(assets, "The project has no video or audio to analyze")
+    sheets, left_out = overview(entries, folder, ffmpeg) if available() else ([], 0)
+    return {"out": out, "assets": assets, "overview": sheets, "limitations": [f"The overview leaves out {left_out} pictures; read those clips' own sheets."] if left_out else []}
+
+
 def main(argv=None):
     # SIGTERM cancels like Ctrl-C, so the running child is stopped and the render lock is cleaned up.
     if threading.current_thread() is threading.main_thread():
@@ -152,7 +191,7 @@ def main(argv=None):
     for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music"):
-            q.add_argument("--asset", required=True)
+            q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
@@ -211,8 +250,10 @@ def main(argv=None):
             q.add_argument("--bpm", type=float, help="Known tempo (from the artist or the project file); only the phase is detected")
             q.add_argument("--accents", action="store_true", help="Add the low-band (kick) strength of every beat")
             q.add_argument("--click", help="New project-relative WAV: the song with a click on every steady-grid beat, to check by ear")
-            q.add_argument("--accent-every", type=int, help="Louder click every N beats (4 for 4/4 bars), counted from --downbeat")
-            q.add_argument("--downbeat", type=int, default=0, help="Index of the first downbeat in the grid (default 0)")
+            q.add_argument("--accent-every", type=int, help="Louder click every N beats (default: on the detected bar lines)")
+            q.add_argument("--downbeat", type=int, help="Index of the beat the louder clicks count from (default: the first bar line)")
+            q.add_argument("--beats-per-bar", type=int, choices=range(2, 13), metavar="2-12", help="Known bar length; detected as 3 or 4 otherwise")
+            q.add_argument("--downbeat-at", type=float, help="Seconds of any beat one you can hear; replaces the detected bar lines")
         if name == "backtime-music":
             q.add_argument("--sequence", required=True)
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operation to review and apply")
@@ -256,7 +297,11 @@ def main(argv=None):
                 result = commit_revision(path, project, args.base_revision, "ingest source")
             elif cmd == "analyze":
                 require(1 <= args.max_seconds <= 21600 and 1 <= args.thumbnails <= 64, "Analysis bounds invalid")
-                result = inspect_media(root, project["assets"][args.asset], confined_output(root, args.out), args.max_seconds, args.thumbnails)
+                if args.asset == "all" and "all" not in project["assets"]:
+                    result = analyze_all(root, project, args.out, args.max_seconds, args.thumbnails)
+                else:
+                    require(args.asset in project["assets"], f"Unknown asset: {args.asset}")
+                    result = analysis_summary(inspect_media(root, project["assets"][args.asset], confined_output(root, args.out), args.max_seconds, args.thumbnails), args.out)
             elif cmd in ("import-transcript", "transcribe"):
                 asset = project["assets"][args.asset]
                 analysis = (transcript_import(asset, read_json(args.transcript)) if cmd == "import-transcript" else transcribe(root, asset, args.python, args.model, args.language, word_times=args.word_times))
@@ -314,19 +359,23 @@ def main(argv=None):
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
                 source = confined(root, asset["path"], True)
                 require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
-                grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents)
+                grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents,
+                                 beats_per_bar=args.beats_per_bar, downbeat=args.downbeat_at)
                 grid["source_hash"] = asset["sha256"]
                 if args.click:
                     from fc_editor import write_click
-                    require("grid" in grid, "No steady grid to click: the song has too few clear beats; supply --bpm")
-                    first, period = grid["grid"]["first_beat"], grid["grid"]["period"]
-                    steady = [first + k * period for k in range(int((grid["analyzed_seconds"] - first) / period) + 1) if first + k * period >= 0]
-                    grid["click"] = write_click(source, confined_output(root, args.click), steady, grid["analyzed_seconds"],
-                                                args.accent_every, args.downbeat)
+                    require(grid["beats"], "No beats to click: the song has no steady pulse; supply --bpm")
+                    bars, meter = grid["bars"], grid["meter"] or {}
+                    known = bars and meter.get("confidence") != "uncertain"
+                    every = args.accent_every or (meter["beats_per_bar"] if known else None)
+                    grid["click"] = write_click(source, confined_output(root, args.click), grid["beats"], grid["analyzed_seconds"],
+                                                every, args.downbeat if args.downbeat is not None else bars[0]["beat"] if known else 0)
                     grid["click"]["path"] = args.click
                 atomic_json(confined_output(root, args.out), grid)
                 result = {k: grid[k] for k in ("status", "bpm", "confidence", "analyzed_seconds")}
                 result.update({k: grid[k] for k in ("bpm_precise", "warnings") if k in grid})
+                result.update(tempo=grid["tempo"]["kind"], pulse=grid["pulse"], bars=len(grid["bars"]), meter=grid["meter"],
+                              sections=[{k: s[k] for k in ("letter", "start", "end", "bars", "energy", "enters", "builds")} for s in grid["sections"]])
                 if "drift" in grid:
                     result["drift_max_ms"] = grid["drift"]["max_ms"]
                 if "accents" in grid:

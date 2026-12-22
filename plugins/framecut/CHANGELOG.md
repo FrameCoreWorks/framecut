@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+Owner request 2026-12-22 (evaluation of the whole set with Opus 5.6: material analysis, scene understanding, cutting to bars, beats and tempo). Trigger: in the evaluation the old analysis found 12 of 35 shot changes in test clips and no pause in a noisy recording, `beats` was wrong without a warning on several songs, and the model skipped both and wrote its own.
+
+- **`analyze` shot list** (`fc_shots.py`): cuts, dissolves, fades and effect bursts, a card for every shot (motion, pan, shake, sharpness, brightness, level), contact sheets with shot number and source time, `flashes`, and pauses measured against the recording's own noise. `--asset all` analyses every video source and adds overview sheets. Needs Pillow; without it the earlier scene times remain and the report says so.
+- **`beats` music map** (`music_map.py`): bars of 3 or 4, sections with energy and entry, a steady tempo, tempo steps or live tempo told apart, stretches where the beat is only counted on, and stated doubt (other counts that fit, uncertain downbeat). New `--beats-per-bar` and `--downbeat-at`; `--click` is louder on the detected bar lines. The earlier fields stay; a song whose tempo changes no longer gets a single `grid`.
+- **`backtime-music`** brings the track in on a bar line when the bars are known.
+- **Skill and editor craft:** look at the sheets and write a source log before planning; measured and judged facts stay apart; when to trust the map.
+- Evidence (Claude cloud sandbox): shot changes 35 of 35 on the first set and 69 of 69 on three unseen sets, no false ones (synthetic clips). Tempo on 26 public-domain songs not used for the design of the method: 18 right and 4 at half or double (0.1.31: 6 and 4); the final threshold was adjusted with these songs in view. Real camera footage, a listening check and macOS `NOT_RUN`.
+
 ## 0.1.31 (2026-12-15)
 
 Owner request 2026-12-15 ("Tak, wszystkie 4 PR-y"), from the generative music-video compendium v3: the client heard cuts drift off the beat after two minutes because the tempo was measured to two decimals, and cuts landed beside the bass hits.
