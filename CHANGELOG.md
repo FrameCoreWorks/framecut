@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-22
 
+- FrameCut 0.4.1: `plan-assembly` and `check-music` also read an Earshot sound map from Toolbox; without Toolbox nothing changes.
 - FrameCut 0.4.0: `plan-assembly` counts shots in bars and beats of a song and puts a movement on a beat; `check-music` says where every finished cut falls.
 - FrameCut 0.3.0: `read-speech` turns a transcript into a sheet of lines, takes and words that carry meaning; `plan-assembly` cuts by those line numbers and shortens long pauses; `check-speech` reads a cut back and names what changed; word times from `transcribe` keep the pauses.
 - FrameCut 0.2.0: `analyze` gives a shot list with contact sheets and pauses measured against the recording's noise, for one source or all of them; `beats` gives a music map with bars, sections and tempo changes; the skill reads the sheets before it plans.

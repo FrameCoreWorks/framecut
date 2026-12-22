@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-22)
+
+Owner request 2026-12-22 (evaluation of the whole set, package 4: one sound map for editing and motion).
+
+- **`plan-assembly` and `check-music` read an Earshot sound map** (`framecore-sound-map/1`, Toolbox 1.20.0) of the song as well as a `beats` file, with the same cuts and the map's doubts repeated. FrameCut's own `beats` stays the default and needs no Toolbox.
+- **Companion page:** when to map a recording with Earshot before planning the edit, and what FrameCut does without it.
+- Evidence (Claude cloud sandbox): 3 new tests; the same song planned from both files gives an identical plan. A client film and macOS: NOT_RUN.
+
 ## 0.4.0 (2026-12-22)
 
 Owner request 2026-12-22 (music videos and cutting to beats, bars and tempo). Trigger: 0.2.0 gave a map of the song, but an editor still had to turn bars into seconds by hand, and nothing said whether the finished cuts landed on the music.
