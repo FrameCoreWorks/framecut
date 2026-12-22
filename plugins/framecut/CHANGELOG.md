@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 (2026-12-22)
+
+Owner request 2026-12-22 (evaluation of the whole set with Opus 5.6: understanding of recordings and speech). Trigger: a real seven-minute interview. `transcribe` threw the whole transcript away because the last word ended after the file, and with a word-timed transcript `plan-cuts` cut none of its pauses, because the recogniser stretches words through them.
+
+- **`read-speech`** (`fc_speech.py`): a transcript as numbered lines with times and pauses, takes of the same line with the words that differ, unfinished lines, lines that need the one before, negations, numbers and limits to keep, fillers and doubled words. English and Polish word lists; other languages get the structure and a warning.
+- **`plan-assembly` by lines**: a shot may name `read-speech` lines (`"lines": "s004-s006"`) instead of seconds; `tighten` shortens long pauses and `drop` leaves out fillers.
+- **`check-speech`**: reads a cut sequence back as it will be heard and names dropped negations and limits, spliced and half-said sentences, an answer under another question, and cuts inside words.
+- **Fixed: recogniser word times** (`transcribe --word-times`, and an imported transcript with `asr_word` timing): FrameCut moves word edges beside a pause onto the measured sound, and cuts or leaves out words placed after the end of the file instead of failing. Checked and aligned times are never moved.
+- **Skill and editor craft:** the paper edit starts from the sheet; every cut of speech is read back.
+- Evidence (Claude cloud sandbox): on two minutes of a public-domain NASA interview `plan-cuts` with word times went from 0 cuts (24 pauses refused as "overlaps a word") to 24 cuts, 7.6 s. `analyze` read the same seven minutes of real camera footage as one shot after a fade-in. Takes and Polish speech are tested on written examples only; a listening check and macOS `NOT_RUN`.
+
 ## 0.2.0 (2026-12-22)
 
 Owner request 2026-12-22 (evaluation of the whole set with Opus 5.6: material analysis, scene understanding, cutting to bars, beats and tempo). Trigger: in the evaluation the old analysis found 12 of 35 shot changes in test clips and no pause in a noisy recording, `beats` was wrong without a warning on several songs, and the model skipped both and wrote its own.

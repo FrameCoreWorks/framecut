@@ -1,0 +1,405 @@
+"""read-speech and check-speech: sentences, takes, fillers and joins that change what a person said."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / "skills/framecut/assets/framecut"
+sys.path.insert(0, str(ENGINE))
+from fc_speech import check_speech, fit_to_sound, read_speech, sheet  # noqa: E402
+
+
+def talk(*parts, start=0.0, step=0.3, gap=0.05):
+    """Words with times; a number between two texts is a pause in seconds."""
+    words, t = [], start
+    for part in parts:
+        if isinstance(part, (int, float)):
+            t += part
+            continue
+        for token in part.split():
+            words.append({"id": f"w{len(words):04d}", "text": token, "start": round(t, 3), "end": round(t + step, 3), "speaker": None})
+            t += step + gap
+    return words
+
+
+def analysis(words, language="en", segments=()):
+    return {"language": language, "words": words, "segments": list(segments)}
+
+
+class Reading(unittest.TestCase):
+    def test_sentences_follow_punctuation_and_long_pauses(self):
+        r = read_speech(analysis(talk("We opened in May. It was cold", 3.0, "but nobody came.")))
+        self.assertEqual([s["text"] for s in r["sentences"]], ["We opened in May.", "It was cold", "but nobody came."])
+        self.assertTrue(r["sentences"][1]["unfinished"])
+        self.assertTrue(r["sentences"][2]["leans_on_previous"])
+        self.assertAlmostEqual(r["sentences"][2]["pause_before"], 3.05, 2)
+
+    def test_a_hesitation_inside_a_punctuated_sentence_does_not_end_it(self):
+        r = read_speech(analysis(talk("You can never make everybody", 0.9, "happy. That is all.")))
+        self.assertEqual([s["text"] for s in r["sentences"]], ["You can never make everybody happy.", "That is all."])
+        self.assertEqual([(round(p["seconds"], 2), p["after"]) for p in r["sentences"][0]["pauses_inside"]], [(0.95, "everybody")])
+        self.assertIn("everybody (0.9 s) happy.", sheet(r).replace("(1.0 s)", "(0.9 s)"))
+
+    def test_without_punctuation_lines_follow_pauses(self):
+        r = read_speech(analysis(talk(*["we opened the shop in may and it was very cold", 1.0] * 5)))
+        self.assertEqual(len(r["sentences"]), 5)
+        self.assertTrue(any("punctuation" in w for w in r["warnings"]))
+
+    def test_an_opening_and_is_harmless_unless_it_points_back(self):
+        r = read_speech(analysis(talk("And I felt ready. So they left early. And so we moved. But it failed. That's their job.")))
+        self.assertEqual([s["leans_on_previous"] for s in r["sentences"]], [False, True, False, True, True])
+
+    def test_a_long_transcript_without_a_single_filler_is_questioned(self):
+        r = read_speech(analysis(talk("We opened the shop in May and it went well. " * 20)))
+        self.assertTrue(any("um" in w for w in r["warnings"]))
+
+    def test_a_self_correction_of_one_word_is_a_take(self):
+        r = read_speech(analysis(talk("So I didn't look back six months. And we didn't look back six months.")))
+        self.assertEqual(len(r["takes"]), 1)
+
+    def test_abbreviations_and_decimals_do_not_end_a_sentence(self):
+        r = read_speech(analysis(talk("Dr. Smith paid 3.5 million for it.")))
+        self.assertEqual(len(r["sentences"]), 1)
+        r = read_speech(analysis(talk("Mamy np. trzy sklepy itd. w Krakowie."), "pl"))
+        self.assertEqual(len(r["sentences"]), 1)
+
+    def test_a_sentence_may_end_with_i_or_a_number(self):
+        r = read_speech(analysis(talk("So did I. We sold 5. That was all.")))
+        self.assertEqual(len(r["sentences"]), 3)
+
+    def test_a_change_of_speaker_ends_a_sentence(self):
+        words = talk("Why did you leave I wanted more time")
+        for i, w in enumerate(words):
+            w["speaker"] = "A" if i < 4 else "B"
+        r = read_speech(analysis(words))
+        self.assertEqual([(s["speaker"], s["text"]) for s in r["sentences"]], [("A", "Why did you leave"), ("B", "I wanted more time")])
+
+    def test_takes_of_one_line_are_grouped_and_the_difference_is_named(self):
+        r = read_speech(analysis(talk("Our coffee is not cheap but it is honest.", 1.0, "Wait.", 1.0,
+                                      "Our coffee is cheap but it is honest.", 1.0, "Now something else entirely different here.")))
+        self.assertEqual(len(r["takes"]), 1)
+        take = r["takes"][0]
+        self.assertEqual(len(take["sentences"]), 2)
+        self.assertEqual(take["differences"][0]["only_first"], ["not"])
+        self.assertTrue(take["meaning_differs"])
+
+    def test_takes_that_differ_only_in_delivery_do_not_differ_in_meaning(self):
+        r = read_speech(analysis(talk("Um we roast every bean by hand.", 1.0, "We roast every bean by hand.")))
+        self.assertEqual(len(r["takes"]), 1)
+        self.assertFalse(r["takes"][0]["meaning_differs"])
+
+    def test_a_refrain_word_is_not_a_take(self):
+        r = read_speech(analysis(talk("Yes.", 1.0, "Yes.", 1.0, "Thank you.", 1.0, "Thank you.")))
+        self.assertEqual(r["takes"], [])
+
+    def test_a_broken_start_is_joined_to_its_full_take(self):
+        r = read_speech(analysis(talk("The first thing we did was", 1.0, "The first thing we did was buy an old van.")))
+        self.assertEqual(len(r["takes"]), 1)
+        self.assertEqual(r["takes"][0]["complete"], ["s002"])
+
+    def test_fillers_say_whether_they_can_be_cut_cleanly(self):
+        r = read_speech(analysis(talk("So", 0.2, "um", 0.2, "we left early", "uh", "that day.")))
+        self.assertEqual([(f["text"], f["clean_cut"]) for f in r["fillers"]], [("um", True), ("uh", False)])
+
+    def test_polish_fillers_and_doubled_words(self):
+        r = read_speech(analysis(talk("To jest", 0.2, "yyy", 0.2, "nasza nasza firma."), "pl"))
+        self.assertEqual([f["text"] for f in r["fillers"]], ["yyy"])
+        self.assertEqual(r["repeats"][0]["text"], "nasza nasza")
+
+    def test_meaning_words_are_marked(self):
+        r = read_speech(analysis(talk("Nigdy nie sprzedaliśmy więcej niż 200 sztuk."), "pl"))
+        self.assertEqual(r["sentences"][0]["keep"], ["Nigdy", "nie", "więcej", "200"])
+
+    def test_another_language_gets_structure_and_says_what_is_missing(self):
+        r = read_speech(analysis(talk("Wir haben nicht viel Zeit."), "de"))
+        self.assertEqual(len(r["sentences"]), 1)
+        self.assertTrue(any("de" in w and "negation" in w for w in r["warnings"]))
+
+    def test_segments_without_word_times_still_read(self):
+        r = read_speech(analysis([], "en", [{"id": "a", "text": "We never lied.", "start": 1.0, "end": 2.5, "speaker": None}]))
+        self.assertEqual(r["sentences"][0]["keep"], ["never"])
+        self.assertEqual(r["fillers"], [])
+        self.assertTrue(any("word times" in w for w in r["warnings"]))
+
+    def test_the_sheet_is_readable_text_with_times(self):
+        text = sheet(read_speech(analysis(talk("We opened in May. It was cold."))))
+        self.assertIn("s001", text)
+        self.assertIn("0:00.0", text)
+        self.assertIn("We opened in May.", text)
+
+
+def rough(*items):
+    return [{"text": t, "start": a, "end": b} for t, a, b in items]
+
+
+class Fitting(unittest.TestCase):
+    """Recogniser word times run on through every pause; the measured pauses give them their edges back."""
+
+    def edges(self, words, silences, duration=10.0):
+        return [(w["text"], round(w["start"], 2), round(w["end"], 2)) for w in fit_to_sound(words, silences, duration)[0]]
+
+    def test_a_word_that_runs_through_a_pause_ends_where_the_pause_begins(self):
+        self.assertEqual(self.edges(rough(("home.", 1.0, 2.6), ("Then", 2.6, 2.9)), [{"start": 1.4, "end": 2.6}]), [("home.", 1.0, 1.4), ("Then", 2.6, 2.9)])
+
+    def test_a_word_that_begins_inside_a_pause_starts_where_the_pause_ends(self):
+        self.assertEqual(self.edges(rough(("home.", 1.0, 1.4), ("Then", 1.4, 2.9)), [{"start": 1.4, "end": 2.5}]), [("home.", 1.0, 1.4), ("Then", 2.5, 2.9)])
+
+    def test_a_short_word_pushed_out_of_a_pause_keeps_an_audible_length(self):
+        out = self.edges(rough(("the", 0.5, 1.0), ("plan.", 1.2, 2.0), ("So", 2.0, 2.4)), [{"start": 1.0, "end": 1.99}])
+        self.assertGreaterEqual(round(out[1][2] - out[1][1], 2), 0.1)
+        self.assertGreaterEqual(out[2][1], out[1][2])
+
+    def test_words_placed_in_the_silence_before_the_first_sound_move_to_the_sound(self):
+        out = self.edges(rough(("Steve,", 0.3, 0.7), ("you", 0.7, 1.3), ("were", 1.3, 1.6)), [{"start": 0.0, "end": 1.2}])
+        self.assertGreaterEqual(out[0][1], 1.2)
+        self.assertTrue(all(a[2] <= b[1] + 1e-6 and a[2] > a[1] for a, b in zip(out, out[1:])), out)
+
+    def test_words_after_the_end_of_the_file_are_cut_to_it_and_counted(self):
+        words, lost = fit_to_sound(rough(("wasn't", 9.6, 10.4), ("there", 10.4, 10.9)), [], 10.0)
+        self.assertEqual([(w["text"], w["end"]) for w in words], [("wasn't", 10.0)])
+        self.assertEqual(lost, 1)
+
+    def test_many_words_stay_in_order_with_positive_length(self):
+        words = rough(*[(f"w{i}", i * 0.2, i * 0.2 + 0.2) for i in range(50)])
+        out = self.edges(words, [{"start": s, "end": s + 0.7} for s in (0.0, 1.1, 2.0, 5.05, 9.3)])
+        self.assertEqual(len(out), 50)
+        self.assertTrue(all(b > a for _, a, b in out), out)
+        self.assertTrue(all(a[2] <= b[1] + 1e-6 for a, b in zip(out, out[1:])), out)
+        self.assertLessEqual(out[-1][2], 10.0)
+
+
+def project(words, spans, language="en"):
+    """One 25 fps camera; each span is (first word index, last word index) or raw (start, end) seconds as floats."""
+    asset = {"id": "cam", "kind": "video", "path": "cam.mp4", "sha256": "0" * 64,
+             "probe": {"time_base": "1/1000", "start_pts": 0, "has_audio": True, "duration": 600.0}}
+    clips, at = [], 0
+    for i, (a, b) in enumerate(spans):
+        s, e = (words[a]["start"], words[b]["end"]) if isinstance(a, int) else (a, b)
+        frames = round((e - s) * 25)
+        clips.append({"id": f"c{i}", "asset": "cam", "start": at, "duration": frames, "source_in": round(s * 1000)})
+        at += frames
+    return {"assets": {"cam": asset}, "analyses": {"cam": analysis(words, language)},
+            "sequences": [{"id": "main", "fps": {"num": 25, "den": 1}, "clips": clips}]}
+
+
+class Checking(unittest.TestCase):
+    def codes(self, words, spans, language="en"):
+        return [(f["code"], f.get("words")) for f in check_speech(project(words, spans, language), "main")["findings"]]
+
+    def test_whole_sentences_pass(self):
+        words = talk("We opened in May.", 0.5, "It was cold.", 0.5, "People came anyway.")
+        self.assertEqual(self.codes(words, [(0, 3), (7, 9)]), [])
+
+    def test_a_dropped_negation_is_found(self):
+        words = talk("We did not lie to anyone.")
+        found = self.codes(words, [(0, 1), (3, 5)])
+        self.assertIn(("meaning_word_removed", ["not"]), found)
+
+    def test_a_dropped_qualifier_at_the_end_is_found(self):
+        words = talk("It doubles your sales in some cases only.")
+        self.assertIn("meaning_word_removed", [c for c, _ in self.codes(words, [(0, 3)])])
+
+    def test_a_filler_cut_is_not_a_finding(self):
+        words = talk("We left", 0.2, "um", 0.2, "early that day.")
+        self.assertEqual(self.codes(words, [(0, 1), (3, 5)]), [])
+
+    def test_a_cut_inside_a_word_is_found(self):
+        words = talk("We opened in May.", 0.5, "It was cold.")
+        self.assertIn(("cut_inside_word", ["May."]), self.codes(words, [(0.0, 1.2)]))
+
+    def test_parts_of_two_sentences_joined_into_one_are_found(self):
+        words = talk("I love working with clients.", 0.5, "I hate bad coffee.")
+        self.assertIn("sentences_spliced", [c for c, _ in self.codes(words, [(0, 1), (7, 8)])])
+
+    def test_an_opening_that_needs_the_line_before_is_found(self):
+        words = talk("We lost the shop.", 0.5, "But we kept the people.")
+        self.assertIn("starts_without_context", [c for c, _ in self.codes(words, [(4, 8)])])
+        self.assertNotIn("starts_without_context", [c for c, _ in self.codes(words, [(0, 3), (4, 8)])])
+
+    def test_a_thought_that_goes_on_after_a_pause_is_not_left_half_said(self):
+        words = talk("It works very well", 3.0, "but only in summer.", 0.5, "Thank you all.")
+        self.assertIn("thought_cut_off", [c for c, _ in self.codes(words, [(0, 3), (8, 10)])])
+        self.assertNotIn("thought_cut_off", [c for c, _ in self.codes(words, [(0, 3), (4, 7)])])
+
+    def test_the_second_half_after_a_short_pause_is_missed_too(self):
+        words = talk("It works very well", 1.2, "but only in summer.", 0.5, "Thank you all.")
+        self.assertIn(("meaning_word_removed", ["only"]), self.codes(words, [(0, 3), (8, 10)]))
+
+    def test_an_answer_moved_under_another_question_is_found(self):
+        words = talk("Did you steal it?", 0.5, "No, never.", 0.5, "Do you regret it?", 0.5, "Every single day.")
+        for w, who in zip(words, "AAAABBAAAABBB"):
+            w["speaker"] = who
+        self.assertIn("answer_under_another_question", [c for c, _ in self.codes(words, [(0, 3), (10, 12)])])
+        self.assertNotIn("answer_under_another_question", [c for c, _ in self.codes(words, [(0, 3), (4, 5)])])
+
+    def test_a_muted_clip_is_not_heard_and_a_sound_lane_is(self):
+        words = talk("We opened in May.", 0.5, "It was cold.")
+        p = project(words, [(0, 1)])
+        p["sequences"][0]["clips"][0]["mute"] = True
+        p["sequences"][0]["audio"] = [{"id": "vo", "asset": "cam", "start": 0, "duration": 35, "source_in": 0}]
+        r = check_speech(p, "main")
+        self.assertEqual(r["heard"][0]["text"], "We opened in May.")
+        self.assertEqual(r["findings"], [])
+
+    def test_the_report_gives_the_words_as_they_will_be_heard(self):
+        words = talk("We did not lie to anyone.")
+        r = check_speech(project(words, [(0, 1), (3, 5)]), "main")
+        self.assertEqual(r["heard"][0]["text"], "We did | lie to anyone.")
+
+
+class ByLines(unittest.TestCase):
+    """plan-assembly clips named by read-speech lines."""
+    def plan(self, words, *clips, language="en"):
+        from fc_assembly import plan_assembly
+        p = project(words, [], language)
+        p.update(sequences=[], deliverables=[], revision=1, schema_version=1, id="talk")
+        p["assets"]["cam"].pop("id")
+        p["assets"]["cam"]["probe"]["clock"] = {"num": 1, "den": 1000}
+        p["analyses"]["cam"]["source_hash"] = "0" * 64
+        return plan_assembly(p, {"sequence": "main", "fps": 25, "clips": [{"asset": "cam", **c} for c in clips]})
+
+    def cuts(self, plan):
+        return [(s["id"], round(s["actual_in"], 2), round(s["actual_out"], 2)) for s in plan["shots"]]
+
+    def setUp(self):
+        # s001 0.0-1.35, s002 2.4-3.05 pause 1.05 4.1-4.75, s003 5.8-6.45
+        self.words = talk("We opened in May.", 1.0, "It was", 1.0, "very cold.", 1.0, "Nobody came.")
+
+    def test_a_line_becomes_a_cut_with_room_around_the_words(self):
+        r = self.plan(self.words, {"lines": "s002"})
+        (_, a, b), = self.cuts(r)
+        first, last = self.words[4], self.words[7]
+        self.assertAlmostEqual(first["start"] - a, 0.1, 1)
+        self.assertAlmostEqual(b - last["end"], 0.2, 1)
+        self.assertEqual((r["shots"][0]["lines"], r["shots"][0]["text"]), ("s002", "It was very cold."))
+
+    def test_a_range_is_one_cut_and_the_order_is_the_editors(self):
+        r = self.plan(self.words, {"lines": "s003"}, {"lines": "s001-s002", "gain_db": -2})
+        self.assertEqual([s["text"] for s in r["shots"]], ["Nobody came.", "We opened in May. It was very cold."])
+        self.assertEqual(r["operations"][0]["value"]["clips"][1]["gain_db"], -2)
+
+    def test_tighten_shortens_long_pauses_and_leaves_short_ones(self):
+        r = self.plan(self.words, {"lines": "s001-s002", "id": "a", "tighten": 0.5})
+        self.assertEqual([s["id"] for s in r["shots"]], ["a", "a-2", "a-3"])
+        cuts = self.cuts(r)
+        self.assertAlmostEqual(cuts[0][2] - self.words[3]["end"], 0.15, 1)
+        self.assertAlmostEqual(self.words[4]["start"] - cuts[1][1], 0.1, 1)
+        self.assertEqual(len(self.plan(self.words, {"lines": "s001-s002", "tighten": 2})["shots"]), 1)
+
+    def test_a_dropped_filler_is_cut_out(self):
+        words = talk("We", 0.2, "um", 0.2, "opened in May.")
+        r = self.plan(words, {"lines": "s001", "drop": ["w0001"]})
+        cuts = self.cuts(r)
+        self.assertEqual(len(cuts), 2)
+        self.assertLessEqual(cuts[0][2], words[1]["start"] + 0.021)
+        self.assertGreaterEqual(cuts[1][1], words[1]["end"] - 0.021)
+        self.assertEqual(r["shots"][0]["text"] + "|" + r["shots"][1]["text"], "We|opened in May.")
+
+    def test_transition_and_fades_stay_on_the_outer_edges(self):
+        r = self.plan(self.words, {"lines": "s003"}, {"lines": "s001-s002", "tighten": 0.5, "transition": {"seconds": 0.2}, "picture_fade_out": 0.2})
+        self.assertEqual([s["transition_frames"] for s in r["shots"]], [0, 5, 0, 0])
+        self.assertEqual([s["picture_fade_frames"] for s in r["shots"]], [[0, 0], [0, 0], [0, 0], [0, 5]])
+
+    def test_a_line_without_a_pause_at_its_edge_warns(self):
+        words = talk("We opened in May. It was cold.")
+        r = self.plan(words, {"lines": "s001"})
+        self.assertTrue(any("s001" in w and "no pause" in w for w in r["warnings"]), r["warnings"])
+        self.assertLessEqual(self.cuts(r)[0][2], words[4]["start"] + 0.021)
+
+    def test_mistakes_are_named(self):
+        from fc_core import FrameCutError
+        for clip, message in (({"lines": "s009"}, "s009"), ({"lines": "s002-s001"}, "order"), ({"lines": "first"}, "s004-s006"),
+                              ({"lines": "s001", "in": 0, "out": 1}, "lines"), ({"lines": "s001", "drop": ["w0006"]}, "w0006"),
+                              ({"lines": "s001", "tighten": 0.1}, "tighten"), ({"in": 0, "out": 1, "tighten": 1}, "lines"),
+                              ({"lines": "s001", "drop": ["w0000", "w0001", "w0002", "w0003"]}, "nothing")):
+            with self.assertRaises(FrameCutError) as e:
+                self.plan(self.words, clip)
+            self.assertIn(message, str(e.exception))
+
+
+FAKE = """
+class S:
+    def __init__(self, a, b, t): self.t0, self.t1, self.text = a, b, t
+class Model:
+    def __init__(self, *a, **k): pass
+    def transcribe(self, path, token_timestamps=False, **k):
+        if token_timestamps: return [S(0, 300, "Hello."), S(300, 400, "World"), S(400, 730, "again.")]
+        return [S(0, 300, "Hello."), S(300, 730, "World again.")]
+"""
+
+
+class Transcribing(unittest.TestCase):
+    def test_word_times_are_fitted_to_the_sound_and_to_the_file(self):
+        import os
+        from fc_media import ingest, transcribe
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # tone 0-1 s, silence 1-3 s, tone 3-6 s
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=if(between(t\\,1\\,3)\\,0\\,0.5*sin(1000*t)):d=6:s=16000", str(root / "a.wav")], check=True)
+            (root / "lib/pywhispercpp").mkdir(parents=True)
+            (root / "lib/pywhispercpp/__init__.py").write_text("")
+            (root / "lib/pywhispercpp/model.py").write_text(FAKE)
+            (root / "m.bin").write_bytes(b"x")
+            asset = ingest(root, "a.wav", "a")
+            old = os.environ.get("PYTHONPATH")
+            os.environ["PYTHONPATH"] = str(root / "lib")
+            try:
+                r = transcribe(root, asset, sys.executable, root / "m.bin", "en", word_times=True)
+            finally:
+                os.environ.pop("PYTHONPATH") if old is None else os.environ.__setitem__("PYTHONPATH", old)
+            self.assertAlmostEqual(r["words"][0]["end"], 1.0, 1)
+            self.assertAlmostEqual(r["words"][1]["start"], 3.0, 1)
+            self.assertLessEqual(r["words"][-1]["end"], 6.0)
+            self.assertLessEqual(r["segments"][-1]["end"], 6.0)
+
+
+class CommandLine(unittest.TestCase):
+    def test_imported_recogniser_words_are_fitted_and_checked_words_are_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=if(between(t\\,1\\,3)\\,0\\,0.5*sin(1000*t)):d=6:s=16000", str(root / "a.wav")], check=True)
+            for name, timing, end in (("asr", "asr_word", 1.0), ("hand", "manual", 3.0)):
+                p = root / f"{name}.json"
+                (root / f"{name}-t.json").write_text(json.dumps({"timing": timing, "language": "en", "words": rough(("Hello.", 0.0, 3.0), ("World.", 3.0, 5.9))}))
+                for args in (("init", p, "--id", name), ("ingest", p, "--asset", "a", "--media", "a.wav", "--base-revision", 1),
+                             ("import-transcript", p, "--asset", "a", "--transcript", root / f"{name}-t.json", "--base-revision", 2)):
+                    done = subprocess.run([sys.executable, "-B", str(ENGINE / "framecut.py"), *map(str, args)], capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                words = json.loads(p.read_text())["analyses"]["a"]["words"]
+                self.assertAlmostEqual(words[0]["end"], end, 1)
+
+    def test_read_and_check_from_the_command_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x90:r=25:d=6", "-f", "lavfi", "-i", "sine=d=6", "-shortest",
+                            "-pix_fmt", "yuv420p", str(root / "cam.mp4")], check=True)
+
+            def fc(*args, code=0):
+                done = subprocess.run([sys.executable, "-B", str(ENGINE / "framecut.py"), *map(str, args)], capture_output=True, text=True)
+                self.assertEqual(done.returncode, code, done.stderr)
+                return json.loads(done.stdout if code == 0 else done.stderr)
+            p = root / "p.json"
+            fc("init", p, "--id", "talk")
+            fc("ingest", p, "--asset", "cam", "--media", "cam.mp4", "--base-revision", 1)
+            self.assertEqual(fc("read-speech", p, "--asset", "cam", "--out", "s.json", code=2)["error"]["code"], "needs_transcript")
+            words = talk("We did not lie to anyone.")
+            (root / "t.json").write_text(json.dumps({"timing": "manual", "language": "en", "words": words}))
+            fc("import-transcript", p, "--asset", "cam", "--transcript", root / "t.json", "--base-revision", 2)
+            r = fc("read-speech", p, "--asset", "cam", "--out", "s.json")
+            self.assertEqual((r["lines"], r["sheet"]), (1, "s.txt"))
+            self.assertIn("not", (root / "s.txt").read_text(encoding="utf-8"))
+            self.assertIn('"lines": "s001"', r["next"])
+            (root / "spec.json").write_text(json.dumps({"sequence": "main", "fps": 25, "clips": [
+                {"asset": "cam", "in": 0, "out": 0.68}, {"asset": "cam", "in": 1.04, "out": 2.08}]}))
+            fc("plan-assembly", p, "--spec", root / "spec.json", "--out", "plan.json", "--ops-out", "ops.json")
+            fc("apply", p, "--ops", root / "ops.json", "--reason", "cut", "--base-revision", 3)
+            r = fc("check-speech", p, "--sequence", "main", "--out", "check.json")
+            self.assertEqual(r["findings"][0]["words"], ["not"])
+            self.assertTrue((root / "check.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

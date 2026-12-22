@@ -41,7 +41,7 @@ A pro moves through these stages and does not polish before the structure works.
 | Editor's stage | What happens | In FrameCut |
 | --- | --- | --- |
 | Ingest, organise | Checksummed copies, named bins, metadata, proxies | `ingest` (hash, probe, rights, provenance); asset IDs are the bins |
-| Selects | Best moments pulled out; for interviews a transcript and a paper edit | `analyze` (shot list, contact sheets, pauses), `transcribe` / `import-transcript`, `propose` candidates for review |
+| Selects | Best moments pulled out; for interviews a transcript and a paper edit | `analyze` (shot list, contact sheets, pauses), `transcribe --word-times` / `import-transcript`, `read-speech` (lines, takes, words to keep) |
 | Assembly | Everything in story order, long | `plan-assembly` from a shot list in seconds |
 | Rough cut | Structure and story working, temp music | storyboard revision shown to the user |
 | Fine cut | Timing to the frame, performance choices, music final | `apply` revisions: trims, splits, `plan-cuts`, keyframes, beats |
@@ -90,9 +90,13 @@ When the user uses an editor's word, answer in that word and do the matching ope
 
 ## Cutting dialogue and talking heads
 
-1. **Select by content first.** Build the paper edit from the transcript; fix delivery afterwards. Never change what a speaker means by joining parts of different sentences: negations, numbers and qualifiers must survive.
+1. **Select by content first.** Build the paper edit from the `read-speech` sheet; fix delivery afterwards. Read the whole sheet once before choosing: the best line often sits in an answer to another question. Write the paper edit as line numbers in the new order, with the job of each line (hook, claim, proof, turn, ending). `plan-assembly` takes those numbers as they are (`"lines": "s004-s006"`), so no time needs working out by hand.
+   - A line marked "needs the line before" opens badly on its own: take the line before too, or start later in the answer.
+   - A `take` is a line said again. "MEANING DIFFERS" means a negation, number or limit changed between them, so ask which one is true. Otherwise compare them by ear: the last take is not always the best. Similar lines can also be a deliberate list.
+   - The words after "keep" (negations, numbers, "only", "about", "if") must survive every cut inside that line.
+   - Never change what a speaker means by joining parts of different sentences. After the cut run `check-speech`, read `heard` aloud, and settle each finding. It knows word lists for English and Polish and the order of lines; irony, tone and context are yours to judge.
 2. **Silence removal with pads.** Run `plan-cuts` on the `analyze` silences. Its defaults keep 6 frames after the last sound and 3 frames before the next word; a documentary wants looser pads (8 to 12 after), a fast TikTok style tighter ones (*rule of thumb*). Silences shorter than 6 frames stay: they are breathing, not dead air.
-3. **Breaths and fillers.** Remove gasps, doubled breaths and fillers that break the meaning; keep a short breath before a new thought in a calm piece, since a film with every breath removed sounds machine-cut. A breath that is merely loud can be lowered 6 to 12 dB instead of cut (*rule of thumb*). Level-based silence detection treats a breath as silence, so listen to the joins.
+3. **Breaths and fillers.** Remove gasps, doubled breaths and fillers that break the meaning; keep a short breath before a new thought in a calm piece, since a film with every breath removed sounds machine-cut. A breath that is merely loud can be lowered 6 to 12 dB instead of cut (*rule of thumb*). Level-based silence detection treats a breath as silence, so listen to the joins. Recognisers usually leave "um" out of the text, so an empty filler list does not mean clean speech.
 4. **Cover the cut.** At each jump, choose one: B-roll or a cutaway over the join, a punch-in (alternate between 100% and about 115 to 125%, centred on the eyes, *rule of thumb*), or an honest jump cut in a style that uses them. Check the source resolution: a 1080p source cannot punch in far without softening a 1080p output.
 5. **Audio at the join.** FrameCut fades a few milliseconds at every hard cut automatically. Where the background noise jumps, fill the gaps between dialogue clips with room tone; never run one continuous bed under the dialogue, since it doubles the noise already recorded under the voice.
 6. **Split edits.** For a conversation or an interview over B-roll, lead the next voice in a few frames before its picture (J) or let the line run over the reaction (L); this makes edited speech feel continuous.

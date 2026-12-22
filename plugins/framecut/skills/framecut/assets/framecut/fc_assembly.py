@@ -19,6 +19,7 @@ from fc_time import fraction_data
 SPEC_FIELDS = ("sequence", "fps", "replace", "background", "intro", "clips", "outro", "audio", "deliverable")
 CLIP_FIELDS = ("id", "asset", "in", "out", "seconds", "speed", "gain_db", "mute", "fit", "crop", "transition",
                "picture_fade_in", "picture_fade_out", "fade", "note")
+LINE_FIELDS = ("lines", "drop", "tighten")
 AUDIO_FIELDS = ("id", "asset", "in", "out", "at", "anchor", "until_end", "gain_db", "fade", "bus", "duck_db", "note")
 KEPT_FROM_EXISTING = ("captions", "background", "editorial", "texts", "overlays")
 MAX_SHOTS = 1000
@@ -48,6 +49,30 @@ def _source(asset, start_seconds):
     tb = Fraction(asset["probe"]["time_base"])
     pts = asset["probe"]["start_pts"] + round_boundary(start_seconds / tb)
     return pts, (pts - asset["probe"]["start_pts"]) * tb
+
+
+def _by_lines(project, item, shot_id, warnings):
+    """The clip items a list entry stands for: itself, or one per passage when it names read-speech lines."""
+    if not isinstance(item, dict) or not any(f in item for f in LINE_FIELDS):
+        return [(item, None)]
+    require("lines" in item, f"{shot_id}: drop and tighten work with \"lines\"")
+    require(not any(f in item for f in ("in", "out", "seconds")), f"{shot_id}: \"lines\" sets in and out; leave in, out and seconds away")
+    require(item.get("asset") in project["analyses"], f"{shot_id}: no transcript for {item.get('asset')}; transcribe it or import one first", "needs_transcript")
+    from fc_speech import expand_lines
+    length = project["assets"][item["asset"]]["probe"]["duration"]
+    cuts, notes = expand_lines(project["analyses"][item["asset"]], item["lines"], item.get("drop", ()), item.get("tighten"), float(length))
+    warnings += [f"{shot_id}: {n}" for n in notes]
+    base = {k: v for k, v in item.items() if k not in LINE_FIELDS}
+    result = []
+    for n, cut in enumerate(cuts):
+        piece = {**base, "id": shot_id if n == 0 else f"{shot_id}-{n + 1}", "in": cut["in"], "out": cut["out"]}
+        if n:
+            piece.pop("transition", None)
+            piece.pop("picture_fade_in", None)
+        if n < len(cuts) - 1:
+            piece.pop("picture_fade_out", None)
+        result.append((piece, {"lines": item["lines"], "text": cut["text"]}))
+    return result
 
 
 def _shot(project, item, index, role, fps, warnings):
@@ -185,8 +210,15 @@ def plan_assembly(project, spec):
              *([("outro", spec["outro"])] if spec.get("outro") else [])]
     require(isinstance(spec["clips"], list) and 0 < len(items) <= MAX_SHOTS, f"Expected 1..{MAX_SHOTS} shots")
     warnings, clips, shots, position = [], [], [], 0
+    expanded = []
     for index, (role, item) in enumerate(items, 1):
-        clip, row = _shot(project, item, sum(1 for r, _ in items[:index] if r == "clip"), role, fps, warnings)
+        count = sum(1 for r, _ in items[:index] if r == "clip")
+        name = item.get("id", role if role != "clip" else f"c{count:02d}") if isinstance(item, dict) else role
+        expanded += [(role, count, piece, said) for piece, said in _by_lines(project, item, name, warnings)]
+    require(len(expanded) <= MAX_SHOTS, f"Expected 1..{MAX_SHOTS} shots")
+    for role, count, item, said in expanded:
+        clip, row = _shot(project, item, count, role, fps, warnings)
+        row.update(said or {})
         require(clip["id"] not in {c["id"] for c in clips}, f"Duplicate shot id {clip['id']}")
         transition = clip.get("transition", 0)
         require(clips or not transition, f"{clip['id']}: the first shot has nothing to transition from")
