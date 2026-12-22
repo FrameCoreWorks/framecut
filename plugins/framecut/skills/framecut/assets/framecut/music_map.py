@@ -382,19 +382,20 @@ def find_sections(bars, chords, per_bar):
         rows.append([*(max(-40.0, bar[k]) / 6 for k in ("low_db", "mid_db", "high_db")), *(1.5 * v for v in tone)])
 
     def apart(i):
-        w = min(4, i, n - i)
-        if w < 2:
+        before, w = min(4, i), min(4, n - i)
+        if before < 2:
             return 0.0
-        a = [mean([r[k] for r in rows[i - w:i]]) for k in range(len(rows[0]))]
+        a = [mean([r[k] for r in rows[i - before:i]]) for k in range(len(rows[0]))]
         b = [mean([r[k] for r in rows[i:i + w]]) for k in range(len(rows[0]))]
-        inner = mean([math.dist(r, a) for r in rows[i - w:i]] + [math.dist(r, b) for r in rows[i:i + w]])
+        inner = mean([math.dist(r, a) for r in rows[i - before:i]] + [math.dist(r, b) for r in rows[i:i + w]])
         return math.dist(a, b) - .6 * inner
 
     values = [apart(i) for i in range(n)]
     starts = [0]
-    order = sorted(range(2, n - 1), key=lambda i: -values[i] * (1.15 if (i - 0) % 4 == 0 else 1.0))
+    order = sorted(range(2, n), key=lambda i: -values[i] * (1.15 if (i - 0) % 4 == 0 else 1.0))
     for i in order:
-        if values[i] >= .5 and values[i] >= max(values[max(0, i - 2):i + 3]) * .87 and all(abs(i - s) >= 4 for s in starts):
+        # A closing hit or one last quiet bar is a part of its own only when it differs plainly.
+        if values[i] >= (.5 if n - i > 1 else 1.0) and values[i] >= max(values[max(0, i - 2):i + 3]) * .87 and all(abs(i - s) >= 4 for s in starts):
             starts.append(i)
     return sorted(starts)
 

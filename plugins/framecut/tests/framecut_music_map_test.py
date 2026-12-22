@@ -154,6 +154,10 @@ class MusicMap(unittest.TestCase):
         self.assertEqual([s['energy'] for s in result['sections']], ['low', 'high', 'low', 'high'])
         self.assertEqual([s['enters'] for s in result['sections']], ['start', 'lift', 'drop_out', 'lift'])
 
+    def test_a_one_bar_ending_does_not_pull_the_last_part_short(self):
+        result, beats = self.song(lambda t: 120, 34.6, gain=lambda bar: .3 if bar < 8 or bar >= 16 else 1.0)
+        self.assertAlmostEqual(result['sections'][-1]['start'], beats[16 * 4], delta=.05, msg=str(result['sections']))
+
 
 if __name__ == '__main__':
     unittest.main()
