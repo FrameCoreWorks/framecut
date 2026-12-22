@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-22
 
+- FrameCut 0.4.3: burned captions no longer shift the colours of a film tagged BT.709.
 - FrameCut 0.4.2: caption burn-in keeps BT.709 colour tags with FFmpeg 8 and later.
 - FrameCut 0.4.1: `plan-assembly` and `check-music` also read an Earshot sound map from Toolbox; without Toolbox nothing changes.
 - FrameCut 0.4.0: `plan-assembly` counts shots in bars and beats of a song and puts a movement on a beat; `check-music` says where every finished cut falls.

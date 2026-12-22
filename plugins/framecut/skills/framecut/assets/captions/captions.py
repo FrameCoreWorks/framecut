@@ -405,14 +405,15 @@ def load_renderer():
 def probe(video):
     if not shutil.which('ffprobe'):
         raise RuntimeError('ffprobe is not available; burning in needs ffmpeg and ffprobe')
-    run = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,nb_frames:format=duration',
+    run = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,nb_frames,color_space:format=duration',
                           '-of', 'json', video], capture_output=True, text=True, check=True)
     data = json.loads(run.stdout)
     stream, num_den = data['streams'][0], data['streams'][0]['r_frame_rate'].split('/')
     fps = {'num': int(num_den[0]), 'den': int(num_den[1]) if len(num_den) > 1 else 1}
     duration = float(data.get('format', {}).get('duration') or 0)
     frames = int(stream.get('nb_frames') or 0) or round(duration * fps['num'] / fps['den'])
-    return {'width': int(stream['width']), 'height': int(stream['height']), 'fps': fps, 'totalFrames': frames}
+    return {'width': int(stream['width']), 'height': int(stream['height']), 'fps': fps, 'totalFrames': frames,
+            'colour': stream.get('color_space')}
 
 
 def burn(video, cues, out, size=44, bottom=0.14, background=None, colour=None, font=None, font_bold=None, crf=18):
@@ -423,6 +424,7 @@ def burn(video, cues, out, size=44, bottom=0.14, background=None, colour=None, f
     r = load_renderer()
     from PIL import Image  # noqa: E402  (Pillow is needed only here)
     info = probe(video)
+    bt709 = info.pop('colour') == 'bt709'
     score = dict(info, tokens={'captions': {'size': size, 'bottom': bottom}}, copy={}, captions=[], scenes=[])
     if background:
         score['tokens']['captions']['background'] = background
@@ -433,9 +435,14 @@ def burn(video, cues, out, size=44, bottom=0.14, background=None, colour=None, f
     drawer = r.Captions(score, fonts)
     w, h = score['width'], score['height']
     rate = f"{score['fps']['num']}/{score['fps']['den']}"
-    decode = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', video, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)
+    # A film tagged BT.709 goes to RGB and back with that matrix; FFmpeg would write BT.601 and drop the tags. A film
+    # without the tag keeps FFmpeg's own pair, which returns the same picture.
+    to_rgb = ['-vf', 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'] if bt709 else []
+    to_film = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
+               '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'] if bt709 else []
+    decode = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', video, *to_rgb, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)
     encode = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', rate, '-i', '-',
-                               '-i', video, '-map', '0:v', '-map', '1:a?', '-c:v', 'libx264', '-preset', 'medium', '-crf', str(crf),
+                               '-i', video, '-map', '0:v', '-map', '1:a?', *to_film, '-c:v', 'libx264', '-preset', 'medium', '-crf', str(crf),
                                '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', out], stdin=subprocess.PIPE)
     size_bytes, frame, drawn = w * h * 3, 0, 0
     try:

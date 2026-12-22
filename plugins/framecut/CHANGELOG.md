@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3 (2026-12-22)
+
+- `captions.py burn` keeps the colours of a film tagged BT.709. It decoded the picture with BT.709 and wrote it back with FFmpeg's default BT.601 and without tags, so a player showed a green of 200 as 168. A film without the tag is handled as before. Found while checking the final trial films of the Opus 5.6 evaluation.
+
 ## 0.4.2 (2026-12-22)
 
 - Caption burn-in keeps the BT.709 colour tags with FFmpeg 8 and later (the renderer copy matches FrameMotion 0.33.1).
