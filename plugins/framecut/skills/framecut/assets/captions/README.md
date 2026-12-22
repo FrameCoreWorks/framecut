@@ -42,10 +42,10 @@ Use `python captions.py contract words.json video.motion.json --words --out vide
 
 ## Renderer copy
 
-`render.py` next to `captions.py` is a byte-identical copy of FrameMotion's motion renderer; `burn` draws captions with it, so caption burn-in needs no other plugin. It finds the bundled fonts at `../fonts`, which is FrameCut's font folder here. It encodes H.264 converted and tagged as BT.709 (limited range) since FrameMotion 0.16.1. FrameCut is the owner of `captions.py`; FrameMotion keeps its own hashed copy of it. Refresh this copy only together with FrameMotion's release and this table.
+`render.py` next to `captions.py` is a byte-identical copy of FrameMotion's motion renderer; `burn` draws captions with it, so caption burn-in needs no other plugin. It finds the bundled fonts at `../fonts`, which is FrameCut's font folder here. It encodes H.264 converted and tagged as BT.709 (limited range) since FrameMotion 0.16.1; since 0.33.1 the frames carry the tags too, which FFmpeg 8 and later need. FrameCut is the owner of `captions.py`; FrameMotion keeps its own hashed copy of it. Refresh this copy only together with FrameMotion's release and this table.
 
 | File | Source | Source SHA-256 | This copy SHA-256 |
 | --- | --- | --- | --- |
-| `render.py` | FrameMotion 0.16.1, `skills/framemotion/assets/motion-render/render.py` (earlier: Creative Studio 1.178.1 `skills/caption-studio/assets/captions/render.py`) | `4653b0a83753727f699813e933fe9f4afd550cf0ccea91c146508654f3c5364a` | `4653b0a83753727f699813e933fe9f4afd550cf0ccea91c146508654f3c5364a` |
+| `render.py` | FrameMotion 0.33.1, `skills/framemotion/assets/motion-render/render.py` (earlier: Creative Studio 1.178.1 `skills/caption-studio/assets/captions/render.py`) | `ac4f9de82de57549aabc15c49ab03abd7aaa582379077b4a28fba27df108d4b3` | `ac4f9de82de57549aabc15c49ab03abd7aaa582379077b4a28fba27df108d4b3` |
 
 A repository check compares the copy with the recorded hash.
