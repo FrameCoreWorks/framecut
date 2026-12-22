@@ -45,6 +45,28 @@ class Base(unittest.TestCase):
         self.assertIn(message, str(e.exception))
 
 
+class SoundMap(Base):
+    """An Earshot sound map is accepted wherever a beats file is, and FrameCut's own beats file needs no Earshot."""
+    def wrap(self, song, **fields):
+        inner = {k: v for k, v in song.items() if k != "source_hash"} if song else None
+        return {"schema": "framecore-sound-map/1", "file": {"name": "song.wav", "sha256": SONG}, "warnings": [], "music": inner, **fields}
+
+    def test_the_same_song_gives_the_same_cuts_from_either_file(self):
+        shots = [{"asset": "cam", "in": 1, "bars": 2}, {"asset": "cam", "in": 9, "beats": 3}]
+        own, mapped = (self.plan(*shots, music={"from_bar": 5}, g=g) for g in ({**grid(), "pulse": "clear"}, self.wrap({**grid(), "pulse": "clear"})))
+        self.assertEqual(own, mapped)
+        p, _ = apply_operations(project(), own["operations"])
+        self.assertEqual(check_music(p, "main", {**grid(), "pulse": "clear"}), check_music(p, "main", self.wrap({**grid(), "pulse": "clear"})))
+
+    def test_its_doubts_are_repeated(self):
+        r = self.plan({"asset": "cam", "in": 1, "bars": 2}, g=self.wrap({**grid(), "pulse": "weak"}, warnings=["music_under_voice: read through the voice"]))
+        self.assertTrue(any("low_confidence" in w for w in r["warnings"]) and any("music_under_voice" in w for w in r["warnings"]), r["warnings"])
+
+    def test_no_music_and_another_file_are_refused(self):
+        self.fails("holds no music", {"asset": "cam", "in": 1, "bars": 2}, g=self.wrap(None))
+        self.fails("another audio file", {"asset": "cam", "in": 1, "bars": 2}, g=self.wrap(grid(), file={"name": "x", "sha256": "f" * 64}))
+
+
 class Cutting(Base):
     def test_every_bar_cut_is_rounded_from_the_song_and_never_drifts(self):
         g = grid()

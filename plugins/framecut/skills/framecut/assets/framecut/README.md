@@ -207,6 +207,7 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 ```
 
 - `music`: the song and its `beats` file; `from_bar` or `from` (song seconds) is where the film enters the song. `lead_frames` (0 to 6) puts every cut that much before the beat. The song is laid on the music bus to the end of the film, so do not list it again under `audio`; `gain_db`, `fade` and `id` are optional.
+- `beats` also takes an Earshot sound map (`framecore-sound-map/1` from Toolbox) of the same song file, here and in `check-music`.
 - A shot gives `in` and one of `bars`, `beats` (to the nth next bar line or beat) or `until` (`{"bar": 9}`, `{"bar": 9, "beat": 3}`, or song seconds for an accent) instead of `out`. Stills and `speed` work the same way. The bar after the last one names the last bar line. A shot whose source is too short is refused with the missing length.
 - `hit` puts a moment of the source (a jump landing, a hand strike) on a beat and finds the `in` point itself.
 - A transition is complete on the beat. Every cut is rounded once from the song, so nothing drifts, also in a song whose tempo changes. The shot table gives each shot's bar, beat and part.

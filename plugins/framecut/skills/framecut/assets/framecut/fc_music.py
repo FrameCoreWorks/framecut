@@ -10,6 +10,7 @@ from statistics import median
 
 from fc_core import event_start, integer, keys, number, ratio, require, round_boundary, span_seconds
 
+SOUND_MAP = "framecore-sound-map/1"
 MUSIC_FIELDS = ("asset", "beats", "from", "from_bar", "lead_frames", "gain_db", "fade", "id")
 END_FIELDS = ("bars", "beats", "until")
 EARLY, LATE = 3.55, 1.05        # frames around a beat that still read as on it: a slightly early picture is punch, a late one is sloppy
@@ -93,11 +94,22 @@ class Song:
         return row
 
 
+def song_map(grid):
+    """The song's map, also out of an Earshot sound map (`framecore-sound-map/1`), which carries the same map in `music`."""
+    if not isinstance(grid, dict) or grid.get("schema") != SOUND_MAP:
+        return grid
+    song = grid.get("music")
+    require(isinstance(song, dict), "music: this sound map holds no music; run beats on the song, or map it again with --music always", "no_beats")
+    doubts = [] if song.get("pulse") == "clear" else ["low_confidence: the pulse is faint or missing; listen to beats --click before cutting to it."]
+    return {**song, "source_hash": grid["file"]["sha256"], "warnings": [*doubts, *song.get("warnings", []), *(w for w in grid.get("warnings", []) if w.startswith("music_under_voice"))]}
+
+
 def open_music(project, music, grid, fps):
     """(song, audio item, warnings) for the `music` part of an assembly list."""
     keys(music, MUSIC_FIELDS, ("asset", "beats"))
     require(music["asset"] in project["assets"], f"music: unknown asset {music['asset']}; ingest it first")
-    require(isinstance(grid, dict) and grid.get("beats") is not None, "music: give the file that beats wrote for this song")
+    grid = song_map(grid)
+    require(isinstance(grid, dict) and grid.get("beats") is not None, "music: give the file that beats wrote for this song, or an Earshot sound map of it")
     require(grid.get("source_hash") == project["assets"][music["asset"]]["sha256"], "music: this beats file belongs to another audio file", "stale_source")
     require(not ("from" in music and "from_bar" in music), "music: start the song with from (seconds) or from_bar, not both")
     song = Song(grid, fps, lead=integer(music.get("lead_frames", 0), "music lead_frames", 0, 6))
@@ -132,6 +144,7 @@ def _drifts(offsets, period):
 
 def check_music(project, sequence_id, grid):
     """Where every picture cut of a sequence falls in the song that plays under it."""
+    grid = song_map(grid)
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     fps = ratio(seq["fps"])
