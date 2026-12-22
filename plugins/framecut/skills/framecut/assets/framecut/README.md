@@ -194,6 +194,25 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 `beats` writes the music map of a song (`music_map.py`, FFmpeg and Python only; about 4 s for a three-minute song): `beats` in seconds (and frames with `--fps`, bars in `bar_frames`), `bars` with their level in three bands, `meter` (3 or 4 beats a bar, with the confidence of the downbeat), `sections` and `tempo`. A letter in `sections` marks parts that sound alike; `energy`, `enters` (`lift`, `drop_out`, `even`) and `builds` say how a part feels, not what it is called. `tempo.kind` is `steady` (then `bpm_precise`, `grid` and `drift` hold for the whole song), `steps` (each segment has its own BPM), `varying` (live playing: only the listed beats are right) or `none`. `pulse` is `clear`, `weak` or `none`; the doubts are in `warnings`: another count that also fits, an uncertain downbeat, a tempo that changes. `carried` lists stretches where the beat is only counted on.
 
+**Cutting to the song.** Give the assembly list a `music` part and count shots in bars and beats; do not turn the map into seconds by hand:
+
+```json
+{"sequence": "main", "fps": 25,
+ "music": {"asset": "song", "beats": "analysis/music-beats.json", "from_bar": 33, "lead_frames": 1},
+ "clips": [
+  {"asset": "stage", "in": 4.0, "bars": 2},
+  {"asset": "crowd", "in": 1.5, "beats": 2},
+  {"asset": "dance", "bars": 2, "hit": {"source": 12.4, "on": {"bar": 36}}},
+  {"asset": "stage", "in": 20.0, "until": {"bar": 41}}]}
+```
+
+- `music`: the song and its `beats` file; `from_bar` or `from` (song seconds) is where the film enters the song. `lead_frames` (0 to 6) puts every cut that much before the beat. The song is laid on the music bus to the end of the film, so do not list it again under `audio`; `gain_db`, `fade` and `id` are optional.
+- A shot gives `in` and one of `bars`, `beats` (to the nth next bar line or beat) or `until` (`{"bar": 9}`, `{"bar": 9, "beat": 3}`, or song seconds for an accent) instead of `out`. Stills and `speed` work the same way. The bar after the last one names the last bar line. A shot whose source is too short is refused with the missing length.
+- `hit` puts a moment of the source (a jump landing, a hand strike) on a beat and finds the `in` point itself.
+- A transition is complete on the beat. Every cut is rounded once from the song, so nothing drifts, also in a song whose tempo changes. The shot table gives each shot's bar, beat and part.
+
+`check-music --sequence main --beats analysis/music-beats.json --out checks/music.json` measures a finished sequence, however it was built: where every cut falls (`bar`, `beat`, `half_beat`, `early`, `late`, up to 3 frames early counts as on the beat), and `findings`: `off_the_beat`, `drift` (lengths added up by hand), `section_without_cut`, `even_rhythm` (8 or more shots of one length). It measures against the map; whether the downbeat is right is for the ear.
+
 Known facts replace detection: `--bpm`, `--beats-per-bar`, `--downbeat-at` (seconds of any beat one). `--accents` adds each beat's 30-120 Hz energy relative to the median beat (`strong` lists beats at 1.5 and up: the kicks). `--click` writes a mono WAV of the song with a click on every beat, louder on the bar lines (or every `--accent-every` beats from beat number `--downbeat`), for checking by ear before cutting ([cutting to music](../../references/editor-craft.md#cutting-to-music)). Half and double tempo stay a matter of reading: check that the count feels right.
 
 ### Back-timed music and dense QA frames

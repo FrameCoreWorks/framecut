@@ -188,7 +188,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -197,7 +197,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -225,7 +225,8 @@ def main(argv=None):
             q.add_argument("--estimate", action="store_true", help="Report the time estimate and the step budget; render nothing")
             q.add_argument("--foreground", action="store_true", help="Render here even when the estimate says to use a background job")
         if name in ("verify", "review"): q.add_argument("--bundle", required=True)
-        if name == "check-speech": q.add_argument("--sequence", required=True)
+        if name in ("check-speech", "check-music"): q.add_argument("--sequence", required=True)
+        if name == "check-music": q.add_argument("--beats", required=True, help="The file beats wrote for the song in this sequence")
         if name == "export": q.add_argument("--sequence", required=True); q.add_argument("--otio", action="store_true")
         if name == "motion-request": q.add_argument("--event", required=True, help="JSON event with local duration and global start/anchor")
         if name == "attach-motion":
@@ -359,6 +360,11 @@ def main(argv=None):
                           "habits": reading["habits"], "warnings": reading["warnings"], "next": "Read the whole sheet, listen to the takes you choose between, then cut by line: plan-assembly --spec with clips such as "
                           + json.dumps({"asset": args.asset, "lines": reading["sentences"][0]["id"], "tighten": 0.4})
                           + " (or a range, \"s004-s006\"; tighten shortens longer pauses, drop leaves out filler words by id). Pauses are already measured; in and out seconds are only for a cut inside a line. Then check-speech"}
+            elif cmd == "check-music":
+                from fc_music import check_music
+                result = check_music(project, args.sequence, read_json(confined(root, args.beats, True)))
+                atomic_json(confined_output(root, args.out), result)
+                result = {**{k: v for k, v in result.items() if k not in ("cuts", "shot_beats")}, "path": args.out}
             elif cmd == "check-speech":
                 from fc_speech import check_speech
                 result = check_speech(project, args.sequence)
@@ -375,7 +381,10 @@ def main(argv=None):
                 result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then review the joins")
             elif cmd == "plan-assembly":
                 from fc_assembly import plan_assembly
-                plan = plan_assembly(project, read_json(args.spec))
+                spec = read_json(args.spec)
+                music = spec.get("music") if isinstance(spec, dict) else None
+                grid = read_json(confined(root, music["beats"], True)) if isinstance(music, dict) and isinstance(music.get("beats"), str) else None
+                plan = plan_assembly(project, spec, grid)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "sequence", "fps", "base_revision", "duration_frames", "duration_seconds", "warnings")}
