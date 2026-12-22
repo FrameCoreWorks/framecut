@@ -227,6 +227,26 @@ class BurnIn(unittest.TestCase):
             self.assertIsNotNone(inside)
             self.assertLess(max(band[1] for band in outside.getextrema()), 24)
 
+    def test_a_film_tagged_bt709_keeps_its_colours_and_its_tags(self):
+        bars = b''.join(bytes(c) * 320 for c in ((255, 0, 0), (0, 200, 0), (0, 0, 255), (255, 200, 30))) * 720
+        with tempfile.TemporaryDirectory() as temp:
+            src, out, srt = (os.path.join(temp, n) for n in ('src.mp4', 'out.mp4', 'c.srt'))
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '1280x720', '-r', '10', '-i', '-', '-vf',
+                            'loop=9:1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
+                            '-c:v', 'libx264', '-crf', '12', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', src], input=bars, check=True)
+            pathlib.Path(srt).write_text('1\n00:00:00,300 --> 00:00:00,800\nHello\n', encoding='utf-8')
+            captions.burn(src, captions.read_cues(srt), out)
+
+            def first(path):
+                raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24',
+                                      '-frames:v', '1', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout
+                return [tuple(raw[(300 * 1280 + 160 + 320 * k) * 3:][:3]) for k in range(4)]
+            for before, after in zip(first(src), first(out)):
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(before, after)), 4, f'{before} became {after}')
+            tags = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_space,color_primaries,color_transfer',
+                                   '-of', 'csv=p=0', out], capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(tags, 'bt709,bt709,bt709')
+
 
 class WordContractCLI(unittest.TestCase):
     def test_word_json_reaches_the_contract_with_timing_and_new_revision(self):
