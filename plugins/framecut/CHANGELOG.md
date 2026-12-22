@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 (2026-12-22)
+
+Owner request 2026-12-22 (music videos and cutting to beats, bars and tempo). Trigger: 0.2.0 gave a map of the song, but an editor still had to turn bars into seconds by hand, and nothing said whether the finished cuts landed on the music.
+
+- **`plan-assembly` to the song** (`fc_music.py`): `music` lays the song under the film; a shot ends with `bars`, `beats` or `until`, and `hit` puts a moment of the source on a beat. Every cut is computed from the song and rounded once. The shot table names bar, beat and part.
+- **`check-music`**: where every cut of a sequence falls in the song, with findings for cuts off the beat, lengths that drift, parts of the song that begin inside a shot and an even rhythm.
+- **Skill, README and editor craft:** cutting to a song goes through both.
+- Evidence (Claude cloud sandbox): 22 new tests; random bar plans on the 20 public-domain recordings and 12 test songs that have a beat map, at 25, 29.97 and 60 fps, with and without lead frames: no cut off the map, also where the tempo changes. The same music-video request, one run each on a steady 124 BPM test song: 0.3.0 and 0.4.0 both put every cut on a beat, 0.3.0 through a script the model wrote for itself, 0.4.0 through `bars`, `beats` and `check-music`. The map itself against a person's ear, real music-video footage and macOS: NOT_RUN.
+
 ## 0.3.0 (2026-12-22)
 
 Owner request 2026-12-22 (evaluation of the whole set with Opus 5.6: understanding of recordings and speech). Trigger: a real seven-minute interview. `transcribe` threw the whole transcript away because the last word ended after the file, and with a word-timed transcript `plan-cuts` cut none of its pauses, because the recogniser stretches words through them.

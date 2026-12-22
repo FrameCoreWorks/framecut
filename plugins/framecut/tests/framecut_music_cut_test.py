@@ -1,0 +1,210 @@
+"""Shots measured in bars and beats of a song, and the check that the finished cuts land on them."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parents[1] / "skills/framecut/assets/framecut"
+sys.path.insert(0, str(ENGINE))
+from fc_assembly import plan_assembly  # noqa: E402
+from fc_core import FrameCutError, apply_operations  # noqa: E402
+from fc_music import check_music  # noqa: E402
+
+SONG = "a" * 64
+
+
+def grid(bpm=126.0, bars=40, first=0.31, meter=4, confidence="clear", sections=((1, 8), (9, 16), (17, 40))):
+    p = 60 / bpm
+    beats = [round(first + i * p, 4) for i in range(bars * meter)]
+    line = lambda n: round(first + (n - 1) * meter * p, 4)
+    return {"schema": "framecore-music-map/1", "source_hash": SONG, "tempo": {"kind": "steady", "bpm": bpm}, "beats": beats, "warnings": [],
+            "meter": {"beats_per_bar": meter, "confidence": confidence},
+            "bars": [{"bar": n, "beat": (n - 1) * meter, "start": line(n), "end": line(n + 1)} for n in range(1, bars + 1)],
+            "sections": [{"letter": chr(65 + i), "bars": list(b), "start": line(b[0]), "end": line(b[1] + 1), "energy": "low"} for i, b in enumerate(sections)]}
+
+
+def project():
+    def asset(kind, sha, duration, **probe):
+        return {"path": f"{sha[0]}.mov", "sha256": sha, "kind": kind,
+                "probe": {"time_base": "1/48000" if kind == "audio" else "1/25000", "clock": {"num": 1, "den": 48000 if kind == "audio" else 25000},
+                          "start_pts": 0, "duration": duration, "has_audio": kind == "audio", **probe}}
+    return {"schema_version": 1, "id": "clip", "revision": 1, "analyses": {}, "sequences": [], "deliverables": [],
+            "assets": {"song": asset("audio", SONG, 80.0), "cam": asset("video", "b" * 64, 60.0), "short": asset("video", "c" * 64, 2.0), "pic": asset("image", "d" * 64, 1.0)}}
+
+
+class Base(unittest.TestCase):
+    def plan(self, *clips, music=None, g=None, **spec):
+        g = g or grid()
+        return plan_assembly(project(), {"sequence": "main", "fps": 25, "music": {"asset": "song", "beats": "b.json", **(music or {})}, "clips": list(clips), **spec}, g)
+
+    def fails(self, message, *clips, **k):
+        with self.assertRaises(FrameCutError) as e:
+            self.plan(*clips, **k)
+        self.assertIn(message, str(e.exception))
+
+
+class Cutting(Base):
+    def test_every_bar_cut_is_rounded_from_the_song_and_never_drifts(self):
+        g = grid()
+        r = self.plan(*[{"asset": "cam", "in": 1, "bars": 1} for _ in range(30)], music={"from_bar": 1}, g=g)
+        start = g["bars"][0]["start"]
+        for n, shot in enumerate(r["shots"]):
+            self.assertLessEqual(abs(shot["start_frame"] - (g["bars"][n]["start"] - start) * 25), 0.5)
+
+    def test_the_song_is_laid_under_the_whole_sequence(self):
+        r = self.plan({"asset": "cam", "in": 0, "bars": 2}, music={"from_bar": 9, "gain_db": -1})
+        event, = r["operations"][0]["value"]["audio"]
+        self.assertEqual((event["asset"], event["bus"], event["start"], event["gain_db"], event["duration"]), ("song", "music", 0, -1, r["duration_frames"]))
+        self.assertAlmostEqual(event["source_in"] / 48000, grid()["bars"][8]["start"], 3)
+
+    def test_from_seconds_the_first_bar_count_runs_to_the_next_bar_line(self):
+        r = self.plan({"asset": "cam", "in": 0, "bars": 1}, {"asset": "cam", "in": 5, "beats": 2}, music={"from": 0})
+        self.assertEqual(r["shots"][0]["duration_frames"], round(0.31 * 25))
+        self.assertEqual(r["duration_frames"], round((0.31 + 2 * 60 / 126) * 25))
+
+    def test_until_names_a_bar_a_beat_or_a_second_of_the_song(self):
+        g = grid()
+        for until, second in (({"bar": 3}, g["bars"][2]["start"]), ({"bar": 3, "beat": 3}, g["beats"][10]), (4.4, 4.4)):
+            r = self.plan({"asset": "cam", "in": 0, "until": until}, music={"from": 0})
+            self.assertEqual(r["duration_frames"], round(second * 25), until)
+
+    def test_the_last_bar_line_can_end_the_film(self):
+        r = self.plan({"asset": "cam", "in": 0, "until": {"bar": 41}}, music={"from_bar": 33})
+        self.assertEqual(r["duration_frames"], round(8 * 4 * 60 / 126 * 25))
+
+    def test_the_last_beats_can_be_counted_to_the_last_bar_line(self):
+        r = self.plan({"asset": "cam", "in": 0, "beats": 4}, music={"from_bar": 40})
+        self.assertEqual(r["duration_frames"], round(4 * 60 / 126 * 25))
+
+    def test_lead_frames_put_the_picture_before_the_beat_but_not_the_start(self):
+        a, b = (self.plan(*[{"asset": "cam", "in": 0, "bars": 1}] * 3, music={"from_bar": 1, "lead_frames": n}) for n in (0, 2))
+        self.assertEqual([s["start_frame"] for s in b["shots"]], [0] + [s["start_frame"] - 2 for s in a["shots"][1:]])
+
+    def test_a_dissolve_is_complete_on_the_beat(self):
+        a = self.plan(*[{"asset": "cam", "in": 1, "bars": 1}] * 2, music={"from_bar": 1})
+        b = self.plan({"asset": "cam", "in": 1, "bars": 1}, {"asset": "cam", "in": 1, "bars": 1, "transition": {"seconds": 0.4}}, music={"from_bar": 1})
+        self.assertEqual(b["shots"][1]["start_frame"] + 10, a["shots"][1]["start_frame"])
+        self.assertEqual(b["duration_frames"], a["duration_frames"])
+
+    def test_a_still_and_a_speed_change_fill_the_bar(self):
+        r = self.plan({"asset": "pic", "bars": 1}, {"asset": "cam", "in": 2, "bars": 1, "speed": "1/2"}, music={"from_bar": 1})
+        self.assertEqual(r["duration_frames"], round(8 * 60 / 126 * 25))
+        self.assertAlmostEqual(r["shots"][1]["actual_out"] - 2, r["shots"][1]["duration_frames"] / 50, 3)
+
+    def test_a_movement_lands_on_the_beat(self):
+        r = self.plan({"asset": "cam", "in": 0, "bars": 1}, {"asset": "cam", "bars": 2, "hit": {"source": 12.0, "on": {"bar": 3}}}, music={"from_bar": 1})
+        s = r["shots"][1]
+        target = round(8 * 60 / 126 * 25)
+        self.assertAlmostEqual(s["actual_in"] + (target - s["start_frame"]) / 25, 12.0, 2)
+
+    def test_the_table_says_where_in_the_song_each_shot_begins(self):
+        r = self.plan({"asset": "cam", "in": 0, "bars": 1}, {"asset": "cam", "in": 0, "beats": 2}, {"asset": "cam", "in": 0, "beats": 2}, music={"from_bar": 9})
+        self.assertEqual([(s["song"]["bar"], s["song"]["beat"], s["song"]["section"]) for s in r["shots"]], [(9, 1, "B"), (10, 1, "B"), (10, 3, "B")])
+
+    def test_mistakes_are_named(self):
+        self.fails("short", {"asset": "short", "in": 1, "bars": 2}, music={"from_bar": 1})
+        self.fails("one of", {"asset": "cam", "in": 0, "bars": 1, "beats": 2})
+        self.fails("one of", {"asset": "cam", "in": 0, "out": 2, "bars": 1})
+        self.fails("bar 41", {"asset": "cam", "in": 0, "until": {"bar": 60}})
+        self.fails("already", {"asset": "cam", "in": 0, "bars": 4}, {"asset": "cam", "in": 0, "until": {"bar": 2}}, music={"from_bar": 1})
+        self.fails("hit", {"asset": "cam", "bars": 1, "hit": {"source": 12, "on": {"bar": 30}}}, music={"from_bar": 1})
+        self.fails("before the start", {"asset": "cam", "bars": 2, "hit": {"source": 0.1, "on": {"bar": 2}}}, music={"from_bar": 1})
+        with self.assertRaises(FrameCutError) as e:
+            plan_assembly(project(), {"sequence": "main", "fps": 25, "clips": [{"asset": "cam", "in": 0, "bars": 1}]})
+        self.assertIn("music", str(e.exception))
+        self.fails("another audio file", {"asset": "cam", "in": 0, "bars": 1}, g={**grid(), "source_hash": "e" * 64})
+
+    def test_bars_without_a_known_downbeat_warn(self):
+        r = self.plan({"asset": "cam", "in": 0, "bars": 1}, g=grid(confidence="uncertain"))
+        self.assertTrue(any("downbeat" in w for w in r["warnings"]))
+
+
+class Checking(Base):
+    def check(self, lengths, start=0, source=None, g=None):
+        g = g or grid()
+        p = project()
+        clips, at = [], 0
+        for i, n in enumerate(lengths):
+            clips.append({"id": f"c{i}", "asset": "cam", "start": at, "duration": n, "source_in": 0})
+            at += n
+        source = g["bars"][0]["start"] if source is None else source
+        p, _ = apply_operations(p, [{"op": "add_sequence", "value": {"id": "main", "fps": {"num": 25, "den": 1}, "duration": at, "clips": clips,
+                                     "audio": [{"id": "m", "asset": "song", "start": start, "duration": at - start, "source_in": round(source * 48000), "bus": "music"}]}}])
+        return check_music(p, "main", g)
+
+    def bars(self, n, first=1):
+        lines = [round((n - first) * 4 * 60 / 126 * 25) for n in range(first, first + n + 1)]
+        return [b - a for a, b in zip(lines, lines[1:])]
+
+    def codes(self, r):
+        return {f["code"] for f in r["findings"]}
+
+    def test_cuts_on_bars_pass(self):
+        r = self.check([sum(self.bars(16)[i:i + 2]) if i % 3 else sum(self.bars(16)[i:i + 2]) for i in range(0, 16, 2)])
+        self.assertEqual((r["cuts_on_bar"], r["cuts_off"]), (7, 0))
+        self.assertNotIn("off_the_beat", self.codes(r))
+
+    def test_lengths_added_by_hand_are_caught_as_drift(self):
+        r = self.check([48] * 24)
+        self.assertIn("drift", self.codes(r))
+
+    def test_a_cut_between_beats_and_a_late_cut_are_told_apart(self):
+        b = self.bars(4)
+        r = self.check([b[0] + 6, b[1] - 6 + 3, b[2] - 3, b[3]])
+        self.assertEqual([c["place"] for c in r["cuts"]], ["half_beat", "late", "bar"])
+
+    def test_a_slightly_early_cut_counts_as_on_the_beat(self):
+        b = self.bars(3)
+        r = self.check([b[0] - 2, b[1], b[2] + 2])
+        self.assertEqual([c["place"] for c in r["cuts"]], ["bar", "bar"])
+
+    def test_a_section_that_starts_without_a_cut_is_named(self):
+        b = self.bars(12)
+        r = self.check([sum(b[:7]), sum(b[7:10]), sum(b[10:])])
+        f = next(f for f in r["findings"] if f["code"] == "section_without_cut")
+        self.assertIn("B", f["message"])
+
+    def test_the_same_length_over_and_over_is_mentioned(self):
+        self.assertIn("even_rhythm", self.codes(self.check(self.bars(12))))
+
+    def test_the_song_may_start_later_in_the_film(self):
+        b = self.bars(4)
+        r = self.check([50 + b[0], b[1], b[2]], start=50)
+        self.assertEqual([c["place"] for c in r["cuts"]], ["bar", "bar"])
+
+    def test_a_sequence_without_the_song_is_refused(self):
+        with self.assertRaises(FrameCutError):
+            self.check([40, 40], g={**grid(), "source_hash": "f" * 64})
+
+
+class CommandLine(unittest.TestCase):
+    def test_from_song_to_checked_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pulse = "0.8*sin(2*PI*60*t)*exp(-30*mod(t\\,0.5))"
+            for args in (["-f", "lavfi", "-i", f"aevalsrc={pulse}:d=24:s=22050", str(root / "song.wav")],
+                         ["-f", "lavfi", "-i", "testsrc=s=160x90:r=25:d=12", "-pix_fmt", "yuv420p", str(root / "cam.mp4")]):
+                subprocess.run(["ffmpeg", "-v", "error", *args], check=True)
+
+            def fc(*args):
+                done = subprocess.run([sys.executable, "-B", str(ENGINE / "framecut.py"), *map(str, args)], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads(done.stdout)
+            p = root / "p.json"
+            fc("init", p, "--id", "clip")
+            fc("ingest", p, "--asset", "song", "--media", "song.wav", "--base-revision", 1)
+            fc("ingest", p, "--asset", "cam", "--media", "cam.mp4", "--base-revision", 2)
+            fc("beats", p, "--asset", "song", "--bpm", 120, "--downbeat-at", 0, "--out", "beats.json")
+            (root / "spec.json").write_text(json.dumps({"sequence": "main", "fps": 25, "music": {"asset": "song", "beats": "beats.json", "from_bar": 1},
+                                                        "clips": [{"asset": "cam", "in": 1, "bars": 2}, {"asset": "cam", "in": 3, "beats": 2}, {"asset": "cam", "in": 5, "bars": 1}]}))
+            fc("plan-assembly", p, "--spec", root / "spec.json", "--out", "plan.json", "--ops-out", "ops.json")
+            fc("apply", p, "--ops", root / "ops.json", "--reason", "cut", "--base-revision", 3)
+            r = fc("check-music", p, "--sequence", "main", "--beats", "beats.json", "--out", "check.json")
+            self.assertEqual((r["cuts_on_bar"], r["cuts_on_beat"], r["cuts_off"]), (1, 1, 0))
+            self.assertTrue((root / "check.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

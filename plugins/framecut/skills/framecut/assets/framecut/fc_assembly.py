@@ -16,9 +16,10 @@ from fractions import Fraction
 from fc_core import apply_operations, identifier, keys, number, ratio, require, round_boundary
 from fc_time import fraction_data
 
-SPEC_FIELDS = ("sequence", "fps", "replace", "background", "intro", "clips", "outro", "audio", "deliverable")
+SPEC_FIELDS = ("sequence", "fps", "replace", "background", "music", "intro", "clips", "outro", "audio", "deliverable")
 CLIP_FIELDS = ("id", "asset", "in", "out", "seconds", "speed", "gain_db", "mute", "fit", "crop", "transition",
                "picture_fade_in", "picture_fade_out", "fade", "note")
+MUSIC_CLIP_FIELDS = ("bars", "beats", "until", "hit")
 LINE_FIELDS = ("lines", "drop", "tighten")
 AUDIO_FIELDS = ("id", "asset", "in", "out", "at", "anchor", "until_end", "gain_db", "fade", "bus", "duck_db", "note")
 KEPT_FROM_EXISTING = ("captions", "background", "editorial", "texts", "overlays")
@@ -75,7 +76,29 @@ def _by_lines(project, item, shot_id, warnings):
     return result
 
 
-def _shot(project, item, index, role, fps, warnings):
+def _to_music(song, item, name, position, fps):
+    """(clip item, frames): a shot whose end, and with `hit` also its beginning, comes from the song."""
+    if not isinstance(item, dict) or not any(f in item for f in MUSIC_CLIP_FIELDS):
+        return item, None
+    require(song is not None, f"{name}: bars, beats, until and hit need \"music\" (asset and its beats file) in the list")
+    keys(item, (*CLIP_FIELDS, *MUSIC_CLIP_FIELDS), ("asset",))
+    end = song.end_of(item, position, name)
+    plain = {k: v for k, v in item.items() if k not in MUSIC_CLIP_FIELDS}
+    overlap = round_boundary(_seconds(item["transition"].get("seconds"), f"{name} transition seconds", 0.001, 30) * fps) if isinstance(item.get("transition"), dict) else 0
+    start = position - overlap
+    if "hit" in item:
+        keys(item["hit"], ("source", "on"), ("source", "on"))
+        require("in" not in item, f"{name}: hit finds the in point; leave in away")
+        frame = song.frame(song.second(item["hit"]["on"], f"{name} hit"))
+        require(start <= frame < end, f"{name}: the hit falls outside this shot (it runs over frames {start}-{end}, the hit is on {frame})")
+        speed = _rate(item.get("speed", 1), f"{name} speed", Fraction(1, 4) - Fraction(1, 10**9), Fraction(4))
+        first = _seconds(item["hit"]["source"], f"{name} hit source") - Fraction(frame - start) / fps * speed
+        require(first >= 0, f"{name}: the shot would have to begin {float(-first):.2f} s before the start of {item['asset']}; begin it later in the song or use a faster speed")
+        plain["in"] = float(first)
+    return plain, end - start
+
+
+def _shot(project, item, index, role, fps, warnings, frames=None):
     keys(item, CLIP_FIELDS, ("asset",))
     shot_id = identifier(item.get("id", role if role in ("intro", "outro") else f"c{index:02d}"))
     asset_id = item["asset"]
@@ -86,21 +109,30 @@ def _shot(project, item, index, role, fps, warnings):
     require(Fraction(1, 4) <= speed, f"{shot_id} speed: outside 1/4..4")
     if asset["kind"] == "image":
         require("in" not in item and "out" not in item, f"{shot_id}: a still has no in/out; give \"seconds\"")
-        length = _seconds(item.get("seconds"), f"{shot_id} seconds", 0.001, 3600) if "seconds" in item else None
-        require(length is not None, f"{shot_id}: a still needs \"seconds\"")
-        frames = round_boundary(length * fps)
+        if frames is None:
+            require("seconds" in item, f"{shot_id}: a still needs \"seconds\"")
+            frames = round_boundary(_seconds(item["seconds"], f"{shot_id} seconds", 0.001, 3600) * fps)
         source_in, actual_in = asset["probe"]["start_pts"], Fraction(0)
         requested_in, requested_out = None, None
     else:
         require("seconds" not in item, f"{shot_id}: a video shot takes in/out source seconds, not \"seconds\"")
-        require("in" in item and "out" in item, f"{shot_id}: give source \"in\" and \"out\" in seconds")
-        requested_in, requested_out = _seconds(item["in"], f"{shot_id} in"), _seconds(item["out"], f"{shot_id} out")
         available = Fraction(str(asset["probe"]["duration"]))
+        to_music = frames is not None
+        if to_music:
+            require("in" in item, f"{shot_id}: give source \"in\" in seconds")
+            requested_in = _seconds(item["in"], f"{shot_id} in")
+            requested_out = _source(asset, requested_in)[1] + Fraction(frames) / fps * speed
+            require(requested_out <= available + Fraction(1, 1000), f"{shot_id}: {float(requested_out - requested_in):.2f} s of {asset_id} are needed from {float(requested_in):.2f} s and "
+                    f"{float(max(Fraction(0), available - requested_in)):.2f} s are left; begin earlier, slow it down or count fewer beats", "insufficient_handles")
+        else:
+            require("in" in item and "out" in item, f"{shot_id}: give source \"in\" and \"out\" in seconds")
+            requested_in, requested_out = _seconds(item["in"], f"{shot_id} in"), _seconds(item["out"], f"{shot_id} out")
         require(requested_in < requested_out, f"{shot_id}: out must be after in")
         require(requested_out <= available + Fraction(1, 1000),
                 f"{shot_id}: out {float(requested_out):.3f} s is past the end of {asset_id} ({float(available):.3f} s)", "insufficient_handles")
         source_in, actual_in = _source(asset, requested_in)
-        frames = round_boundary((requested_out - actual_in) * fps / speed)
+        if not to_music:
+            frames = round_boundary((requested_out - actual_in) * fps / speed)
         # Rounding up a frame must not read past the source; drop that frame instead and say so.
         while frames > 1 and actual_in + Fraction(frames) / fps * speed > available + Fraction(1, 1000):
             frames -= 1
@@ -192,7 +224,7 @@ def _audio(project, item, index, clips, duration, fps, warnings):
     return event, row
 
 
-def plan_assembly(project, spec):
+def plan_assembly(project, spec, grid=None):
     """Compile an assembly list into operations and a shot table; raises the engine's typed errors, saves nothing."""
     keys(spec, SPEC_FIELDS, ("sequence", "clips"))
     seq_id = identifier(spec["sequence"])
@@ -210,6 +242,11 @@ def plan_assembly(project, spec):
              *([("outro", spec["outro"])] if spec.get("outro") else [])]
     require(isinstance(spec["clips"], list) and 0 < len(items) <= MAX_SHOTS, f"Expected 1..{MAX_SHOTS} shots")
     warnings, clips, shots, position = [], [], [], 0
+    song = None
+    if spec.get("music"):
+        from fc_music import open_music
+        song, song_item, notes = open_music(project, spec["music"], grid, fps)
+        warnings += notes
     expanded = []
     for index, (role, item) in enumerate(items, 1):
         count = sum(1 for r, _ in items[:index] if r == "clip")
@@ -217,7 +254,9 @@ def plan_assembly(project, spec):
         expanded += [(role, count, piece, said) for piece, said in _by_lines(project, item, name, warnings)]
     require(len(expanded) <= MAX_SHOTS, f"Expected 1..{MAX_SHOTS} shots")
     for role, count, item, said in expanded:
-        clip, row = _shot(project, item, count, role, fps, warnings)
+        name = item.get("id", role if role != "clip" else f"c{count:02d}") if isinstance(item, dict) else role
+        item, frames = _to_music(song, item, name, position, fps)
+        clip, row = _shot(project, item, count, role, fps, warnings, frames)
         row.update(said or {})
         require(clip["id"] not in {c["id"] for c in clips}, f"Duplicate shot id {clip['id']}")
         transition = clip.get("transition", 0)
@@ -230,11 +269,14 @@ def plan_assembly(project, spec):
         clip["start"] = position - transition
         position = clip["start"] + clip["duration"]
         row.update(start_frame=clip["start"], start_seconds=float(Fraction(clip["start"]) / fps))
+        if song is not None:
+            # The first shot starts with the song itself; `lead_frames` moves only the cuts.
+            row["song"] = song.place(clip["start"] + transition + (song.lead if clips else 0))
         clips.append(clip)
         shots.append(row)
     duration = position
     audio, sounds = [], []
-    for index, item in enumerate(spec.get("audio") or [], 1):
+    for index, item in enumerate([*(spec.get("audio") or []), *([song_item] if song is not None else [])], 1):
         event, row = _audio(project, item, index, clips, duration, fps, warnings)
         require(event["id"] not in {c["id"] for c in [*clips, *audio]}, f"Duplicate event id {event['id']}")
         audio.append(event)
