@@ -79,6 +79,11 @@ def level_table(levels):
     return [round(round(v / step) * step) for v in range(256)]
 
 
+def moves(effects):
+    """Whether an effect draws something new in every frame of a still."""
+    return any(step['op'] == 'grain' for effect in effects if effect.get('enabled', True) for step in resolve(effect, 'picture')[1])
+
+
 def picture(image, effects, frame=0):
     from PIL import Image, ImageEnhance, ImageFilter
     for effect in effects:

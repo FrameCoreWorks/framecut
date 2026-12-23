@@ -14,6 +14,8 @@ from fc_time import parameters, retime_expression
 from fc_jobs import checkpoint
 
 
+EDGE = 1e-6             # float noise is not a pixel
+REDUCE_BELOW = .9    # a source shrunk more than this is reduced with a proper filter while decoding
 SEEK_AFTER, SEEK_LEAD = 5, 2    # seconds into a source from which it is worth seeking, and how early the decoding starts
 SEEKABLE = ('.mp4', '.mov', '.m4v', '.mkv', '.webm')    # these keep an index of keyframes; a transport stream lands after the wanted one
 
@@ -45,7 +47,23 @@ def geometry(asset):
     return max(2, round(width*scale)), max(2, round(height*scale))
 
 
-def decode_command(root, asset, event, fps, frame=None, output=None):
+def working_size(asset, event, delivery):
+    """The size to decode at. A picture that ends up smaller is reduced here by FFmpeg's filtered scaler: the affine step below reads
+    only a few neighbouring pixels, so taking a 4K source straight to 1080 left false patterns and shimmer in fine detail. The largest
+    scale the event reaches decides, so a zoom never runs out of pixels and the size never changes inside a shot."""
+    width, height = geometry(asset)
+    event = effective_event(event, delivery)
+    _, _, w, h = event.get('crop', [0, 0, 1, 1])
+    fit = max if event.get('fit', delivery.get('fit', 'contain')) == 'cover' else min
+    scale = fit(delivery['width']/(w*width), delivery['height']/(h*height))
+    for name in ('zoom', 'scale'):
+        scale *= max((point['value'] for point in event['keyframes'].get(name, [])), default=1)
+    if scale > REDUCE_BELOW:
+        return width, height
+    return max(2, round(width*scale/2)*2), max(2, round(height*scale/2)*2)
+
+
+def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
     from fc_render import decimal
     source = confined(root, asset['path'], True)
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1', '-copyts']
@@ -67,7 +85,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None):
             filters += [f'trim=end={decimal(relative+origin+length)}', retime_expression(event, fps, relative+origin)]
     else:
         filters += ['setpts=PTS-STARTPTS']
-    width, height = geometry(asset)
+    width, height = size or geometry(asset)
     filters += [f'fps=fps={fps}:start_time=0', f'scale={width}:{height}', 'setsar=1',
                 f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={event["duration"]}', 'format=rgba']
     if frame is not None:
@@ -78,35 +96,102 @@ def decode_command(root, asset, event, fps, frame=None, output=None):
 
 
 def transform(image, event, delivery, frame, alpha=False):
-    Image = pillow()
-    from fc_effects import picture
     event = effective_event(event, delivery)
     v = parameters(event, frame)
+    return finish(place(image, event, delivery, frame, v), v['opacity'], alpha)
+
+
+def still_frames(raw, size, event, delivery, alpha):
+    """Frames of a source that does not change: only what differs from the frame before is computed again."""
+    from fc_effects import moves
+    source = pillow().frombytes('RGBA', size, raw)
+    event = effective_event(event, delivery)
+    moving = moves(event.get('effects', []))
+    placed = done = place_key = done_key = None
+    for frame in range(event['duration']):
+        v = parameters(event, frame)
+        key = (frame if moving else None, *(v[name] for name in sorted(v) if name not in ('opacity', 'gain_db')))
+        if key != place_key:
+            placed, place_key, done_key = place(source, event, delivery, frame, v), key, None
+        if done_key != v['opacity']:
+            done, done_key = finish(placed.copy(), v['opacity'], alpha).tobytes(), v['opacity']
+        yield done
+
+
+def place(image, event, delivery, frame, v):
+    """The picture in the delivery frame. Only the pixels its visible part can reach are computed."""
+    Image = pillow()
+    from PIL import ImageOps
+    from fc_effects import picture
     width, height = delivery['width'], delivery['height']
-    image = image.convert('RGBA')
+    if image.mode != 'RGBA':
+        image = image.convert('RGBA')
     x,y,w,h = event.get('crop', [0,0,1,1])
     # A zoom/pan is local to the authored crop. No hidden subject tracking.
     cw, ch = w/v['zoom'], h/v['zoom']
     x += (w-cw)*v['pan_x']; y += (h-ch)*v['pan_y']
     iw, ih = image.size
-    image = image.crop((x*iw, y*ih, (x+cw)*iw, (y+ch)*ih))
+    # The crop keeps its fractions of a pixel, or a slow push moves in steps. Drawing stops at its edge.
+    left, top, cut_w, cut_h = x*iw, y*ih, cw*iw, ch*ih
     fit = event.get('fit', delivery.get('fit', 'contain'))
-    scale = (max if fit == 'cover' else min)(width/image.width, height/image.height)
-    # Transform by inverse affine coordinates directly into the output canvas;
-    # memory is bounded by output size even at 8x scale or a large rotation.
-    scale *= v['scale']
-    angle = math.radians(v['rotation'])
-    c, s = math.cos(angle)/scale, math.sin(angle)/scale
+    scale = (max if fit == 'cover' else min)(width/cut_w, height/cut_h) * v['scale']
     center_x, center_y = width*(.5+v['x']), height*(.5+v['y'])
-    matrix = (c, s, image.width/2-c*center_x-s*center_y,
-              -s, c, image.height/2+s*center_x-c*center_y)
-    image = image.transform((width,height), Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC,
-                            fillcolor=(0,0,0,0))
-    image = picture(image, event.get('effects', []), frame)
-    if v['opacity'] != 1:
-        image.putalpha(image.getchannel('A').point([round(n*v['opacity']) for n in range(256)]))
-    if not alpha:
-        background = Image.new('RGBA', (width,height), (0,0,0,255))
+    middle_x, middle_y = left+cut_w/2, top+cut_h/2
+    canvas = Image.new('RGBA', (width, height), (0,0,0,0))
+    drawn = image.getchannel('A').getbbox()
+    if drawn:
+        drawn = (max(drawn[0], left), max(drawn[1], top), min(drawn[2], left+cut_w), min(drawn[3], top+cut_h))
+    if drawn and drawn[2] > drawn[0] and drawn[3] > drawn[1]:
+        angle = math.radians(v['rotation'])
+        cos, sin = math.cos(angle), math.sin(angle)
+        points = [((px-middle_x)*scale, (py-middle_y)*scale) for px in drawn[::2] for py in drawn[1::2]]
+        xs = [center_x + px*cos - py*sin for px, py in points]
+        ys = [center_y + px*sin + py*cos for px, py in points]
+        region = (max(0, math.floor(min(xs)+EDGE)), max(0, math.floor(min(ys)+EDGE)),
+                  min(width, math.ceil(max(xs)-EDGE)), min(height, math.ceil(max(ys)-EDGE)))
+        size = (region[2]-region[0], region[3]-region[1])
+        if min(size) > 0:
+            if v['rotation'] % 360:
+                a, b = cos/scale, sin/scale
+                e, f = middle_x - a*center_x - b*center_y, middle_y + b*center_x - a*center_y
+                part = trimmed(image, (left, top, left+cut_w, top+cut_h)).transform(size, Image.Transform.AFFINE,
+                    (a, b, e+a*region[0]+b*region[1], -b, a, f-b*region[0]+a*region[1]), Image.Resampling.BICUBIC, fillcolor=(0,0,0,0))
+            else:
+                box = [middle_x + (region[0]-center_x)/scale, middle_y + (region[1]-center_y)/scale,
+                       middle_x + (region[2]-center_x)/scale, middle_y + (region[3]-center_y)/scale]
+                # An edge inside the frame: an empty border around the crop blends its last pixel instead of stopping hard.
+                room = math.ceil(max(left-box[0], top-box[1], box[2]-left-cut_w, box[3]-top-cut_h, 0) - EDGE)
+                source = image
+                if room > 0:
+                    x0, y0 = math.floor(left), math.floor(top)
+                    source = image.crop((x0, y0, math.ceil(left+cut_w), math.ceil(top+cut_h)))
+                    source = ImageOps.expand(source, room, (0,0,0,0))
+                    box = [box[0]-x0+room, box[1]-y0+room, box[2]-x0+room, box[3]-y0+room]
+                box = (max(0, box[0]), max(0, box[1]), min(source.width, box[2]), min(source.height, box[3]))
+                part = source.resize(size, Image.Resampling.BICUBIC, box=box)
+            if size == (width, height):
+                canvas = part
+            else:
+                canvas.paste(part, region[:2])
+    image = canvas
+    return picture(image, event.get('effects', []), frame)
+
+
+def trimmed(image, box):
+    """The same picture with nothing outside the crop, for the rotated case."""
+    box = tuple(round(value) for value in box)
+    if box == (0, 0, *image.size):
+        return image
+    result = pillow().new('RGBA', image.size, (0,0,0,0))
+    result.paste(image.crop(box), box[:2])
+    return result
+
+
+def finish(image, opacity, alpha):
+    if opacity != 1:
+        image.putalpha(image.getchannel('A').point([round(n*opacity) for n in range(256)]))
+    if not alpha and image.getchannel('A').getextrema()[0] < 255:
+        background = pillow().new('RGBA', image.size, (0,0,0,255))
         background.alpha_composite(image)
         image = background
     return image
@@ -152,7 +237,8 @@ def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False)
     if os.name != 'posix':
         # File-backed fallback avoids unsupported select() on Windows pipes.
         return encode_files(root, asset, event, delivery, fps, output, timeout, alpha)
-    width,height = geometry(asset)
+    width,height = size = working_size(asset, event, delivery)
+    still = asset['kind'] == 'image' or event.get('freeze')
     deadline = time.monotonic()+timeout
     encoder_args = ['ffmpeg','-hide_banner','-nostdin','-v','error','-threads','2','-filter_threads','1',
                     '-f','rawvideo','-pix_fmt','rgba','-s',f'{delivery["width"]}x{delivery["height"]}', '-r',str(fps),'-i','pipe:0','-an']
@@ -160,18 +246,21 @@ def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False)
     processes = []
     with tempfile.TemporaryFile() as decoder_log, tempfile.TemporaryFile() as encoder_log:
         try:
-            decoder = subprocess.Popen(decode_command(root,asset,event,fps), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=decoder_log, start_new_session=True)
+            decoder = subprocess.Popen(decode_command(root,asset,event,fps,0 if still else None,size=size), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=decoder_log, start_new_session=True)
             processes.append(decoder)
             encoder = subprocess.Popen([*encoder_args,str(output)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encoder_log, start_new_session=True)
             processes.append(encoder)
             os.set_blocking(decoder.stdout.fileno(), False)
             os.set_blocking(encoder.stdin.fileno(), False)
             checkpoint('picture:'+event['id'], frame=0, total=event['duration'])
-            for frame in range(event['duration']):
+            def read():
                 raw = transfer(decoder.stdout.fileno(), width*height*4, deadline)
                 require(len(raw) == width*height*4, 'Source decoder returned an incomplete frame', 'render_failed')
-                image = transform(Image.frombytes('RGBA',(width,height),raw), event, delivery, frame, alpha)
-                transfer(encoder.stdin.fileno(), image.tobytes(), deadline, True)
+                return raw
+            frames = still_frames(read(), size, event, delivery, alpha) if still else (
+                transform(Image.frombytes('RGBA', size, read()), event, delivery, frame, alpha).tobytes() for frame in range(event['duration']))
+            for frame, data in enumerate(frames):
+                transfer(encoder.stdin.fileno(), data, deadline, True)
                 checkpoint(frame=frame+1, total=event['duration'])
             encoder.stdin.close()
             decoder.stdout.close()
@@ -192,9 +281,10 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha):
     Image = pillow()
     with tempfile.TemporaryDirectory(prefix='frames-', dir=Path(output).parent) as tmp:
         directory = Path(tmp)
-        require(event['duration']*(delivery['width']*delivery['height']+math.prod(geometry(asset)))*4 < 512*1024**2,
+        size = working_size(asset, event, delivery)
+        require(event['duration']*(delivery['width']*delivery['height']+math.prod(size))*4 < 512*1024**2,
                 'File-backed transform exceeds 512 MiB; split the requested interval', 'resource_limit')
-        run(decode_command(root, asset, event, fps, output=directory/'source-%08d.png'), timeout)
+        run(decode_command(root, asset, event, fps, output=directory/'source-%08d.png', size=size), timeout)
         for frame in range(event['duration']):
             checkpoint('picture:'+event['id'], frame=frame, total=event['duration'])
             with Image.open(directory/f'source-{frame+1:08d}.png') as image:
@@ -209,7 +299,7 @@ def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
     Image = pillow()
     with tempfile.TemporaryDirectory(prefix='.framecut-still-', dir=root) as tmp:
         output = Path(tmp)/'source.png'
-        run(decode_command(root,asset,event,fps,frame,output), timeout)
+        run(decode_command(root,asset,event,fps,frame,output,working_size(asset, event, delivery)), timeout)
         require(output.is_file(), 'Requested frame could not be decoded', 'render_failed')
         with Image.open(output) as image:
             return transform(image, event, delivery, frame, alpha)
