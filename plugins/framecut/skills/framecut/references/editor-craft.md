@@ -11,12 +11,15 @@ The user directs; FrameCut proposes like a good editor in the room: a clear reco
 - [Terms and their FrameCut form](#terms-and-their-framecut-form)
 - [Cutting dialogue and talking heads](#cutting-dialogue-and-talking-heads)
 - [Pacing and short-form retention](#pacing-and-short-form-retention)
+- [Check the cut as an editor](#check-the-cut-as-an-editor)
+- [Reading the footage](#reading-the-footage)
 - [Cutting to music](#cutting-to-music)
 - [Transitions](#transitions)
 - [Sound for editors](#sound-for-editors)
 - [Colour for editors](#colour-for-editors)
 - [Delivery and QC](#delivery-and-qc)
 - [Beginner habits and pro habits](#beginner-habits-and-pro-habits)
+- [Another shape of the same film](#another-shape-of-the-same-film)
 - [What FrameCut cannot do here](#what-framecut-cannot-do-here)
 - [Sources](#sources)
 
@@ -248,11 +251,20 @@ It has no LUTs, colour wheels, qualifiers, windows or scopes and no log transfor
 | Polishes before the structure works | Assembly, rough cut, fine cut, lock, then finishing |
 | Watches only the timeline | QCs the exported file |
 
+## Another shape of the same film
+
+A second deliverable (9:16 beside 16:9) shares the edit; only the framing differs. `plan-reframe --deliverable vertical --sheet crops.jpg --ops-out ops.json` proposes a crop for every shot that has no framing yet: it follows detail, colour that stands out and movement, and travels only when the subject really crosses the picture in one direction.
+
+1. Look at every row of the sheet. The measurement does not know who the shot is about: a bright vehicle in the foreground beats the person behind it. Put right what it got wrong with `--fix c16=0.7`, or `--fix c16=0.2:0.7` for a crop that travels.
+2. Rows marked LOOK have interest everywhere. A wide shot that lives from its width does not survive 9:16: pick a closer shot of the same moment, keep it whole with `contain` over a designed background, or give it more time.
+3. Leave room where a person looks or a thing moves. Keep faces in the upper middle, away from the interface and the captions.
+4. Apply the operations, then judge the joins of this version on the storyboard: eye-trace changes with the crop, so a cut that worked wide may now jump.
+
 ## What FrameCut cannot do here
 
 Say so plainly and offer the route that exists, instead of approximating silently:
 
-- **Subject-tracked reframing** (Smart Reframe, Auto Reframe), stabilisation, rotoscoping and Magic Mask, multicam and waveform sync: not available. Per-deliverable crops and keyed pans can follow a subject by hand on the storyboard.
+- **Tracking a subject through a shot** (a moving mask, Magic Mask, object tracking), stabilisation, rotoscoping, multicam and waveform sync: not available. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
 - **Colour by region and log** (LUTs, wheels, qualifiers, windows, scopes, log transforms): not available; grading and shot matching for Rec.709 are ([colour](#colour-for-editors)).
 - **Voice isolation, dialogue levelling, compression and de-essing:** use the high-pass, low-pass and denoise effects, or Earshot through Toolbox for analysis.
