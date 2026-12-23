@@ -23,6 +23,7 @@ READ_LEAD, READ_CHARS = .5, 17  # time to notice a text, then characters per sec
 SILENT_DB = -60               # a clip whose loudest sample stays below this has no sound worth the name
 PICTURE = 320                   # long side of the pictures that are compared
 JUMP, ALIKE = .4, .12           # `relit` distance: below JUMP across a join is one framing, below ALIKE is the same picture
+NEW_SIZE = 1.15                 # a piece this much closer than the one before is another shot size, not a jump
 MAX_JOINS = 240
 
 
@@ -194,6 +195,20 @@ def _movement(a, b):
                               round(sum(w * (i // side + .5) for i, w in enumerate(weights)) / mass / side, 2)]
 
 
+def _closer(out, into, delivery, assets):
+    """How much closer one piece of a take is than the piece before it, by framing alone; 1 when they were recorded in different sizes."""
+    from fc_picture import effective_event, geometry
+    from fc_punch import visible
+    (width, height), other = geometry(assets[out["asset"]]), geometry(assets[into["asset"]])
+    if (width, height) != other:
+        return 1
+    one, two = (effective_event(c, delivery) for c in (out, into))
+    if one.get("fit") != two.get("fit") and delivery.get("fit", "contain") != "cover" and abs(width / height - delivery["width"] / delivery["height"]) > .02:
+        return 1
+    sizes = [visible(width / height, e.get("crop", [0, 0, 1, 1]), delivery["width"] / delivery["height"])[3] / (e.get("scale", 1) * e.get("zoom", 1)) for e in (one, two)]
+    return max(sizes) / min(sizes)
+
+
 def look_at_joins(project, root, seq, shots):
     """Both sides of every join as the viewer gets them, plus the pictures for the sheet."""
     from fc_picture import clip_frame, geometry
@@ -227,10 +242,12 @@ def look_at_joins(project, root, seq, shots):
         joins.append({"from": out["id"], "to": into["id"], "kind": kind, "seconds": _seconds(after["at"], fps), "difference": round(distance, 2),
                       "light_change": round(b["in"].light - a["out"].light), "motion_before": moves, "motion_before_at": looks, "motion_after": starts, "motion_after_at": catches,
                       "eye_travel": round(math.dist(looks, catches), 2) if looks and catches else None})
-        if kind == "cut" and distance < JUMP:
+        if kind == "cut" and distance < JUMP and _closer(out, into, delivery, assets) >= NEW_SIZE:
+            joins[-1]["note"] = "new_size"          # a punch-in: the same place, but plainly another shot
+        elif kind == "cut" and distance < JUMP:
             joins[-1]["note"] = "jump_cut"
             findings.append({"code": "jump_cut", "clips": [out["id"], into["id"]],
-                             "message": f"{out['id']} to {into['id']} at {_seconds(after['at'], fps)} s keeps almost the same framing, so the picture jumps: change the size clearly, cut away in between, or make the jumps a style used throughout"})
+                             "message": f"{out['id']} to {into['id']} at {_seconds(after['at'], fps)} s keeps almost the same framing, so the picture jumps: change the size clearly (plan-punch-in does it for a face), cut away in between, or make the jumps a style used throughout"})
     for i, a in enumerate(shown):
         for k in range(i + 2, len(shown)):
             if min(a[x].unlike(shown[k][y]) for x in ("in", "out") for y in ("in", "out")) < ALIKE:

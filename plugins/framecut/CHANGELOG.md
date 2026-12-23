@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0 (2026-12-23)
+
+Owner request 2026-12-23 (keep improving on your own). Trigger: cutting pauses out of one take leaves a jump at every cut; FrameCut told the editor to come closer but left the crop to be guessed.
+
+- **`plan-punch-in`:** finds the cuts where the same face stands on both sides at one size, brings the second piece closer with its eyes where the viewer already looks, and shows both sides of every cut now and planned. `--tight` puts the closer size on the lines that matter. It says when a cut stays open: a face that already fills the frame, a clip that moves, a picture that would go soft.
+- **`check-edit`** no longer calls a cut to a clearly closer or wider piece of the same take a jump cut.
+- Evidence: a ten-piece test edit of public NASA interviews, 7 jumps found wide and 6 in 9:16, all closed, eyes moving under .07 of the frame; the cut between two different speakers was left alone. NOT_RUN: a client's film, two people talking over each other, a Mac.
+
 ## 0.15.0 (2026-12-23)
 
 Owner request 2026-12-23 (keep improving on your own). Trigger: the comparison with similar plugins named a person talking to camera as FrameCut's weak side, and `plan-reframe` cut a speaker's face in half on NASA interview footage because it knew only detail, colour and movement.
