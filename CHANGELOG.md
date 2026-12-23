@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-23
 
+- README: a picture of a finished film, how to install in one line, and plainer words. The plugin itself is unchanged.
 - FrameCut 0.13.1: corrected passport tool, and public texts say ChatGPT.
 - FrameCut 0.13.0: hears clipped words at a cut and checks the finished film for planned words that nobody can hear.
 - FrameCut 0.12.0: measures whether captions and titles can be read against the picture, and compares takes of a line side by side.

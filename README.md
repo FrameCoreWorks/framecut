@@ -1,8 +1,14 @@
 # FrameCut
 
-Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. FrameCut turns your own footage into a finished, reviewed film: it asks what the film is for, analyses the material, transcribes speech, shows the whole film as a storyboard, then cuts, captions, mixes and renders it, and hands an editor a picture-cut EDL, OTIO and CSV when you want to finish elsewhere.
+Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. FrameCut turns your own footage into a finished, reviewed film: it asks what the film is for, analyses the material, transcribes speech, shows the whole film as a storyboard, then cuts, captions, mixes and renders it. If you want to finish in another editing program, it hands over the list of cuts.
 
-**Current plugin version: 0.13.1.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. Plugins complement each other through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
+**Current plugin version: 0.13.1.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
+
+**Install:** paste this repository's link into your assistant and ask it to install FrameCut; see [Installation](INSTALL.md) for each host.
+
+[![Eight moments of one vertical film: an orange rocket at night with a title, the crawler that carries it, the drive at dawn and the rocket under a blue sky; a line on the left shows how far it has come](assets/demo/film-moments.jpg)](assets/demo/README.md)
+
+One film from public NASA footage: the rocket's slow drive to the launch pad, with a line that shows how far it has come ([about this film](assets/demo/README.md)).
 
 ## What it does
 
@@ -10,14 +16,14 @@ Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. 
 - **Highlights and clips** from a long recording, interview or podcast, each a complete thought with a hook.
 - **Full edits** of footage, screen recordings, photos and mixed material, in several aspect ratios from one timeline.
 - **Captions and subtitles**: word-timed captions burned in, SRT and VTT files, readability and platform safe-zone checks, translations as separate approved text.
-- **Sound**: J/L cuts, music lowered under speech, loudness targets, and with Earshot (from Toolbox or FrameMotion), effects placed on the cuts.
+- **Sound**: a voice that starts before its picture or runs on after it, music lowered under speech, the right loudness, and with Earshot (from Toolbox or FrameMotion), effects placed on the cuts.
 - **Colour and finish**: shots measured and matched to each other, a grade per shot, one look and moving grain over the film, whip and zoom transitions with motion blur.
 - **Another shape**: a 9:16 version of the same edit, with a crop proposed for every shot and drawn on a sheet to correct by eye.
 - **A second look**: checks for repeated footage, long holds, jumps, dead sound and flat rhythm, with both sides of every cut drawn side by side.
 - **One project, one memory**: the decisions about idea, look and exact words live in one small file (`framecore-passport.json`) that Creative Studio, FrameMotion and FrameCut all read.
 - **Team mode on request**: one agent does the work by default; ask for a team and several work at once, each with its own role. It uses several times the tokens, so FrameCut shows the crew and waits for your yes.
 - **Storyboard first**: the whole film as numbered contact sheets for your corrections before the final render.
-- **Handoff**: picture-cut EDL, OTIO and CSV shot lists for DaVinci Resolve, Premiere and other editors. They carry the picture cuts only; independent audio, gain and ducking, titles, captions styling, motion, keyframes, effects and framing stay in the FrameCut project and are listed in the export's loss report. Import into a named editor is `NOT_RUN`.
+- **Handoff**: lists of cuts (EDL, OTIO and CSV) meant for DaVinci Resolve, Premiere and other editors. They carry the picture cuts only: sound levels, titles, captions, motion and effects stay in the FrameCut project, and the export says what it leaves out. Opening these files in a named editor has not been tested yet.
 
 ## Start here
 
