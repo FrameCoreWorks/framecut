@@ -439,7 +439,8 @@ def commit_revision(path, project, base_revision, reason):
 
 
 def apply_operations(project, operations):
-    require(isinstance(operations, list) and 0 < len(operations) <= 500, "Expected bounded operations list")
+    require(operations != [], "The operations list is empty: the plan found nothing to change, so there is nothing to apply", "nothing_to_apply")
+    require(isinstance(operations, list) and len(operations) <= 500, "Expected a list of 1 to 500 operations")
     result = copy.deepcopy(project)
     invalidated = set()
     for op in operations:

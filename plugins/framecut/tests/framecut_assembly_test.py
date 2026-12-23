@@ -63,6 +63,11 @@ class Assembly(unittest.TestCase):
         self.assertTrue(all(abs(r['out_error_frames']) <= 0.5 for r in plan['shots']))
         apply_operations(self.p, plan['operations'])
 
+    def test_a_plan_with_nothing_to_change_says_so(self):
+        with self.assertRaises(FrameCutError) as caught:
+            apply_operations(self.p, [])
+        self.assertEqual(caught.exception.code, 'nothing_to_apply')
+
     def test_intro_outro_transition_audio_and_deliverable(self):
         spec = {'sequence': 'main', 'fps': 25,
                 'intro': {'asset': 'card', 'seconds': 1, 'picture_fade_in': 0.4},

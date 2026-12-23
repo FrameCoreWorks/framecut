@@ -2,7 +2,7 @@
 
 Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. FrameCut turns your own footage into a finished, reviewed film: it asks what the film is for, analyses the material, transcribes speech, shows the whole film as a storyboard, then cuts, captions, mixes and renders it. If you want to finish in another editing program, it hands over the list of cuts.
 
-**Current plugin version: 0.17.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
+**Current plugin version: 0.17.1.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
 
 **Install:** paste this repository's link into your assistant and ask it to install FrameCut; see [Installation](INSTALL.md) for each host.
 
@@ -16,9 +16,10 @@ One film from public NASA footage: the rocket's slow drive to the launch pad, wi
 - **Highlights and clips** from a long recording, interview or podcast, each a complete thought with a hook.
 - **Full edits** of footage, screen recordings, photos and mixed material, in several aspect ratios from one timeline.
 - **Captions and subtitles**: word-timed captions burned in, SRT and VTT files, readability and platform safe-zone checks, translations as separate approved text.
-- **Sound**: a voice that starts before its picture or runs on after it, music lowered under speech, the right loudness, and with Earshot (from Toolbox or FrameMotion), effects placed on the cuts.
+- **Sound**: a voice that starts before its picture or runs on after it, music lowered under speech, the right loudness, and with Earshot (from Toolbox or FrameMotion), effects placed on the cuts. With FrameMotion installed, music and effects can be written for the finished cut.
 - **Colour and finish**: shots measured and matched to each other, a grade per shot, one look and moving grain over the film, whip and zoom transitions with motion blur.
-- **Another shape**: a 9:16 version of the same edit, with a crop proposed for every shot and drawn on a sheet to correct by eye.
+- **People talking to the camera**: takes of one line side by side as close-ups, jumps inside a take hidden by coming closer, two cameras or a separate sound recorder lined up by their sound. Finding faces needs a free add-on of about 25 MB, which FrameCut asks about first.
+- **Another shape**: a 9:16 version of the same edit, built around the speaker's face or, without one, around detail and movement, and drawn on a sheet to correct by eye. Captions that would cover a face are pointed out.
 - **A second look**: checks for repeated footage, long holds, jumps, dead sound and flat rhythm, with both sides of every cut drawn side by side.
 - **One project, one memory**: the decisions about idea, look and exact words live in one small file (`framecore-passport.json`) that Creative Studio, FrameMotion and FrameCut all read.
 - **Team mode on request**: one agent does the work by default; ask for a team and several work at once, each with its own role. It uses several times the tokens, so FrameCut shows the crew and waits for your yes.

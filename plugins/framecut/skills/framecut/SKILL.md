@@ -40,6 +40,8 @@ What footage do you have and what should come out of it?
 
 Every job walks this path; a small job skips steps, never the order. Open the page of the step you are in, not all of them.
 
+**The commands in this table are the edit.** They are `python3 assets/framecut/framecut.py <command>` (path from this skill; `--help` lists them). A short reel is no exception: a filter script or transcriber of your own skips the checks for a face outside the crop, a clipped word, a jump inside a take and writing over a face, and leaves no project to correct later. Write your own only for a thing no command does, and say so in the answer. First steps for one person talking: `ingest`, `transcribe --word-times`, `read-speech`, `plan-assembly`, `plan-reframe`, `plan-punch-in`, `check-speech`, `render`.
+
 | Step | Do | Finished when | Page |
 | --- | --- | --- | --- |
 | 1 Understand | Read the passport, the material and the message; ask one question only if a wrong guess would be expensive | result, viewer, length and format are known or assumed aloud | [brief](references/standalone-brief.md) |

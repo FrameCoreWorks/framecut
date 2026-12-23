@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.1 (2026-12-23)
+
+Trigger: a fresh-eyes review of 0.14.0 to 0.17.0 in an empty installation. Asked for a 25-second vertical reel from an interview, the assistant read this plugin and then wrote its own FFmpeg script and transcriber: the film was good, but none of the face, breath and jump checks ran and no project was left to correct.
+
+- **The skill says first that its commands are the edit**, names the eight for one person talking, and when a script of your own is right.
+- **An empty plan says so:** `apply` with a plan that found nothing to change answers `nothing_to_apply` instead of "Expected bounded operations list".
+- README: names the work with people talking to the camera (0.15.0 to 0.17.0) and music written for the cut (0.14.0).
+- Checked by hand with public NASA footage: `sync-recordings` with a turned phone clip at 29.97 fps, a 96 kHz recorder and sound that starts late, `plan-cameras`, `plan-reframe`, `plan-punch-in`, `compare-takes`, `sound-cues`, and a render of the result.
+
 ## 0.17.0 (2026-12-23)
 
 Owner request 2026-12-23 (keep improving on your own). Trigger: `read-speech` compares takes of a line by words and pauses only, so a take with closed eyes or a soft face could be chosen unseen; and an interview shot with two cameras or a separate sound recorder could not be cut at all.
