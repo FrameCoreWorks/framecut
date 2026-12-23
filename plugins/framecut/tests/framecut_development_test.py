@@ -368,8 +368,26 @@ class Media(unittest.TestCase):
         render(self.p,self.root,'wide','loud')
         receipt=read_json(self.root/'loud/receipt.json')
         mode=receipt['technical']['loudnorm_mode']
-        self.assertIn(mode,('linear','dynamic'))
+        self.assertIn(mode,('linear','limited','dynamic'))
         self.assertEqual(mode=='dynamic','loudness_dynamic' in {w['code'] for w in receipt['warnings']})
+
+    def test_master_keeps_quiet_music_below_peaky_speech(self):
+        from fc_render import master,measure_loudness
+        # Voice, ten seconds of quiet music alone, voice again; the voice's peaks leave no room for the gain.
+        source,out,piece=(self.root/n for n in ('mix.wav','mastered.wav','piece.wav'))
+        ffmpeg(['-f','lavfi','-i','sine=200:r=48000:d=30','-af',
+            "volume='if(between(t,10,20),0.2,if(lt(mod(t,1),0.004),4,0.8))':eval=frame,pan=stereo|c0=c0|c1=c0",'-c:a','pcm_s24le',str(source)])
+        info=master(source,out,-14,30*48000,60)
+        self.assertEqual(info['normalization_type'],'limited',info)
+        whole=measure_loudness(out,60)
+        self.assertAlmostEqual(float(whole['input_i']),-14,delta=1)
+        self.assertLessEqual(float(whole['input_tp']),-1)
+        def step(path):
+            levels=[]
+            for start in (1,12):
+                ffmpeg(['-y','-ss',str(start),'-t','6','-i',str(path),str(piece)]);levels.append(float(measure_loudness(piece,60)['input_i']))
+            return levels[0]-levels[1]
+        self.assertAlmostEqual(step(out),step(source),delta=1.5)
 
     def test_interrupted_job_recovery_is_guarded_by_snapshot(self):
         from fc_jobs import start,status,resume,folder

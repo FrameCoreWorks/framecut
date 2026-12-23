@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-23
 
+- FrameCut 0.17.3: the final loudness step raises the whole mix by one amount, so quiet music between the lines stays quiet.
 - FrameCut 0.17.2: captions are transcribed with the more accurate base model, by FrameCut's own command, and a mistyped recording name gets a clear answer.
 - FrameCut 0.17.1: the assistant uses FrameCut's own commands for short reels too, a thin black line at the edge of an old recording stays out of the vertical crop, an empty plan says so, and the README names the work with people talking to the camera.
 - FrameCut 0.17.0: `compare-takes` puts the takes of a line side by side as close-ups and names the soft, dark, missing, turned or restless face; `sync-recordings` and `plan-cameras` cut between cameras with one sound throughout.
