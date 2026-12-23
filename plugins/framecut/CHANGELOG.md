@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 (2026-12-23)
+
+Owner request 2026-12-23 (orchestration, several engines in one coherent film). Trigger: the skill page had grown to 43 KB of long steps, so a run could lose its place, and nothing said how footage, coded motion and generated pieces become one film.
+
+- **One path in nine steps** in `SKILL.md`: understand, research, look and listen, idea, rough whole, look card, storyboard, finish, deliver; each with what "done" means and the page to open. The page is a quarter shorter; the details moved unchanged to `run-the-edit.md` and `storyboard-and-acceptance.md`.
+- **`one-film-several-engines.md`:** choosing the engine by moment, one look card for all of them, seams nobody notices, and checking the result as one film.
+- **Welcome and README** name the ideas, the colour work and the start "I have footage but no idea".
+- Evidence (Claude cloud sandbox): text only; repository checks and all test files pass. One headless run of a music-video request opened with findings about the song and the artist's earlier videos and gave three different films tied to them. Several engines in one client film, listening: `NOT_RUN`.
+
 ## 0.7.0 (2026-12-23)
 
 Owner request 2026-12-23 (develop editing towards a professional result). Trigger: colour stopped at brightness, contrast and saturation, nothing compared shots with each other, and a whip or zoom had to be built elsewhere. In the 2026 comparison of agents with human editors, polish, transitions and colour were among the main reasons people preferred the human cut.
