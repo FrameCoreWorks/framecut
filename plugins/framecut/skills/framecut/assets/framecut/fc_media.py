@@ -199,6 +199,8 @@ def capabilities():
         result["pillow"] = {"status": "installed", "version": PIL.__version__}
     except ImportError:
         result["pillow"] = {"status": "missing", "plan": "Install Pillow in the selected local Python environment before native transforms/storyboards."}
+    import importlib.util
+    result["faces"] = {"status": "installed"} if importlib.util.find_spec("onnxruntime") else {"status": "missing", "plan": "Optional: onnxruntime and numpy in this Python or a venv named with --python, for crops and captions that respect faces."}
     result["features"] = ["timeline-read", "transactional-edits", "preview-frame", "storyboard", "durable-jobs", "keyframes", "variant-framing", "freeze-frame", "speed-curve", "effect-catalogue", "transition-styles", "audio-micro-fades", "silence-cut-plan", "beat-grid", "shot-list", "contact-sheets", "speech-reading", "speech-check"]
     result["installation_policy"] = "Use the existing complete inventory and disclose its missing-tool plan; this probe installs nothing."
     return result

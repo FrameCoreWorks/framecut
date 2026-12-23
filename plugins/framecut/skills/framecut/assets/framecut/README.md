@@ -201,15 +201,17 @@ It transcribes the delivered film and compares it with the planned words: `word_
 python3 framecut.py check-legibility project.json --deliverable reel --out legibility.json --sheet legibility.jpg
 ```
 
-Captions, native titles and transparent overlays are measured on composed frames: one in every stretch where neither the shot nor the writing changes, and at the quarter points of each piece (at most 80, `frames_left_out` counts the rest). A place is reported when more than 40 % of what is drawn there differs by less than 3:1 in brightness from what is right beside it, shadow included; letters with their own outline count as readable. Colour alone does not count, so a white arrow on an orange glow over a pale sky is reported although the eye finds it. It does not know faces, meaning or words inside an opaque plate.
+Captions, native titles and transparent overlays are measured on composed frames: one in every stretch where neither the shot nor the writing changes, and at the quarter points of each piece (at most 80, `frames_left_out` counts the rest). A place is reported when more than 40 % of what is drawn there differs by less than 3:1 in brightness from what is right beside it, shadow included; letters with their own outline count as readable. Colour alone does not count, so a white arrow on an orange glow over a pale sky is reported although the eye finds it. Writing across somebody's eyes, nose or mouth is reported with `covers`, whatever its contrast; for that the frame is also composed without the writing and searched for faces (`--python` as below). It does not know meaning or words inside an opaque plate.
 
 ### Another shape of the same edit
 
 ```bash
-python3 framecut.py plan-reframe project.json --deliverable vertical --out reframe.json --ops-out reframe-ops.json --sheet crops.jpg [--fix c16=0.7]
+python3 framecut.py plan-reframe project.json --deliverable vertical --out reframe.json --ops-out reframe-ops.json --sheet crops.jpg [--fix c16=0.7] [--python /absolute/isolated/bin/python]
 ```
 
-For every base clip without its own framing the command writes a crop into that deliverable's `framing`: columns (or rows, when the delivery is wider than the source) are scored by detail, colour away from the common one and movement in five frames. `holds` is the share of that interest inside the crop, `by_chance` what any crop would hold; close together means `look`: the shot is spread out. A travelling crop becomes an `x` or `y` track and is proposed only for one-way movement over an eighth of the picture. `--fix ID=CENTRE` or `ID=START:END` replaces the proposal and may also reframe a clip that already has framing. The master edit and other deliverables stay as they are.
+Faces come first: two pictures a second of each shot (at most 60) go through the bundled [face model](../face/README.md) on this machine, and a shot with `faces` is framed around that many people. It needs onnxruntime and numpy in the Python running FrameCut or in the one named with `--python`; without them the crop follows the measurement below and `limitations` says so.
+
+For every base clip without its own framing the command writes a crop into that deliverable's `framing`. Without a face, columns (or rows, when the delivery is wider than the source) are scored by detail, colour away from the common one and movement in five frames. `holds` is the share of that interest inside the crop, `by_chance` what any crop would hold; close together means `look`: the shot is spread out. A travelling crop becomes an `x` or `y` track and is proposed only for one-way movement over an eighth of the picture. `--fix ID=CENTRE` or `ID=START:END` replaces the proposal and may also reframe a clip that already has framing. The master edit and other deliverables stay as they are.
 
 ### Editor helpers: transitions, micro-fades, silence plans and beats
 

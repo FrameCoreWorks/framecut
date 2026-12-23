@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0 (2026-12-23)
+
+Owner request 2026-12-23 (keep improving on your own). Trigger: the comparison with similar plugins named a person talking to camera as FrameCut's weak side, and `plan-reframe` cut a speaker's face in half on NASA interview footage because it knew only detail, colour and movement.
+
+- **Crops led by the face:** `plan-reframe` finds faces and keeps the head whole, leaves room on the side a turned head looks to, holds two people when they fit, follows someone who walks across, and says why when a crop cannot work (two people too far apart, a person who wanders, a face too large or too small).
+- **Writing on a face:** `check-legibility` reports captions, titles and transparent graphics that cover somebody's eyes, nose or mouth.
+- **A small face model ships with FrameCut** (YuNet, 232 KB, MIT). It runs on the user's machine with onnxruntime, which is optional: without it both commands work as before and say that faces were not looked at. It recognises nobody and sends nothing.
+- Evidence (Claude cloud sandbox): 28 frames of four NASA recordings with 1 or 2 people, every face found and none invented at the shipped threshold; five shots cropped to 9:16 and looked at, where 0.14.0 halved one face and 0.15.0 held all five; a title over a face named, the same film's low title not. 10 new tests with a drawn face. Darker skin tones, masks, profiles, children, a Mac: `NOT_RUN`.
+
 ## 0.14.0 (2026-12-23)
 
 Owner request 2026-12-23 (better sound effects and music across the plugins). Trigger: after picture lock nobody told the composer where the cuts, titles, words and gaps are, so music and effects were laid by eye.

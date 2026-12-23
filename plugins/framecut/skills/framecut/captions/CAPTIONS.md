@@ -110,7 +110,7 @@ Hand off with:
 
 - Timing is monotonic and stays within source duration.
 - Captions match approved wording and preserve locked terms.
-- Dense frames remain readable at target size. Measure it: `check-legibility project.json --deliverable X --out leg.json --sheet leg.jpg` names captions, titles and graphics that sink into the picture behind them. Look at each named place on the sheet, then move the text, darken what is behind it or give it a plate or outline; a colour accent it names may be fine. It does not see faces: check yourself that no caption covers eyes, mouth or chin.
+- Dense frames remain readable at target size. Measure it: `check-legibility project.json --deliverable X --out leg.json --sheet leg.jpg` names captions, titles and graphics that sink into the picture behind them. Look at each named place on the sheet, then move the text, darken what is behind it or give it a plate or outline; a colour accent it names may be fine. A finding with `covers` is a caption across somebody's eyes, nose or mouth: move it or make it smaller. When `limitations` says faces were not checked, check that yourself.
 - Line breaks, emphasis, and speaker changes are intentional.
 - Text does not cover faces, products, UI, logos, CTAs, or platform controls.
 - Style is consistent with content and accessible enough for the target use.

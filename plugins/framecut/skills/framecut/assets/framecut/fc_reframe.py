@@ -1,7 +1,7 @@
 """Propose a crop per shot when one edit is delivered in another shape, and draw it on the picture so a person or model can correct it.
 
-The proposal follows detail, colour that stands out and movement. It does not know what a face or a product is: the sheet is there
-to be looked at, and `fixed` puts right what the measurement got wrong."""
+Where there are faces the crop is built around them; elsewhere it follows detail, colour that stands out and movement. It does not
+know what a product is or who matters: the sheet is there to be looked at, and `fixed` puts right what the measurement got wrong."""
 from __future__ import annotations
 
 from array import array
@@ -11,6 +11,12 @@ from fc_core import number, ratio, require
 
 SAMPLES = (.04, .27, .5, .73, .96)
 MOVES = .12         # a subject has to travel this share of the picture before the crop follows it
+FACE_ROOM = .35     # kept beside a face, in face widths
+LEAD = .12          # the most a crop leans to where a turned head looks, as a share of the crop
+TINY = .1           # a face shorter than this share of the picture is too small to act with
+EYE_LINE = .38      # where the eyes sit in a crop that cuts the height
+LOOKS = 2.0         # pictures a second when looking for faces, and the most of them for one shot
+MOST_LOOKS = 60
 CLEAR = 1.2         # the crop must hold this many times more of the interest than any crop would by chance
 
 
@@ -72,7 +78,59 @@ def choose(rows, width):
     return rest, rest, together[rest]
 
 
-def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=600):
+def around_faces(crowd, share, sideways):
+    """(start, end, notes) of the crop's near edge for the people in a shot, or None without any."""
+    if not crowd:
+        return None
+    axis = 0 if sideways else 1
+    if not sideways:                    # the height is cut: the eyes keep their line and the head stays in
+        person = crowd[0]
+        place = lambda f: max(min(f['eyes'][1] - EYE_LINE * share, f['box'][1] - .25 * f['box'][3]), f['box'][1] + 1.05 * f['box'][3] - share)     # the chin before the hair
+        notes = ['The face is taller than this crop: choose a wider shot, or keep it whole with `contain`.'] if person['tall'] > .85 * share else []
+        spans = [(place(f), f['box'][1], f['box'][1] + f['box'][3]) for _, f in person['at']]
+    else:
+        def extent(person, at=None):
+            faces = [f for _, f in person['at']]
+            return min(f['box'][0] - FACE_ROOM * f['box'][2] for f in faces), max(f['box'][0] + (1 + FACE_ROOM) * f['box'][2] for f in faces)
+        notes, held = [], [crowd[0]]
+        for other in crowd[1:]:
+            both = [extent(p) for p in (*held, other)]
+            if max(b for _, b in both) - min(a for a, _ in both) <= share:
+                held.append(other)
+        if len(held) < len(crowd):
+            notes.append(f'{len(crowd)} people do not fit into this shape together: the crop holds {"the one whose face is largest" if len(held) == 1 else str(len(held)) + " of them"}. '
+                         'Choose who matters here with --fix, cut the shot where the other one speaks, or keep it whole with `contain`.')
+        if len(held) > 1:
+            low, high = min(extent(p)[0] for p in held), max(extent(p)[1] for p in held)
+            return (low + high - share) / 2, (low + high - share) / 2, notes, len(held)
+        person = held[0]
+        if max(f['box'][2] for _, f in person['at']) > .9 * share:
+            notes.append('The face is wider than this crop: choose a wider shot, or keep it whole with `contain`.')
+        middle = lambda values: sorted(values)[len(person['at']) // 2]
+        most = min(LEAD * share, max(0, share / 2 - (.5 + FACE_ROOM) * middle(f['box'][2] for _, f in person['at'])))      # the head never touches the edge
+        lean = max(-most, min(most, .4 * share * middle(f['turned'] for _, f in person['at'])))
+        spans = [(f['box'][0] + f['box'][2] / 2 + lean - share / 2, f['box'][0], f['box'][0] + f['box'][2]) for _, f in person['at']]
+    if person['tall'] < TINY:
+        notes.append(f"The face is only {round(person['tall'] * 100)}% of the picture's height: on a phone nobody reads the expression. Prefer a closer shot, or crop closer if the source has the pixels.")
+    third = max(1, len(spans) // 5)
+    average = lambda part: sum(p for p, _, _ in part) / len(part)
+    first, last = average(spans[:third]), average(spans[-third:])
+    rest = (min(p for p, _, _ in spans) + max(p for p, _, _ in spans)) / 2
+    inside = lambda at, a, b: a >= at - .02 * share and b <= at + share * 1.02
+    if all(inside(rest, a, b) for _, a, b in spans) and abs(last - first) < .3 * share:
+        return rest, rest, notes, 1
+    n = max(1, len(spans) - 1)
+    eased = [first + (last - first) * (i / n) ** 2 * (3 - 2 * i / n) for i in range(len(spans))]
+    if all(inside(at, a, b) for at, (_, a, b) in zip(eased, spans)):
+        return first, last, notes, 1
+    outside = sum(not inside(rest, a, b) for _, a, b in spans) / len(spans)
+    notes.append(f'The person moves about and is partly outside a resting crop {round(outside * 100)}% of the time: split the shot where they move and run this again, or fix it by eye.')
+    return rest, rest, notes, 1
+
+
+def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=600, python=None):
+    from fc_core import FrameCutError, span_seconds
+    from fc_faces import find_faces, people, source_pictures
     from fc_picture import clip_frame, geometry, pillow
     Image = pillow()
     d = next((d for d in project['deliverables'] if d['id'] == deliverable_id), None)
@@ -100,8 +158,22 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
             shots.append({'id': clip['id'], 'kept': 'The picture already has this shape.'})
         else:
             todo.append(clip)
+    def for_faces(clip):
+        start, length = span_seconds(project['assets'][clip['asset']], clip, fps)
+        found = source_pictures(root, project['assets'][clip['asset']], start, length, min(LOOKS, MOST_LOOKS / max(.1, float(length))), timeout=timeout)
+        return found[:1] if clip.get('freeze') else found
     with ThreadPoolExecutor(3) as pool:
         seen = dict(zip((c['id'] for c in todo), pool.map(look, todo)))
+        looked = list(pool.map(for_faces, [c for c in todo if c['id'] not in fixed]))
+    crowds, limitations = {}, []
+    try:
+        faces = iter(find_faces([p for clip in looked for _, p in clip], python, timeout))
+        for clip, pictures in zip((c for c in todo if c['id'] not in fixed), looked):
+            crowds[clip['id']] = people([(at, next(faces)) for at, _ in pictures])
+    except FrameCutError as error:
+        if error.code != 'missing_capability':
+            raise
+        limitations.append(f'Faces were not looked for, so a person may sit at the edge of a crop. {error}')
     for clip in todo:
         source, pictures = seen[clip['id']]
         sideways = source > shape           # the crop travels left and right; otherwise up and down
@@ -110,7 +182,11 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
         share = shape / source if sideways else source / shape
         width = max(1, min(length, round(length * share)))
         rows = [interest(Image, p, turned[i - 1] if i else None) for i, p in enumerate(turned)]
-        if clip['id'] in fixed:
+        led = around_faces(crowds.get(clip['id']), share, sideways)
+        if led:
+            starts = [min(length - width, max(0, round(at * length))) for at in led[:2]]
+            held = sum(windows(row, width)[starts[0]] for row in rows) / len(rows)
+        elif clip['id'] in fixed:
             ends = [number(v, 'fixed centre', 0, 1) for v in fixed[clip['id']]]
             starts = [min(length - width, max(0, round(c * length - width / 2))) for c in (ends[0], ends[-1])]
             held = sum(windows(row, width)[starts[0]] for row in rows) / len(rows)
@@ -130,7 +206,11 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
             end = clip['duration'] - 1
             framing[clip['id']] = {'fit': 'cover', 'crop': [0, 0, 1, 1], 'keyframes': {'x' if sideways else 'y': [
                 {'frame': 0, 'value': at_x(centre(first)), 'easing': 'smooth'}, {'frame': end, 'value': at_x(centre(last))}]}}
-        if clip['id'] in fixed:
+        if led:
+            entry['faces'] = led[3]
+            if led[2]:
+                entry['look'] = ' '.join(led[2])
+        elif clip['id'] in fixed:
             entry['fixed'] = True
         elif clear < CLEAR:
             entry['look'] = 'Interest is spread over the whole picture: this shot may not survive the crop. Fix the centre by eye, choose another shot, or keep it whole with `contain`.'
@@ -142,7 +222,8 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
         draw(Image, sheet, cells)
     return {'schema': 'framecut-reframe/1', 'deliverable': deliverable_id, 'shots': shots,
             'operations': [{'op': 'set_framing', 'sequence': seq['id'], 'value': {'deliverable': deliverable_id, 'framing': framing}}] if cells else [],
-            'reading': 'Measured from detail, colour and movement, without knowing what the subject is. Look at every row of the sheet: is the person or thing the shot is about inside the bright part, with space where they look? Correct with --fix ID=CENTRE (0 to 1, or START:END), then apply.'}
+            'limitations': limitations,
+            'reading': 'A shot with `faces` is framed around that many people; the others are measured from detail, colour and movement, without knowing what the subject is. Look at every row of the sheet: is the person or thing the shot is about inside the bright part, with space where they look? Correct with --fix ID=CENTRE (0 to 1, or START:END), then apply.'}
 
 
 def draw(Image, path, cells):
@@ -168,5 +249,5 @@ def draw(Image, path, cells):
             shown.paste(picture.crop(box), box[:2])
             ImageDraw.Draw(shown).rectangle((box[0], box[1], box[2] - 1, box[3] - 1), outline='#ff5a3c' if doubt else '#ffffff', width=2)
             page.paste(shown, (left + k * (width + 6), top))
-        pen.text((left + 4, top + height + 6), f'{name}  centre {first + share / 2:.2f}' + (f' to {last + share / 2:.2f}' if last != first else '') + ('   LOOK: spread out' if doubt else ''), fill='#dddddd')
+        pen.text((left + 4, top + height + 6), f'{name}  centre {first + share / 2:.2f}' + (f' to {last + share / 2:.2f}' if last != first else '') + ('   LOOK' if doubt else ''), fill='#dddddd')
     page.save(path, quality=90)
