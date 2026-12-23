@@ -351,13 +351,50 @@ def loudnorm_mode(log):
     return json.loads(blocks[-1]).get("normalization_type") if blocks else None
 
 
+def measure_loudness(path, timeout, target=-14):
+    _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"], timeout)
+    matches = re.findall(r"\{\s*\"input_i\".*?\}", log, re.S)
+    require(matches, "Loudness measurement unavailable", "qa_failed")
+    return json.loads(matches[-1])
+
+
+def master(source, out, target, samples, timeout):
+    """Bring the mix to `target` LUFS with one gain for the whole film; a limiter catches only the peaks.
+
+    loudnorm alone turns into a compressor as soon as the gain would push a peak over the ceiling, which speech nearly always
+    does: it then raises the quiet music between the lines to the level of the voice. It stays as the last resort.
+    """
+    measured = measure_loudness(source, timeout, target)
+    if measured["input_i"] == "-inf":
+        os.replace(source, out)  # Silence is reported as silence, never a measured target match.
+        return {}
+    tail = f"aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}"
+    gain, peak = target - float(measured["input_i"]), float(measured["input_tp"])
+    for _ in range(4):
+        over = max(0.0, peak + gain + 1.5)
+        # Oversampled, so the ceiling holds between samples as well.
+        limiter = "aresample=192000,alimiter=limit=0.82:attack=3:release=80:level=0:latency=1," if over else ""
+        ffmpeg(["-y", "-i", str(source), "-af", f"volume={gain:.2f}dB,{limiter}{tail}", "-c:a", "pcm_s24le", str(out)], timeout)
+        short = target - float(measure_loudness(out, timeout, target)["input_i"])
+        if abs(short) <= .3:
+            break
+        gain += short
+    if abs(short) <= 1:
+        return {"normalization_type": "limited" if over else "linear", "gain_db": round(gain, 2), "peaks_over_db": round(over, 2)}
+    params = (f"loudnorm=I={target}:TP=-1.5:LRA=11:linear=true:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:"
+              f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:print_format=json")
+    # Default log level: loudnorm prints its JSON at info level; normalization_type says whether it stayed linear.
+    _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", str(source), "-af", f"{params},{tail}", "-c:a", "pcm_s24le", str(out)], timeout)
+    return {"normalization_type": loudnorm_mode(log)}
+
+
 def soundtrack(root, project, seq, d, cache):
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
     settings = {"events": [{**e, "resolved_start": event_start(e, seq)} for e in events],
                 "assets": {e["asset"]: {"sha256": project["assets"][e["asset"]]["sha256"], "probe": project["assets"][e["asset"]]["probe"]} for e in events},
-                "fps": str(fps), "samples": samples, "lufs": d.get("lufs"), "duck_default": DEFAULT_DUCK_DB,
+                "fps": str(fps), "samples": samples, "lufs": d.get("lufs"), "master": 2, "duck_default": DEFAULT_DUCK_DB,
                 "speech": speech_intervals(project, seq)}
     def build(out):
         args = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -435,17 +472,7 @@ def soundtrack(root, project, seq, d, cache):
         if target is None:
             os.replace(intermediate, out)
         else:
-            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(intermediate), "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"], cache.timeout)
-            matches = re.findall(r"\{\s*\"input_i\".*?\}", log, re.S)
-            require(matches, "Loudness measurement unavailable", "qa_failed")
-            measured = json.loads(matches[-1])
-            if measured["input_i"] == "-inf":
-                os.replace(intermediate, out)  # Silence is reported as silence, never a measured target match.
-            else:
-                params = f"loudnorm=I={target}:TP=-1.5:LRA=11:linear=true:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:print_format=json"
-                # Default log level: loudnorm prints its JSON at info level; normalization_type says whether it stayed linear.
-                _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(intermediate), "-af", params + f",aresample=48000,apad=whole_len={samples},atrim=end_sample={samples}", "-c:a", "pcm_s24le", str(out)], cache.timeout)
-                loudness["normalization_type"] = loudnorm_mode(log)
+            loudness.update(master(intermediate, out, target, samples, cache.timeout))
     loudness = {}
     path = cache.stage("mix", settings, ".wav", build)
     sidecar = path.with_suffix(".loudnorm.json")

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.3 (2026-12-23)
+
+Trigger: a trial film with speech, title cards and music. The mix reached -14 LUFS, but the last step had turned into a compressor, and the assistant had to rebuild the sound outside FrameCut.
+
+- **One gain for the whole film, and a limiter for the peaks only.** `loudnorm` drops its linear mode when the gain would push a peak over the ceiling, which speech nearly always does, and then raises everything quiet. Measured on a NASA interview with ten seconds of music alone in the middle: the music sat 11.4 LU below the voice in the mix, 6.2 LU after the old step and 11.2 LU after the new one, at the same loudness.
+- The receipt's `loudnorm_mode` says `linear` (gain only), `limited` (gain and limiter) or `dynamic` (the old step, now the last resort when a limiter cannot reach the target, still with the warning `loudness_dynamic`).
+- Films with a `lufs` target get a new mix on their next render; the picture stays from the cache.
+
 ## 0.17.2 (2026-12-23)
 
 Trigger: the same fresh-eyes review. Every test run left `transcribe` aside for a recogniser that broke on the current audio library, and captions made with the smallest model can say the opposite of the speaker.
