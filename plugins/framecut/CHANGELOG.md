@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 (2026-12-23)
+
+Owner request 2026-12-23 (develop editing, orchestration and creativity). Trigger: a file could pass every technical check and still be a weak cut, and nothing in FrameCut said so. In a 2026 comparison of AI agents with human editors (Timeline-Bench, arXiv 2609.35143) that was the usual failure: longer still shots, fewer cuts, footage shown twice, and self-checks that almost never touch pace or choice.
+
+- **`check-edit`** (`fc_craft.py`): measures how a finished sequence reads and names places to look at: a slow opening, long holds, footage shown twice, two shots that look the same, jumps inside one framing, cuts that change nothing, an even rhythm, silence (also a recording that is digitally silent), sound that stops at every cut, and text too short to read.
+- **Joins sheet** (`--sheet`): the last picture before and the first after every cut, as delivered, with a ring where something moves.
+- **Editor craft:** "Check the cut as an editor": build a rough whole first, settle the findings, read the joins, watch without sound, try to remove.
+- Evidence (Claude cloud sandbox): 16 new tests. On a test cut of 25 shots from a real five-minute NASA recording with one repeat and one jump planted, it found both, and the nine seconds where that recording has no sound, with no false jump or repeat among the other 23 joins (12 s of work). The working limits against a professional editor's judgement, a client film and macOS: NOT_RUN.
+
 ## 0.4.3 (2026-12-22)
 
 - `captions.py burn` keeps the colours of a film tagged BT.709. It decoded the picture with BT.709 and wrote it back with FFmpeg's default BT.601 and without tags, so a player showed a green of 200 as 168. A film without the tag is handled as before. Found while checking the final trial films of the Opus 5.6 evaluation.
