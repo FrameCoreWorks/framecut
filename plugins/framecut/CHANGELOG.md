@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.0 (2026-12-23)
+
+Owner request 2026-12-23 (better sound effects and music across the plugins). Trigger: after picture lock nobody told the composer where the cuts, titles, words and gaps are, so music and effects were laid by eye.
+
+- **`sound-cues`** (`fc_sound.py`): the moments of a locked cut in seconds and frames, where someone speaks, where nobody does, and the few strongest moments for a tempo.
+- **Sound for editors:** places before effects, a few effects instead of one per cut, melody in the gaps between words, one real silence.
+- **Music and effects written for the cut** with FrameMotion 0.40.0 or later: tempo from the strongest moments, music that steps back under words, two files for the `music` and `sfx` buses.
+- Evidence: 4 new tests and one extended end-to-end test (Claude cloud sandbox). Nobody has judged a finished film's sound by ear yet: `NOT_RUN`.
+
 ## 0.13.1 (2026-12-23)
 
 Trigger: a fresh-eyes check of the shared passport and team files.

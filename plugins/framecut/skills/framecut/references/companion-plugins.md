@@ -50,6 +50,17 @@ For missing stills, b-roll pictures, ambience or sound effects, offer FrameCore 
 
 **Music for reels and social films** (owner decision 2026-11-13): platforms (Pinterest, YouTube, TikTok, Instagram, Facebook) detect other people's music and can mute the film or file a claim (Content ID) even when the track has a free licence such as CC BY. Prefer a music bed composed in code (FrameMotion's sound design when it is installed, which can play the composed parts with recorded CC0 instruments fetched on demand) and effects from code, with CC0 samples only where code cannot sound real. Before using a library track or the user's own pick of someone else's track, warn the user about muting or a claim; a licence alone does not prevent it. Mix to about -14 LUFS with the peak below -1 dB.
 
+### Music and effects written for the cut
+
+With FrameMotion 0.40.0 or later installed (read its `references/own-sound.md`), one short Python score makes both files from the numbers of `sound-cues`:
+
+- `python score.py fit 2.4 5.2:logo 8` with the `strongest` moments gives the tempo at which they fall on beats; `Score(...).expect({...})` then proves that a note or effect lands on each.
+- `film.words(cues["speech"])` lowers every instrument while someone speaks and names lead notes that still talk over the words. Set the music event's `duck_db` to 0 then, or it is lowered twice.
+- Effects come from what is seen (`foley.py`, `matter.py`): rain on glass, a pour, a switch, a passing car. It writes textures and objects well; footsteps, voices, animals and a crowd need a recording (Open Assets).
+- `render(..., split=True)` writes `<name>-music.wav` and `<name>-effects.wav` in one balance. Ingest both, put them on the `music` and `sfx` buses from frame 0 with `gain_db` 0, and let FrameCut set the loudness of the film.
+- When the cut moves, run `sound-cues` again and change the seconds in the score; do not stretch the files.
+
+
 ## FrameMotion inside an edit
 
 FrameCut keeps one master timeline. For a designed motion piece it writes a `motion-request` projection (local duration and FPS, global placement, accepted copy), FrameMotion renders the piece at origin 0 with that exact frame count and returns the media with its authoring contract, and FrameCut binds it with `attach-motion --request` and composites once. Ask for a straight-alpha piece as ProRes 4444 in a .mov and an opaque one as H.264: FrameCut reads no alpha from a VP9 WebM, so `attach-motion` refuses it. A changed timeline or brief needs a new request; never stretch a stale return. For a ready transition, lower third, grain or light-leak overlay or caption look, ask FrameMotion for it the same way: it searches the HyperFrames registry first (FrameMotion: `skills/framemotion/references/ready-made-motion-assets.md`) and returns an alpha piece for the timeline; FrameCut installs no registry item itself. Without FrameMotion, use FrameCut's native titles, keyframes and captions and say what a designed piece would add.
