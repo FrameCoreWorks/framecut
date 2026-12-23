@@ -13,7 +13,7 @@ Each layer is a pass of its own, recorded in the project checkpoint as `layer` n
 | 3 | Fine cut | Timing to the frame, performance choices, music final | `apply` trims and splits, `plan-cuts`, `beats` |
 | 4 | Picture lock | The user accepted the board; timing is frozen | acceptance recorded in the project brief |
 | 5 | Sound | Dialogue, room tone, music, SFX, ducking, mix to spec | buses, effects, `backtime-music`, Earshot checks |
-| 6 | Colour | One correction, matching, then one look | picture effects, one pass |
+| 6 | Colour | One correction, matching, then one look | `check-colour`, `grade`, then `grain` |
 | 7 | Captions | Spelling and timing of every super and caption | texts, captions, caption QA |
 | 8 | QC | The exported file passes | `render --mode final`, `verify`, `qa-frames`, `review` |
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from fc_core import atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, require, validate
 from fc_jobs import checkpoint
 from fc_media import LIBASS_MISSING, ass_events, has_filter
+from fc_moves import MOVES, move
 from fc_picture import clip_frame, pillow
 
 
@@ -48,7 +49,11 @@ def composed_frame(project, root, plan, frame, timeout=600):
         picture = clip_frame(root,project['assets'][event['asset']],event,d,fps,frame-event['start'],timeout)
         overlap = event.get('transition',0)
         if overlap and frame < event['start']+overlap and i:
-            canvas = transition_still(Image,canvas,picture,(frame-event['start'])/overlap,event.get('transition_style','dissolve'))
+            style = event.get('transition_style','dissolve')
+            if style in MOVES:
+                canvas = move(Image,canvas,picture,frame-event['start'],overlap,style).convert('RGBA')
+            else:
+                canvas = transition_still(Image,canvas,picture,(frame-event['start'])/overlap,style)
         else:
             canvas = picture
     for event in seq.get('overlays',[]):

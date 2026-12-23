@@ -206,7 +206,7 @@ def base_picture(root, project, seq, d, cache):
         if clip["start"] > end:
             items.append((blank(clip["start"]-end), end, clip["start"]-end, 0, "fade"))
         items.append((video_clip(root, project["assets"][clip["asset"]], clip, d, fps, cache), clip["start"], clip["duration"], clip.get("transition", 0),
-                      TRANSITION_STYLES[clip.get("transition_style", "dissolve")]))
+                      TRANSITION_STYLES[clip.get("transition_style", "dissolve")] or clip["transition_style"]))
         end = clip["start"] + clip["duration"]
     if end < seq["duration"]:
         items.append((blank(seq["duration"] - end), end, seq["duration"] - end, 0, "fade"))
@@ -214,13 +214,29 @@ def base_picture(root, project, seq, d, cache):
         return items[0][0]
     settings = {"items": [(file_hash(p), start, length, overlap) + ((style,) if style != "fade" else ()) for p, start, length, overlap, style in items],
                 "fps": str(fps), "cfr_crossfade": 1}
+    from fc_moves import MOVES, encode_move
+    trims = [[0, length] for _, _, length, _, _ in items]
+    pieces = []
+    for i, (p, start, length, overlap, style) in enumerate(items):
+        if overlap and style in MOVES:
+            # The move is its own short piece; the two shots give up exactly the frames it replaces, so nothing shifts.
+            before, first = items[i-1][0], items[i-1][2] - overlap
+            piece = cache.stage("move", {"from": file_hash(before), "at": first, "to": file_hash(p), "frames": overlap, "style": style, "fps": str(fps), "move": 1}, ".mp4",
+                                lambda out: encode_move(before, first, p, overlap, style, d["width"], d["height"], fps, out, cache.timeout))
+            trims[i-1][1] -= overlap
+            trims[i][0] = overlap
+            pieces.append([piece, start, overlap, 0, "fade", None])
+            pieces.append([p, start + overlap, length - overlap, 0, "fade", trims[i]])
+        else:
+            pieces.append([p, start, length, overlap, style, trims[i]])
     def build(out):
         args, graph = [], []
-        for i, (p, _, _, _, _) in enumerate(items):
+        for i, (p, _, _, _, _, trim) in enumerate(pieces):
             args += ["-i", str(p)]
-            graph.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
+            cut = f"trim=start_frame={trim[0]}:end_frame={trim[1]}," if len(pieces) != len(items) and trim else ""
+            graph.append(f"[{i}:v]{cut}settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
         last = "v0"
-        for i, (_, start, _, overlap, style) in enumerate(items[1:], 1):
+        for i, (_, start, _, overlap, style, _) in enumerate(pieces[1:], 1):
             label = f"join{i}"
             if overlap:
                 # setpts/concat may clear frame-rate metadata in FFmpeg 7. Normalize

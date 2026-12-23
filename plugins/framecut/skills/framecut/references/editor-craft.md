@@ -176,11 +176,12 @@ The hard cut is the default. Every other transition means something; use it for 
 | Dip to white | Memory, flash, a bright reveal | 6 to 20 frames | `dip_white` |
 | Wipe | Stylised or retro chapter change | 8 to 20 frames | `wipe_left|right|up|down` |
 | Slide, push | Energetic change of place or topic, list steps | 8 to 20 frames | `slide_left|right|up|down` |
-| Whip pan | Energy, a change of place matched to camera motion | 6 to 12 frames | a short `slide` in the direction of motion plus a whoosh; for a real motion blur, build it in FrameMotion |
-| Zoom, spin, glitch, light leak | Trend, music and social formats, motivated by a beat or a sound | 6 to 15 frames | FrameMotion builds it as a clip; FrameCut places it |
+| Whip pan | Energy, a change of place matched to camera motion | 6 to 12 frames | `whip_left|right|up|down`, the way the picture travels, with real motion blur; add a whoosh that peaks in the middle |
+| Zoom through | A step deeper into the subject (in) or back out to the whole (out), on a beat | 8 to 14 frames | `zoom_in`, `zoom_out`; both shots need their subject near the centre |
+| Spin, glitch, light leak | Trend, music and social formats, motivated by a beat or a sound | 6 to 15 frames | FrameMotion builds it as a clip; FrameCut places it |
 | Match cut | Ideas linked by shape or movement | 0 | a hard cut planned on the storyboard |
 
-Too many dissolves and decorative transitions are the clearest sign of an amateur edit. A transition needs handles on both clips; FrameCut refuses one without them.
+One film uses one or two kinds beside the hard cut; a whip works when the outgoing shot already moves that way or the next one is a different place, and three in a row turn into a template. Too many dissolves and decorative transitions are the clearest sign of an amateur edit. A transition needs handles on both clips; FrameCut refuses one without them.
 
 ## Sound for editors
 
@@ -212,7 +213,15 @@ Correct before you grade, with scopes rather than a laptop display:
 6. Match neighbouring shots before any look.
 7. One subtle look over everything, after the correction: a creative LUT is built for balanced Rec.709, so apply it after exposure and balance, often at reduced strength (*rule of thumb*: 50 to 70%); avoid oversaturation, crushed blacks without intent and orange-and-teal on everything.
 
-FrameCut's picture effects (`brightness`, `contrast`, `saturation`, `blur`, `vignette`, `grayscale` and the pixel looks) cover simple corrections and matching per clip. It has no LUTs, curves, colour wheels, qualifiers, windows or scopes: for log footage or a real grade, say so and offer the colour pass in Resolve or Premiere through `export --otio`, or ask for Rec.709 material.
+How to do it in FrameCut, after picture lock:
+
+1. `check-colour --sequence main --sheet colour.jpg` measures every shot as delivered and draws them in order. It names **near misses**: joins whose two sides almost match, which read as a mistake inside one scene. Clear changes (night beside day) are only counted.
+2. Choose the best shot of a scene as the hero and match the others of **that scene** to it: `--match c16 --shots c17,c18,c19 --ops-out ops.json --sheet matched.jpg`. Look at the sheet, correct what your eye rejects (a sunset, a coloured lamp and a brand colour are not a cast), then `apply`. It corrects exposure, balance and saturation within safe limits and leaves another place or time of day alone.
+3. Shape by hand with the `grade` effect: `exposure` in stops, `temperature`, `tint`, `contrast`, `shadows`, `highlights`, `fade` (lifted blacks), `split` (cooler shadows, warmer lights) and `saturation`. Skin first; 5 to 20 of 100 is usually a lot.
+4. One look over the whole film: the same `grade` as the last colour effect of **every** clip, then the same `grain` (8 to 20) last on every clip. Grain is new in every frame and ties camera, stock and generated shots together; different amounts per shot make it jump at the cuts. Designed pieces from FrameMotion and overlays get the same look, or they float above the film.
+5. Compare before and after on the same frames, small, beside each other. If you cannot say what became better, take it off.
+
+It has no LUTs, colour wheels, qualifiers, windows or scopes and no log transform: for log footage or a grade by region, say so and offer the colour pass in Resolve or Premiere through `export --otio`, or ask for Rec.709 material.
 
 ## Delivery and QC
 
@@ -245,7 +254,7 @@ Say so plainly and offer the route that exists, instead of approximating silentl
 
 - **Subject-tracked reframing** (Smart Reframe, Auto Reframe), stabilisation, rotoscoping and Magic Mask, multicam and waveform sync: not available. Per-deliverable crops and keyed pans can follow a subject by hand on the storyboard.
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
-- **Colour pipeline** (LUTs, curves, wheels, qualifiers, scopes, log transforms): not available; see [colour](#colour-for-editors).
+- **Colour by region and log** (LUTs, wheels, qualifiers, windows, scopes, log transforms): not available; grading and shot matching for Rec.709 are ([colour](#colour-for-editors)).
 - **Voice isolation, dialogue levelling, compression and de-essing:** use the high-pass, low-pass and denoise effects, or Earshot through Toolbox for analysis.
 - **Certain bars and song parts:** `beats` finds bars of 3 or 4 and parts that sound alike, with its doubt stated; odd metres, rubato and the names of the parts (verse, chorus) come from a person or the lyrics.
 - **Adjustment layers and nesting:** per-clip effects, or render a section and ingest it.

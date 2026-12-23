@@ -35,7 +35,9 @@ class FrameCutError(Exception):
 # Editor names for the picture transitions FrameCut renders, mapped to FFmpeg xfade names.
 TRANSITION_STYLES = {"dissolve": "fade", "dip_black": "fadeblack", "dip_white": "fadewhite",
                      "wipe_left": "wipeleft", "wipe_right": "wiperight", "wipe_up": "wipeup", "wipe_down": "wipedown",
-                     "slide_left": "slideleft", "slide_right": "slideright", "slide_up": "slideup", "slide_down": "slidedown"}
+                     "slide_left": "slideleft", "slide_right": "slideright", "slide_up": "slideup", "slide_down": "slidedown",
+                     # None: a camera move drawn by fc_moves.py, not by FFmpeg.
+                     "whip_left": None, "whip_right": None, "whip_up": None, "whip_down": None, "zoom_in": None, "zoom_out": None}
 
 
 def require(condition, message, code="invalid_input"):

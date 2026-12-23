@@ -1,0 +1,124 @@
+{
+  "id": "grade",
+  "version": 1,
+  "domain": "picture",
+  "parameters": {
+    "exposure": {
+      "min": -3,
+      "max": 3,
+      "default": 0
+    },
+    "temperature": {
+      "min": -100,
+      "max": 100,
+      "default": 0
+    },
+    "tint": {
+      "min": -100,
+      "max": 100,
+      "default": 0
+    },
+    "contrast": {
+      "min": -100,
+      "max": 100,
+      "default": 0
+    },
+    "shadows": {
+      "min": -100,
+      "max": 100,
+      "default": 0
+    },
+    "highlights": {
+      "min": -100,
+      "max": 100,
+      "default": 0
+    },
+    "fade": {
+      "min": 0,
+      "max": 100,
+      "default": 0
+    },
+    "split": {
+      "min": -100,
+      "max": 100,
+      "default": 0
+    },
+    "saturation": {
+      "min": 0,
+      "max": 2,
+      "default": 1
+    }
+  },
+  "steps": [
+    {
+      "op": "exposure",
+      "value": {
+        "param": "exposure"
+      }
+    },
+    {
+      "op": "temperature",
+      "value": {
+        "param": "temperature"
+      }
+    },
+    {
+      "op": "tint",
+      "value": {
+        "param": "tint"
+      }
+    },
+    {
+      "op": "tone_contrast",
+      "value": {
+        "param": "contrast"
+      }
+    },
+    {
+      "op": "shadows",
+      "value": {
+        "param": "shadows"
+      }
+    },
+    {
+      "op": "highlights",
+      "value": {
+        "param": "highlights"
+      }
+    },
+    {
+      "op": "split_tone",
+      "value": {
+        "param": "split"
+      }
+    },
+    {
+      "op": "fade",
+      "value": {
+        "param": "fade"
+      }
+    },
+    {
+      "op": "saturation",
+      "value": {
+        "param": "saturation"
+      }
+    }
+  ],
+  "fixtures": [
+    {
+      "input": [
+        40,
+        80,
+        120,
+        255
+      ],
+      "expected": [
+        40,
+        80,
+        120,
+        255
+      ]
+    }
+  ]
+}

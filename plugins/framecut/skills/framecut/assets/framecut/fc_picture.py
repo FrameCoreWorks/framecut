@@ -102,7 +102,7 @@ def transform(image, event, delivery, frame, alpha=False):
               -s, c, image.height/2+s*center_x-c*center_y)
     image = image.transform((width,height), Image.Transform.AFFINE, matrix, Image.Resampling.BICUBIC,
                             fillcolor=(0,0,0,0))
-    image = picture(image, event.get('effects', []))
+    image = picture(image, event.get('effects', []), frame)
     if v['opacity'] != 1:
         image.putalpha(image.getchannel('A').point([round(n*v['opacity']) for n in range(256)]))
     if not alpha:

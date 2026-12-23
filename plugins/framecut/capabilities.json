@@ -2,7 +2,7 @@
   "schema": "framecore-capabilities/1",
   "plugin": {
     "name": "framecut",
-    "version": "0.6.0"
+    "version": "0.7.0"
   },
   "entry_skill": "skills/framecut/SKILL.md",
   "contract_versions": [
