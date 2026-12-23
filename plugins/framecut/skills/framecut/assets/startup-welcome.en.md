@@ -11,7 +11,7 @@ I can do:
 - 9:16 reels and 16:9 films from one recording.
 - EDL and OTIO export for an editor.
 
-Before the final render I show the storyboard for your approval.
+Before the final render I show the storyboard for your approval. I work as one agent; if you want several at once, each with its own role, say "team mode" (it uses several times the tokens).
 
 Examples:
 1. "Cut 60 s of highlights from the interview"

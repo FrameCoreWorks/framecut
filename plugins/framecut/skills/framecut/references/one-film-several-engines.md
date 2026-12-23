@@ -10,7 +10,7 @@ FrameMotion chooses the engine inside its own pieces; FrameCut decides which mom
 
 ## The look card
 
-Write it into the project `brief` as `look` after the rough cut and before the first designed piece. Every handoff carries it unchanged. With real values, no adjectives alone:
+Write it into the project `brief` as `look` after the rough cut and before the first designed piece. Every handoff carries it unchanged. With real values, no adjectives alone. A [project passport](passport-and-team.md#from-the-passport-to-the-look-card) fills it first; what you pick from the footage goes back into the passport:
 
 | Field | Write down |
 | --- | --- |
