@@ -339,6 +339,8 @@ def main(argv=None):
             root, project = path.parent, read_json(path)
             cmd = args.command
             validate(project, root if not cmd.startswith("job-") else None, not cmd.startswith("job-"))
+            if cmd != "ingest" and getattr(args, "asset", None) not in (None, "all", *project["assets"]):
+                raise FrameCutError("invalid_input", f"No asset {args.asset!r} in this project; it has: {', '.join(project['assets']) or 'none yet, add one with ingest'}")
             if cmd == "validate": result = {"status": "PASS", "revision": project["revision"], "project_hash": fingerprint(project)}
             elif cmd == "ingest":
                 require(args.asset not in project["assets"], "Asset ID already exists; preserve immutable source identities")

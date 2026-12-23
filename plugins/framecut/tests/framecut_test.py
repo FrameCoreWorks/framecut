@@ -445,6 +445,11 @@ class Media(unittest.TestCase):
         self.assertLess(fc_render.estimate_render_bytes(seq,self.p['deliverables'][0],self.p['assets']),
                         fc_render.estimate_render_bytes(seq,self.p['deliverables'][0],dense))
 
+    def test_an_unknown_asset_is_named_with_the_ones_there_are(self):
+        path=self.root/'asked.json';path.write_text(json.dumps(self.p))
+        done=subprocess.run([sys.executable,str(RUNTIME/'framecut.py'),'transcribe',str(path),'--asset','nobody','--base-revision','1','--python','x','--model','x'],capture_output=True,text=True)
+        self.assertEqual(done.returncode,2);self.assertIn("No asset 'nobody'",done.stderr);self.assertIn('it has: ',done.stderr)
+
     def test_export_is_honest_and_legacy_preserved(self):
         result=export_edit(self.p,self.root,'main','export')
         self.assertTrue((self.root/'export/picture.edl').exists())
