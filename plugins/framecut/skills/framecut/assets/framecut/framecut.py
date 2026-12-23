@@ -188,7 +188,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -197,7 +197,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility", "check-heard"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -243,6 +243,13 @@ def main(argv=None):
             q.add_argument("--fix", action="append", default=[], help="CLIP=CENTRE or CLIP=START:END, 0 (left or top) to 1; repeat for each shot the sheet shows wrong")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
             q.add_argument("--sheet", required=True, help="New project-relative .jpg: every shot with its crop drawn on the picture")
+        if name == "plan-punch-in":
+            q.add_argument("--deliverable", required=True)
+            q.add_argument("--tight", help="Clip IDs that come closer, separated by commas: the lines that matter (default: every second piece of a take)")
+            q.add_argument("--size", type=float, default=1.22, help="How much closer, 1.15 to 2")
+            q.add_argument("--python", help="Python with onnxruntime and numpy, for finding faces (default: the one running FrameCut)")
+            q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
+            q.add_argument("--sheet", required=True, help="New project-relative .jpg: both sides of every jump, now and planned")
         if name == "check-colour":
             q.add_argument("--match", help="Clip ID the others should match; the result then carries ready set_effects operations")
             q.add_argument("--shots", help="Only these clip IDs are matched, separated by commas: the shots of the same scene")
@@ -420,6 +427,14 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), result)
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet}
+            elif cmd == "plan-punch-in":
+                from fc_punch import plan_punch_in
+                target = confined_output(root, args.sheet)
+                require(target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists(), "--sheet needs a new .jpg or .png path")
+                result = plan_punch_in(project, args.deliverable, root, args.size, [s.strip() for s in args.tight.split(",") if s.strip()] if args.tight else None, target, python=args.python)
+                atomic_json(confined_output(root, args.out), result)
+                atomic_json(confined_output(root, args.ops_out), result["operations"])
+                result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet if target.is_file() else None}
             elif cmd == "check-legibility":
                 from fc_legibility import check_legibility
                 target = confined_output(root, args.sheet) if args.sheet else None

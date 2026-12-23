@@ -213,6 +213,14 @@ Faces come first: two pictures a second of each shot (at most 60) go through the
 
 For every base clip without its own framing the command writes a crop into that deliverable's `framing`. Without a face, columns (or rows, when the delivery is wider than the source) are scored by detail, colour away from the common one and movement in five frames. `holds` is the share of that interest inside the crop, `by_chance` what any crop would hold; close together means `look`: the shot is spread out. A travelling crop becomes an `x` or `y` track and is proposed only for one-way movement over an eighth of the picture. `--fix ID=CENTRE` or `ID=START:END` replaces the proposal and may also reframe a clip that already has framing. The master edit and other deliverables stay as they are.
 
+### Closer on a jump cut
+
+```bash
+python3 framecut.py plan-punch-in project.json --deliverable reel --out punch.json --ops-out punch-ops.json --sheet punch.jpg [--tight c4,c9] [--size 1.22] [--python /absolute/isolated/bin/python]
+```
+
+Finds every hard cut between touching clips where the same face stands on both sides at nearly the same size and place, and writes a closer `crop` for the second clip into that deliverable's `framing`; the next piece returns to the wider size. `eyes_move` is how far the eyes travel over the cut, in frame widths. `--tight` names the clips that come closer instead. A join under an overlay that fills the frame is `covered_by` it. Clips that already move, or stand inside bars, are left alone and said so in `look`, like a face too large to come closer and a picture enlarged more than 1.3 times. Needs the face model (above); without onnxruntime the command stops with `missing_capability`. Dissolves, cuts to another person or place and the master edit stay as they are.
+
 ### Editor helpers: transitions, micro-fades, silence plans and beats
 
 A base clip with `transition` overlap frames may set `transition_style`: `dissolve` (default), `dip_black`, `dip_white`, `wipe_left|right|up|down` or `slide_left|right|up|down`, rendered with FFmpeg `xfade`; `whip_left|right|up|down`, `zoom_in` and `zoom_out` are camera moves with motion blur drawn by `fc_moves.py`, in the still and in the render alike. Audio still crossfades over the same overlap. Stills and storyboards draw wipes and slides with the same geometry as the render; dips are a linear approximation of FFmpeg's curve, so check a dip's darkest frame in the video. Which transition fits, and for how long, is in [editor craft](../../references/editor-craft.md#transitions).
@@ -261,7 +269,7 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 | `long_hold` | more than 4 s (short) or 12 s (long) with nothing new and no keyed move; twice that while someone talks (needs a transcript with word times) |
 | `repeated_footage` | the same source seconds shown twice, more than 1 s |
 | `looks_the_same` | two shots that are not neighbours with almost the same picture |
-| `jump_cut` | a hard cut that keeps almost the same framing |
+| `jump_cut` | a hard cut that keeps almost the same framing; a piece of the same take at least 1.15 times closer or wider is noted as `new_size` instead |
 | `cut_changes_nothing` | the next clip only continues the last one |
 | `even_rhythm` | 7 or more shots of one length in a row (within 10%) |
 | `no_sound`, `silent_stretch` | nothing to hear for more than 1 s (short) or 3 s (long); a clip whose recording holds only digital silence counts as silent |
