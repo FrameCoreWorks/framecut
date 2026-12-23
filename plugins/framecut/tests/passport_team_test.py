@@ -11,8 +11,8 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / 'skills' / 'framecut'
 PASSPORT, TEAM = SKILL / 'assets/passport/passport.py', SKILL / 'assets/team/team.py'
 # Owned by Creative Studio. A new copy changes the file and this hash in the same release.
-OWNED = {PASSPORT: '155b5892cf3c26e8ee64263c0b1a0a8b23a8f0b21eb64f8e62bea40decffaf4a',
-         TEAM: '27c00d6ea8631d50ee630b5449f9b515a0537b2651eb10db462dd3bc9d46c2c9'}
+OWNED = {PASSPORT: '5e775a91195cea589423b01b725de34c2f10eb7f9e6aaa7629d97cae6c773acc',
+         TEAM: '7aefd2c84576fdbeaa0b4b0cbcbf62643cd353d6dd67fcb99cb0b1753fa3099a'}
 
 
 def call(tool, *args, cwd=None):

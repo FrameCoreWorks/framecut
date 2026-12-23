@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.1 (2026-12-23)
+
+Trigger: a fresh-eyes check of the shared passport and team files.
+
+- **Passport tool:** approved words with `&amp;` in a web page are found, `rgb()` colours are compared, and a hand-edited file with a wrong value gives a clear message instead of a crash. The team list shows English names first. Both files are Creative Studio 1.195.1's, byte for byte.
+- Public texts say ChatGPT.
+
 ## 0.13.0 (2026-12-23)
 
 Owner request 2026-12-23 (compare with similar plugins and take over what is good). Trigger: `check-speech` trusted word times, so a word clipped because its time was wrong passed unseen, and nobody checked the words of the finished file.

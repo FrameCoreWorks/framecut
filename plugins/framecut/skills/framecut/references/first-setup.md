@@ -46,4 +46,4 @@ An English-only `*.en` model is not a substitute for the multilingual one. The a
 
 ## Evidence
 
-Record what ran on which host. The tool check, the question and installs on Claude apps, Codex and ChatGPT Work are NOT_RUN until a run on that host is reported.
+Record what ran on which host. The tool check, the question and installs on Claude apps, Codex and ChatGPT are NOT_RUN until a run on that host is reported.
