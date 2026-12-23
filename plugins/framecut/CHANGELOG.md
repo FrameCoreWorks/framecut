@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 (2026-12-23)
+
+Owner request 2026-12-23 (develop editing). Trigger: a 31-second trial film with a grade, grain and 14 graphics took about a quarter of an hour to render, and 4K footage in a 1080 film showed false patterns in fine detail.
+
+- **Sharper from large sources:** a picture that ends smaller than its source is reduced with a proper filter, at the largest zoom the shot reaches. Before, a 4K picture was sampled too sparsely.
+- **Faster renders:** a still or a freeze frame is computed only where it changes, unrotated pictures take a quicker path with the same result, and pictures are made side by side on half the cores (at most four). A cancel or a failure still stops the rest.
+- **Time estimate** follows the new speeds.
+- Evidence (Claude cloud sandbox, 4 cores): the same film rendered in 4:01, about 16 minutes before; six frames across it compared by eye and by number match the old film (mean difference 1.1 to 1.9 of 255, grain included). On a fine test pattern reduced from 4K, false contrast fell from 84 to 0.5 (0.64 with a reference filter). 12 new tests. A Mac and a client film: `NOT_RUN`.
+
 ## 0.9.0 (2026-12-23)
 
 Owner request 2026-12-23 (develop editing). Trigger: turning a wide edit into 9:16 meant typing a crop for every shot by hand.

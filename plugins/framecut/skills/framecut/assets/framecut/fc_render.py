@@ -9,12 +9,14 @@ import re
 import shutil
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
 from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
 from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
+from fc_effects import moves
 from fc_captions import ass_document, caption_font_warnings, project_captions, sidecars
 
 
@@ -195,7 +197,28 @@ def video_clip(root, asset, event, d, fps, cache, alpha=False):
                        lambda out: encode_clip(root, asset, event, d, fps, out, cache.timeout, alpha))
 
 
-def base_picture(root, project, seq, d, cache):
+def picture_workers():
+    """Pictures made side by side. Each uses a decoder, Pillow and an encoder, so about half the cores."""
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def pictures(root, project, seq, d, cache):
+    """Every clip and overlay as a finished picture, by event ID."""
+    fps, work = ratio(seq["fps"]), {}
+    for clip in seq["clips"]:
+        work[clip["id"]] = (root, project["assets"][clip["asset"]], clip, d, fps, cache)
+    for e in seq.get("overlays", []):
+        size = {k: max(2, round(d[k] * e["rect"][i] / 2) * 2) for i, k in ((2, "width"), (3, "height"))}
+        work[e["id"]] = (root, project["assets"][e["asset"]], e, {**d, **size}, fps, cache, e.get("alpha") == "straight")
+    pool = ThreadPoolExecutor(picture_workers())
+    try:
+        running = {name: pool.submit(video_clip, *args) for name, args in work.items()}
+        return {name: job.result() for name, job in running.items()}
+    finally:
+        pool.shutdown(cancel_futures=True)       # after a failure or a cancel nothing new starts
+
+
+def base_picture(root, project, seq, d, cache, ready):
     fps = ratio(seq["fps"])
     items, end = [], 0
     def blank(length):
@@ -205,7 +228,7 @@ def base_picture(root, project, seq, d, cache):
     for clip in seq["clips"]:
         if clip["start"] > end:
             items.append((blank(clip["start"]-end), end, clip["start"]-end, 0, "fade"))
-        items.append((video_clip(root, project["assets"][clip["asset"]], clip, d, fps, cache), clip["start"], clip["duration"], clip.get("transition", 0),
+        items.append((ready[clip["id"]], clip["start"], clip["duration"], clip.get("transition", 0),
                       TRANSITION_STYLES[clip.get("transition_style", "dissolve")] or clip["transition_style"]))
         end = clip["start"] + clip["duration"]
     if end < seq["duration"]:
@@ -578,7 +601,7 @@ def disk_preflight(root, seq, d, max_disk_mb, assets=None):
 # stills) about 0.03 s per delivery megapixel-frame. "typical_seconds" uses these figures; each step's time budget is
 # BUDGET_FACTOR times its own typical time, at least 600 s, so a slower computer still finishes, while a hung step is
 # stopped by the stall watchdog (fc_media.STALL_SECONDS) long before its budget ends.
-SECONDS_PER_MEGAPIXEL_FRAME = {"clip_stage": 0.056, "assembly": 0.008, "preview": 0.006, "final": 0.012, "verify": 0.004, "stills": 0.003}
+SECONDS_PER_MEGAPIXEL_FRAME = {"clip_stage": 0.056, "still_stage": 0.012, "assembly": 0.008, "preview": 0.006, "final": 0.012, "verify": 0.004, "stills": 0.003}
 BUDGET_FACTOR = 8
 MIN_STEP_SECONDS, MAX_STEP_SECONDS = 600, 7200
 JOB_THRESHOLD_SECONDS = 300  # longer renders start as a background job: host shells often stop a command after ten minutes
@@ -594,23 +617,29 @@ def estimate_render_time(seq, d, mode="preview", assets=None):
     def source_mp(event):
         probe = (assets.get(event.get("asset")) or {}).get("probe", {})
         return probe.get("width", d["width"]) * probe.get("height", d["height"]) / 1e6
+
+    def rate(event):
+        """A still is computed again only where it changes; one with moving grain changes on every frame."""
+        still = (assets.get(event.get("asset")) or {}).get("probe", {}).get("kind") == "image"
+        return k["still_stage" if still and not moves(event.get("effects") or []) else "clip_stage"]
     steps = []
     for event in seq.get("clips", []):
-        steps.append((f"picture:{event['id']}", event["duration"] * (source_mp(event) + out_mp) * k["clip_stage"]))
+        steps.append((f"picture:{event['id']}", event["duration"] * (source_mp(event) + out_mp) * rate(event)))
     for event in seq.get("overlays", []):
         area = out_mp * event["rect"][2] * event["rect"][3]
-        steps.append((f"overlay:{event['id']}", event["duration"] * (source_mp(event) + area) * k["clip_stage"]))
+        steps.append((f"overlay:{event['id']}", event["duration"] * (source_mp(event) + area) * rate(event)))
     if len(seq.get("clips", [])) != 1:
         steps.append(("assembly", frames * out_mp * k["assembly"]))
     steps.append(("encode", frames * out_mp * k["final" if mode == "final" else "preview"]))
     steps += [(f"verify:{n}", frames * out_mp * k["verify"]) for n in ("frames", "errors", "loudness")]
     steps.append(("review_stills", frames * out_mp * k["stills"]))
-    typical = sum(seconds for _, seconds in steps)
+    side_by_side = sum(seconds for name, seconds in steps if name.startswith(("picture:", "overlay:")))
+    typical = sum(seconds for _, seconds in steps) - side_by_side * (1 - 1 / picture_workers())
     longest = max(steps, key=lambda s: s[1])
     budget = int(min(MAX_STEP_SECONDS, max(MIN_STEP_SECONDS, math.ceil(longest[1] * BUDGET_FACTOR))))
     return {"typical_seconds": round(typical), "longest_step": longest[0], "longest_step_seconds": round(longest[1], 1),
             "step_timeout_seconds": budget, "stall_seconds": STALL_SECONDS, "background_job_recommended": typical > JOB_THRESHOLD_SECONDS,
-            "basis": "Measured 2026-12-14 in the Claude cloud sandbox; cached stages are not subtracted, and footage or a "
+            "basis": "Measured 2026-12-14 and 2026-12-23 in the Claude cloud sandbox; pictures are made side by side; cached stages are not subtracted, and footage or a "
                      "computer slower than that can take several times longer. The step budget covers it; a hung step is "
                      "stopped after stall_seconds without progress."}
 
@@ -666,16 +695,12 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             timing["stages"][label] = round(time.monotonic() - since, 3)
             return time.monotonic()
         mark = started
-        picture = base_picture(root, project, seq, d, cache)
+        ready = pictures(root, project, seq, d, cache)
+        picture = base_picture(root, project, seq, d, cache, ready)
         mark = timed("picture", mark)
         audio = soundtrack(root, project, seq, d, cache)
         mark = timed("audio", mark)
-        layers = []
-        for e in seq.get("overlays", []):
-            layer_d = dict(d)
-            layer_d["width"] = max(2, round(d["width"] * e["rect"][2] / 2) * 2)
-            layer_d["height"] = max(2, round(d["height"] * e["rect"][3] / 2) * 2)
-            layers.append((e, video_clip(root, project["assets"][e["asset"]], e, layer_d, ratio(seq["fps"]), cache, e.get("alpha") == "straight")))
+        layers = [(e, ready[e["id"]]) for e in seq.get("overlays", [])]
         require(sum(p.stat().st_size for p in cache.root.rglob('*') if p.is_file()) <= max_disk_mb * 1024**2,
                 "Cache exceeds render disk budget; retain accepted artifacts and explicitly clear unused cache", "resource_limit")
         output.parent.mkdir(parents=True, exist_ok=True)

@@ -12,6 +12,8 @@ from fc_core import (FrameCutError, atomic_json, confined, fingerprint, identifi
 
 _CURRENT = None
 _LAST_WRITE = 0.0
+_STATE = threading.Lock()    # pictures are made side by side; the state file has one writer at a time
+_OWNER = None                # the thread whose stage is shown; frame counts of the others would jump about
 
 
 def process_token(pid):
@@ -32,9 +34,14 @@ def active():
 
 
 def checkpoint(stage=None, frame=None, total=None, force=False, unit='frames'):
-    global _LAST_WRITE
     if _CURRENT is None:
         return
+    with _STATE:
+        record(stage, frame, total, force, unit)
+
+
+def record(stage, frame, total, force, unit):
+    global _LAST_WRITE, _OWNER
     directory, state = _CURRENT
     if (directory/'cancel.json').exists():
         raise FrameCutError('cancelled', 'Job cancelled; no incomplete final is published')
@@ -42,8 +49,11 @@ def checkpoint(stage=None, frame=None, total=None, force=False, unit='frames'):
     if not force and stage is None and now-_LAST_WRITE < .5:
         return
     if stage is not None:
+        _OWNER = threading.get_ident()
         state['stage'] = stage
         for key in ('frame', 'total_frames', 'processed', 'total', 'progress_unit'): state.pop(key, None)
+    if _OWNER != threading.get_ident():
+        frame = total = None
     if frame is not None:
         state['processed'] = frame
         state['progress_unit'] = unit
