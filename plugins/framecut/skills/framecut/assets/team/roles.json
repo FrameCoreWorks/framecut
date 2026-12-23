@@ -1,0 +1,135 @@
+{
+ "schema": "framecore-team/1",
+ "plugin": "framecut",
+ "roles": [
+  {
+   "id": "researcher",
+   "title": "Researcher",
+   "title_pl": "Researcher",
+   "department": "client",
+   "does": "Finds out who the artist, song, brand or person in the footage is and says where each fact comes from",
+   "owner": "framecut",
+   "hands_in": "artist card with sources",
+   "read": ["framecut/references/artist-and-song-research.md"]
+  },
+  {
+   "id": "footage-logger",
+   "title": "Assistant editor",
+   "title_pl": "Asystent montażu",
+   "department": "post",
+   "does": "Watches the assigned recordings on contact sheets, reads their transcript and writes down the usable moments with source times, best takes and faults",
+   "owner": "framecut",
+   "hands_in": "source log of the assigned recordings",
+   "read": ["framecut/references/run-the-edit.md", "framecut/references/editor-craft.md"]
+  },
+  {
+   "id": "editor",
+   "title": "Editor",
+   "title_pl": "Montażysta",
+   "department": "post",
+   "does": "Finds the film in the footage: what drives it, the selects, the structure and the rhythm",
+   "owner": "framecut",
+   "hands_in": "a shot list for plan-assembly with one sentence on what the viewer will feel",
+   "read": ["framecut/references/editor-craft.md", "framecut/references/edit-ideas.md"]
+  },
+  {
+   "id": "music-editor",
+   "title": "Music video editor",
+   "title_pl": "Montażysta teledysków",
+   "department": "post",
+   "does": "Builds the picture on the map of the song: sections, bars, accents and the moments left alone",
+   "owner": "framecut",
+   "hands_in": "a shot list in bars and beats",
+   "read": ["framecut/references/music-video-editing.md", "framecut/references/editor-craft.md"]
+  },
+  {
+   "id": "colourist",
+   "title": "Colourist",
+   "title_pl": "Kolorysta",
+   "department": "post",
+   "does": "Measures the shots, matches the ones of a scene and proposes one look for the whole film",
+   "owner": "framecut",
+   "hands_in": "operations for the colour pass and a sheet before and after",
+   "read": ["framecut/references/editor-craft.md", "framecut/references/one-film-several-engines.md"]
+  },
+  {
+   "id": "captioner",
+   "title": "Captions and subtitles",
+   "title_pl": "Autor napisów",
+   "department": "post",
+   "does": "Corrects, divides, times and sets captions people can read without sound",
+   "owner": "framecut",
+   "hands_in": "SRT and caption settings",
+   "read": ["framecut/captions/CAPTIONS.md", "framecut/references/readability-defaults.md"]
+  },
+  {
+   "id": "motion-designer",
+   "title": "Motion designer",
+   "title_pl": "Motion designer",
+   "department": "post",
+   "does": "Animates type, logos, data and graphics from code, on the look card of the film",
+   "owner": "plugin:framemotion",
+   "hands_in": "motion piece at the exact length and frame rate"
+  },
+  {
+   "id": "mixer",
+   "title": "Mixing engineer",
+   "title_pl": "Realizator dźwięku",
+   "department": "post",
+   "does": "Balances voice, music and effects and measures loudness",
+   "owner": "plugin:toolbox",
+   "hands_in": "measured mix"
+  },
+  {
+   "id": "cold-viewer",
+   "title": "Cold viewer",
+   "title_pl": "Zimny widz",
+   "department": "control",
+   "does": "Sees only the finished thing, knows nothing about the intention and says what they understood",
+   "owner": "framecut",
+   "hands_in": "plain reaction"
+  },
+  {
+   "id": "quality-reviewer",
+   "title": "Quality reviewer",
+   "title_pl": "Kontrola jakości",
+   "department": "control",
+   "does": "Checks the exported file against the brief, the accepted storyboard and the exact words, and names the smallest repair",
+   "owner": "framecut",
+   "hands_in": "accept or one repair",
+   "read": ["framecut/references/editor-craft.md", "framecut/references/run-the-edit.md"]
+  }
+ ],
+ "rooms": {
+  "log": {
+   "title": "Logging room",
+   "when": "Several long recordings have to be watched before the edit",
+   "waves": [["footage-logger", "footage-logger", "footage-logger"]],
+   "note": "Each assistant gets different recordings and one log file. The lead runs analyze first, reads all logs and opens the best moments personally."
+  },
+  "ideas": {
+   "title": "Three cuts",
+   "when": "The footage could become different films and none is chosen",
+   "waves": [["editor", "editor", "editor"], ["cold-viewer"]],
+   "note": "The editors get the same source log and do not see each other's work; each brief names a different thing that drives the film. The cold viewer gets a blind pack."
+  },
+  "music-video": {
+   "title": "Music video cut",
+   "when": "A song and footage are given",
+   "waves": [["researcher", "footage-logger"], ["music-editor", "music-editor"], ["cold-viewer"]],
+   "note": "The song is measured once by the lead and shared. Each editor writes one shot list."
+  },
+  "finish": {
+   "title": "Finishing",
+   "when": "The picture is locked and the film needs colour, captions and designed pieces",
+   "waves": [["colourist", "captioner", "motion-designer"], ["quality-reviewer"]],
+   "note": "Nobody but the lead changes the project: the others hand in operations and files, and the lead applies them one after another."
+  },
+  "review": {
+   "title": "Second opinion",
+   "when": "A cut or a finished film needs fresh eyes",
+   "waves": [["cold-viewer", "quality-reviewer"]],
+   "note": "Neither of them made the film. The cold viewer gets only the picture sheets or the file, without explanation."
+  }
+ }
+}

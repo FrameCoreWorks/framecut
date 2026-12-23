@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 (2026-12-23)
+
+Owner request 2026-12-23: one project passport for all plugins, and a team of agents that works only on an explicit wish.
+
+- **Project passport:** FrameCut looks for `framecore-passport.json` in the project's folder and above it before the first question. The look card, the exact titles and the idea come from it, colours picked from the footage go back into it, and a field the user locked changes only on the user's words. Working alone, FrameCut starts the file itself when a job goes on.
+- **Team mode, off by default:** one agent does everything unless the user asks for several. Then a crew card with who, what and how many, and the cost, waits for a yes. FrameCut brings ten roles, among them assistant editor, editor, music video editor, colourist and captions, and five small rooms (logging, three cuts, music video, finishing, second opinion). One agent always holds the timeline. The welcome says it in one sentence.
+- `passport.py` and `team.py` are copies of Creative Studio's files, held by hash; the guide is [passport and team](skills/framecut/references/passport-and-team.md).
+- Evidence (headless Claude Code in an empty configuration, one run each): with a passport beside the footage, the look card, the idea and the exact end line came from it and the locked parts stayed; asked for several agents, FrameCut showed the crew, the cost of about four times the tokens and waited, starting nobody; a large job without that wish was done by one agent. 7 new tests. A team really at work, a passport passed on from FrameMotion, other hosts: `NOT_RUN`.
+
 ## 0.10.0 (2026-12-23)
 
 Owner request 2026-12-23 (develop editing). Trigger: a 31-second trial film with a grade, grain and 14 graphics took about a quarter of an hour to render, and 4K footage in a 1080 film showed false patterns in fine detail.

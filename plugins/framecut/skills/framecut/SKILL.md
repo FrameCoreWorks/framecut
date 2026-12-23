@@ -25,7 +25,7 @@ I can do:
 - 9:16 reels and 16:9 films from one recording.
 - EDL and OTIO export for an editor.
 
-Before the final render I show the storyboard for your approval.
+Before the final render I show the storyboard for your approval. I work as one agent; if you want several at once, each with its own role, say "team mode" (it uses several times the tokens).
 
 Examples:
 1. "Cut 60 s of highlights from the interview"
@@ -42,7 +42,7 @@ Every job walks this path; a small job skips steps, never the order. Open the pa
 
 | Step | Do | Finished when | Page |
 | --- | --- | --- | --- |
-| 1 Understand | Read the material and the message; ask one question only if a wrong guess would be expensive | result, viewer, length and format are known or assumed aloud | [brief](references/standalone-brief.md) |
+| 1 Understand | Read the passport, the material and the message; ask one question only if a wrong guess would be expensive | result, viewer, length and format are known or assumed aloud | [brief](references/standalone-brief.md) |
 | 2 Research | A song, artist, brand or show in the job: look them up first | the artist card is in the answer | [artist and song](references/artist-and-song-research.md) |
 | 3 Look and listen | `analyze`, `beats`, `read-speech` | a source log with the best moments and what is missing | [run the edit](references/run-the-edit.md#look-at-the-material) |
 | 4 Idea | Bring directions, or choose when the choice is yours | one sentence says what the viewer will feel or know | [edit ideas](references/edit-ideas.md) |
@@ -51,6 +51,12 @@ Every job walks this path; a small job skips steps, never the order. Open the pa
 | 7 Storyboard | Show the whole film in stills | the user accepted it: picture lock | [storyboard](references/storyboard-and-acceptance.md) |
 | 8 Finish | Sound, then `check-colour`, `grade` and `grain`, then captions | each layer checked on frames before the next | [layered work](references/layered-work.md) |
 | 9 Deliver | `render --mode final`, `verify`, `qa-frames`, `review` | every sheet was looked at; what nobody heard is said | [render and review](references/run-the-edit.md#render-and-review) |
+
+## Project passport and team mode
+
+**Read the passport first.** Before the first question of any job look for `framecore-passport.json` in the project's folder and up to four folders above it (`python3 assets/passport/passport.py show`, path from this skill). What it answers is neither asked nor designed again: its `look` and `sound` fill the look card, exact titles and the end card come from `copy`, the idea stands. Colours you pick from a frame go into it. A field the user locked changes only on the user's words. No file and the work goes on after the first answer (a chosen direction, designed pieces, several films): start one with `init` and say so in one line; not for a trim or a question.
+
+**One agent is the default.** Never start helpers on your own because a job looks big. A team of agents works only when the user asks for it in plain words ("team mode", "tryb zespołu", "use several agents"): first show the crew card (who, what each hands in, how many run, about four times the tokens for one round and more for a whole film) and wait for yes; three to five at once; you alone talk to the user, change the passport and apply edits; each helper writes its own file; "one agent" ends it at any time. Without a tool for helpers say so and play the roles in turn. Roles, rooms and briefs: `assets/team/team.py`, [passport and team](references/passport-and-team.md#one-agent-or-a-team).
 
 ## With or without Creative Studio
 
