@@ -91,6 +91,20 @@ class Reading(unittest.TestCase):
         self.assertEqual(len(r["takes"]), 1)
         self.assertFalse(r["takes"][0]["meaning_differs"])
 
+    def test_takes_are_put_side_by_side_and_the_cleanest_whole_one_is_heard_first(self):
+        r = read_speech(analysis(talk("Um we roast every, um, bean by hand.", 1.0, "We roast every bean by hand.", 1.0, "We roast every bean")))
+        take = r["takes"][0]
+        rows = {row["sentence"]: row for row in take["compare"]}
+        self.assertEqual((rows["s001"]["fillers"], rows["s002"]["fillers"], rows["s003"]["whole"]), (2, 0, False))
+        self.assertEqual(take["hear_first"], "s002")
+        text = sheet(r)
+        self.assertIn("s001: ", text)
+        self.assertEqual(text.count("hear this one first"), 1)
+
+    def test_between_equal_takes_the_later_one_is_heard_first(self):
+        r = read_speech(analysis(talk("We roast every bean by hand.", 1.0, "We roast every bean by hand.")))
+        self.assertEqual(r["takes"][0]["hear_first"], "s002")
+
     def test_a_refrain_word_is_not_a_take(self):
         r = read_speech(analysis(talk("Yes.", 1.0, "Yes.", 1.0, "Thank you.", 1.0, "Thank you.")))
         self.assertEqual(r["takes"], [])

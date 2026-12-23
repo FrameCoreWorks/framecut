@@ -89,7 +89,8 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
     filters += [f'fps=fps={fps}:start_time=0', f'scale={width}:{height}', 'setsar=1',
                 f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={event["duration"]}', 'format=rgba']
     if frame is not None:
-        filters += [f"select='eq(n,{frame})'"]
+        # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.
+        filters += [f"select='eq(n,{0 if asset['kind'] == 'image' else frame})'"]
     args += ['-map', f'0:{asset["probe"]["video_index"]}', '-an', '-vf', ','.join(filters), '-fps_mode', 'passthrough',
              '-frames:v', str(event['duration'] if frame is None else 1)]
     return args + (['-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'] if output is None else ['-threads', '1', str(output)])
