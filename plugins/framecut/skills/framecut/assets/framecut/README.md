@@ -40,7 +40,7 @@ Numbers above illustrate revision increments; always read the actual revision. O
 
 `transcribe --word-times`, and `import-transcript` for a transcript whose `timing` is `asr_word`, move word edges beside a pause onto the measured sound, because a recogniser hands out time without gaps; edges inside running speech stay estimates. Words placed after the end of the file are cut to it or left out, with a note in `limitations`.
 
-`read-speech --asset camera --out speech.json` needs no revision and writes `speech.json` plus `speech.txt`, the sheet to read: one numbered line a sentence with source times, speaker, pauses inside and before it, and marks for unfinished lines, lines that lean on the one before, takes of the same line (with the words that differ) and `keep` words (negations, numbers, limits). `fillers` say whether both sides leave room for a clean cut; `repeats` are doubled words. Word lists cover English and Polish; other languages get the structure and a warning.
+`read-speech --asset camera --out speech.json` needs no revision and writes `speech.json` plus `speech.txt`, the sheet to read: one numbered line a sentence with source times, speaker, pauses inside and before it, and marks for unfinished lines, lines that lean on the one before, takes of the same line (with the words that differ, and length, pace, fillers and pauses side by side) and `keep` words (negations, numbers, limits). `fillers` say whether both sides leave room for a clean cut; `repeats` are doubled words. Word lists cover English and Polish; other languages get the structure and a warning.
 
 `check-speech --sequence main --out check.json` reads the heard clips and sound events of a sequence back as text (`heard`, `|` at each join) and lists `findings`: `meaning_word_removed`, `sentence_shortened`, `sentences_spliced`, `thought_cut_off`, `starts_without_context`, `answer_under_another_question`, `cut_inside_word`. It needs word times. Findings are places to read and hear; no finding is not proof that the meaning survived.
 
@@ -184,6 +184,14 @@ python3 framecut.py check-colour project.json --sequence main --match c16 --shot
 ```
 
 Three frames of every base shot, as delivered, give its brightness, the colour of what is nearly grey, and its saturation. `near_misses` are neighbours between one and three times the working limits (a third of a stop, 5 of 255 in balance); larger differences are counted as `clear_changes`. `--match` solves a `grade` for each named shot by applying the real effect and measuring again, writes it after the shot's own corrections and before its grain, and skips a shot that is clearly another place or time. Without anything near grey in a shot its colour balance is left alone. The numbers point; the sheet decides.
+
+### What is written, against the picture behind it
+
+```bash
+python3 framecut.py check-legibility project.json --deliverable reel --out legibility.json --sheet legibility.jpg
+```
+
+Captions, native titles and transparent overlays are measured on composed frames: one in every stretch where neither the shot nor the writing changes, and at the quarter points of each piece (at most 80, `frames_left_out` counts the rest). A place is reported when more than 40 % of what is drawn there differs by less than 3:1 in brightness from what is right beside it, shadow included; letters with their own outline count as readable. Colour alone does not count, so a white arrow on an orange glow over a pale sky is reported although the eye finds it. It does not know faces, meaning or words inside an opaque plate.
 
 ### Another shape of the same edit
 

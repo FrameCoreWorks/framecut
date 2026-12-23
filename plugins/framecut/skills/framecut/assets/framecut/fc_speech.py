@@ -159,6 +159,25 @@ def _takes(sentences, language):
     return takes
 
 
+def _compare_takes(takes, sentences, fillers, repeats):
+    """What can be counted about each take, and which one to hear first: whole, then the cleanest, then the later one."""
+    index = {s["id"]: i for i, s in enumerate(sentences)}
+    for take in takes:
+        rows = []
+        for name in take["sentences"]:
+            i = index[name]
+            s, words = sentences[i], set(sentences[i]["words"])
+            after = sentences[i + 1]["start"] - s["end"] if i + 1 < len(sentences) else None
+            seconds = s["end"] - s["start"]
+            rows.append({"sentence": name, "seconds": round(seconds, 2), "words_per_minute": round(len(s["text"].split()) / seconds * 60) if seconds > 0 else None,
+                         "fillers": sum(f["word"] in words for f in fillers), "repeats": sum(words.issuperset(x["words"]) for x in repeats),
+                         "long_pauses": len(s["pauses_inside"]), "whole": not s["unfinished"],
+                         "room": all(gap is None or gap >= CLEAN_GAP for gap in (s["pause_before"], after))})
+        best = max(range(len(rows)), key=lambda n: (rows[n]["whole"], -(rows[n]["fillers"] + rows[n]["repeats"] + rows[n]["long_pauses"]), rows[n]["room"], n))
+        take["compare"], take["hear_first"] = rows, rows[best]["sentence"]
+    return takes
+
+
 def read_speech(analysis):
     language = _language(analysis)
     units, has_words = _units(analysis)
@@ -188,7 +207,7 @@ def read_speech(analysis):
     whole = " " + " ".join(_bare(t).casefold() for s in sentences for t in s["text"].split()) + " "
     habits = {h: n for h in HABITS.get(language, ()) if (n := len(re.findall(rf"(?<= ){re.escape(h)}(?= )", whole))) >= 3}
     spoken = sum(s["end"] - s["start"] for s in sentences)
-    return {"language": language, "word_times": has_words, "texts": {u["id"]: u["text"].strip() for u in units}, "sentences": sentences, "takes": _takes(sentences, language), "fillers": fillers,
+    return {"language": language, "word_times": has_words, "texts": {u["id"]: u["text"].strip() for u in units}, "sentences": sentences, "takes": _compare_takes(_takes(sentences, language), sentences, fillers, repeats), "fillers": fillers,
             "repeats": repeats, "habits": habits, "words_per_minute": round(tokens / spoken * 60) if spoken > 0 else None, "warnings": warnings,
             "review": "Text and times only. Listen before choosing a take: the last one is not always the best, and similar lines can be a deliberate list."}
 
@@ -221,6 +240,10 @@ def sheet(reading):
         lines.append(f"{s['id']}  {_clock(s['start'])}-{_clock(s['end'])}  {who}{_with_pauses(s, reading['texts'])}" + (f"  [{'; '.join(marks)}]" if marks else ""))
     for t in reading["takes"]:
         lines.append(f"take {t['id']}: {', '.join(t['sentences'])}" + ("  MEANING DIFFERS" if t["meaning_differs"] else ""))
+        for row in t["compare"]:
+            counted = [f"{row[k]} {k.replace('_', ' ')}" for k in ("fillers", "repeats", "long_pauses") if row[k]]
+            facts = [f"{row['seconds']:.1f} s", f"{row['words_per_minute']} words a minute", *counted] + ([] if row["whole"] else ["unfinished"]) + ([] if row["room"] else ["no room for a clean cut"])
+            lines.append(f"  {row['sentence']}: {', '.join(facts)}" + ("  <- hear this one first" if row["sentence"] == t["hear_first"] else ""))
         for d in t["differences"]:
             if d["only_first"] or d["only_this"]:
                 lines.append(f"  {d['first']} has [{' '.join(d['only_first'])}], {d['this']} has [{' '.join(d['only_this'])}]")

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 (2026-12-23)
+
+Owner request 2026-12-23 (compare with similar plugins and take over what is good). Trigger: small white labels in a trial film sank into bright shots, and nothing but a careful eye found them.
+
+- **`check-legibility`** (`fc_legibility.py`): composes the frames of a deliverable and measures captions, titles and transparent graphics against the picture right beside each stroke, shadow and outline included. It names what is weak, when and where, and draws the places on a sheet. Brightness only; faces and meaning stay with the reviewer.
+- **Takes side by side:** `read-speech` counts length, pace, fillers, repeats and long pauses of every take of a line and says which one to hear first.
+- A frame of a still image is read at once, also late in a long shot; sheets with stills come faster.
+- Guidance for log footage without a tag and pictures lying on their side.
+- Evidence (Claude cloud sandbox): on the trial film, 53 frames in 42 seconds gave 8 places; read by eye, they were small labels, a thin line and one title edge that are hard to read, and one marker that stands out by colour alone; the large titles were not named. 11 new tests. People on screen, a client film, a Mac: `NOT_RUN`.
+
 ## 0.11.0 (2026-12-23)
 
 Owner request 2026-12-23: one project passport for all plugins, and a team of agents that works only on an explicit wish.

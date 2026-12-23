@@ -188,7 +188,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -197,7 +197,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -229,6 +229,9 @@ def main(argv=None):
         if name == "check-edit":
             q.add_argument("--format", choices=("short", "long"), help="What the lengths are measured against (default: short up to 90 seconds)")
             q.add_argument("--sheet", help="New project-relative .jpg: both sides of every join side by side")
+        if name == "check-legibility":
+            q.add_argument("--deliverable", required=True)
+            q.add_argument("--sheet", help="New project-relative .jpg: every weak place with the picture around it")
         if name == "plan-reframe":
             q.add_argument("--deliverable", required=True, help="The deliverable whose shape the shots should fill")
             q.add_argument("--fix", action="append", default=[], help="CLIP=CENTRE or CLIP=START:END, 0 (left or top) to 1; repeat for each shot the sheet shows wrong")
@@ -406,6 +409,13 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), result)
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet}
+            elif cmd == "check-legibility":
+                from fc_legibility import check_legibility
+                target = confined_output(root, args.sheet) if args.sheet else None
+                require(target is None or (target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists()), "--sheet needs a new .jpg or .png path")
+                result = check_legibility(project, root, args.deliverable, target)
+                atomic_json(confined_output(root, args.out), result)
+                result = {**result, "path": args.out}
             elif cmd == "check-colour":
                 from fc_colour import check_colour
                 target = confined_output(root, args.sheet) if args.sheet else None

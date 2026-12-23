@@ -20,6 +20,8 @@ ffprobe -v error -select_streams v:0 \
 | `color_transfer` | `arib-std-b67` (HLG) or `smpte2084` (PQ): HDR. iPhone HDR is 10-bit HEVC with an HLG base layer and BT.2020 primaries (same source) | Tone-map to Rec.709 SDR before any graphics |
 | `color_transfer` empty or `unknown` | Untagged: players guess and colours shift between sources | Tag Rec.709 on the conformed file |
 | Frame rate differs between sources | 24 fps AI clips in a 25 or 30 fps edit judder | Choose the timeline rate (below) |
+| Flat, grey, low-contrast picture | Often a log recording (S-Log, C-Log, D-Log), and the file may not say so; the tags can still read Rec.709 | Ask which camera and profile it was. Convert with the maker's own transform for that profile before `ingest`; do not guess by raising contrast |
+| Picture lies on its side though no rotation is reported | The camera was held sideways without its sensor noticing | Look at one frame of every source; turn it with `transpose` in the conform |
 | Rotation side data, odd `sample_aspect_ratio` | Picture turns or stretches on export | Bake rotation and `setsar=1` in the conform |
 | Audio sample rate not 48 kHz | Drift and resampling at mix | Resample to 48 kHz in the conform |
 
