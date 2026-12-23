@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.2 (2026-12-23)
+
+Trigger: the same fresh-eyes review. Every test run left `transcribe` aside for a recogniser that broke on the current audio library, and captions made with the smallest model can say the opposite of the speaker.
+
+- **Transcription first by its own command:** the skill says that `transcribe` needs PyWhisperCpp, installed in seconds, and not to look for another recogniser.
+- **The base model for captions, also in English:** on an 80-second public NASA interview the tiny model wrote "has" for "hasn't" and "slushy body" for "celestial body"; base had both right in 24 seconds instead of 16.
+- **An unknown asset is named** together with the assets the project has, instead of `KeyError`.
+
 ## 0.17.1 (2026-12-23)
 
 Trigger: a fresh-eyes review of 0.14.0 to 0.17.0 in an empty installation. Asked for a 25-second vertical reel from an interview, the assistant read this plugin and then wrote its own FFmpeg script and transcriber: the film was good, but none of the face, breath and jump checks ran and no project was left to correct.
