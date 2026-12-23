@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.17.0 (2026-12-23)
+
+Owner request 2026-12-23 (keep improving on your own). Trigger: `read-speech` compares takes of a line by words and pauses only, so a take with closed eyes or a soft face could be chosen unseen; and an interview shot with two cameras or a separate sound recorder could not be cut at all.
+
+- **`compare-takes`:** a row of close-ups for each take of a line, with a note where the face is softer, darker, missing, turned away, restless or cut by the edge of the frame. Takes come from `read-speech`, or are named by line or seconds, also across recordings.
+- **`sync-recordings`:** puts cameras and sound recorders of one moment on one clock by their sound, including two clocks that drift apart, and refuses recordings that do not belong together.
+- **`plan-cameras`:** another camera shows the named clips while one recording is heard throughout, so the change of camera cannot be heard.
+- Evidence for cameras: a public interview against a second copy made far, dull, echoing and 80 ppm fast: offset found within 1 ms, drift within 3 ppm; a different interview refused. In the finished test render the picture changed camera at the same moment and the sound stayed identical to the single-camera version. NOT_RUN: two real cameras on one set, recordings over ten minutes.
+- Evidence for takes: six pieces of a public NASA interview; the sheet showed a blink and a long look down that no measurement named, which is why it asks to be opened. Each measured flaw is tested on drawn faces. NOT_RUN: real repeated takes of one line, a client's film, a Mac.
+
 ## 0.16.0 (2026-12-23)
 
 Owner request 2026-12-23 (keep improving on your own). Trigger: cutting pauses out of one take leaves a jump at every cut; FrameCut told the editor to come closer but left the crop to be guessed.
