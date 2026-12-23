@@ -15,6 +15,8 @@ BINS = 32
 CELLS = 48              # the picture's height in grid cells: pieces of ink closer than a cell are read as one piece
 MOST_FRAMES = 80
 WRITTEN = 'captions and titles'
+ON_FACE = .03           # share of a face, brows to lip, that writing may touch before the face is called covered
+CHECKED_FACE = .06      # a face shorter than this share of the picture carries no expression to protect
 
 
 def _scale():
@@ -131,7 +133,26 @@ def look(project, root, plan, frame, timeout):
     return composed_frame(project, root, plan, frame, timeout), layers
 
 
-def check_legibility(project, root, deliverable, sheet=None, timeout=600):
+def on_faces(alpha, faces):
+    """What a layer covers of each face under it, from the brows to the lower lip: (box of the face in pixels, share of that part)."""
+    ink = alpha.point([255 * (a >= INK // 2) for a in range(256)])
+    size, found = alpha.size * 2, []
+    for face in faces:
+        x, y, w, h = face['box']
+        part = x, min(face['eyes'][1], face['mouth'][1]) - .12 * h, x + w, max(face['eyes'][1], face['mouth'][1]) + .1 * h
+        part = [max(0, min(side, round(v * side))) for v, side in zip(part, size)]
+        if h < CHECKED_FACE or part[2] <= part[0] or part[3] <= part[1]:
+            continue
+        share = ink.crop(part).histogram()[255] / ((part[2] - part[0]) * (part[3] - part[1]))
+        if share > ON_FACE:
+            found.append((tuple(round(v * side) for v, side in zip((x, y, x + w, y + h), size)), round(share, 2)))
+    return found
+
+
+def check_legibility(project, root, deliverable, sheet=None, timeout=600, python=None):
+    from fc_board import composed_frame
+    from fc_core import FrameCutError
+    from fc_faces import find_faces
     from PIL import ImageChops
     from fc_render import compile_project
     plan = compile_project(project, root, deliverable)
@@ -153,12 +174,23 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600):
             places, cells = weak_places(picture, alpha, covered)
             count += cells
             result += [(frame, name, place, picture.crop(around(place['box'], picture.size))) for place in places]
-        return result, count
+        bare = composed_frame(project, root, {**plan, 'ass': '', 'sequence': {**seq, 'overlays': [e for e in seq.get('overlays', []) if e.get('alpha') != 'straight']}}, frame, timeout)
+        return result, count, (frame, picture, layers, bare)
 
     with ThreadPoolExecutor(3) as pool:
-        for found, count in pool.map(one, frames):
+        composed = []
+        for found, count, parts in pool.map(one, frames):
             seen, cells = seen + found, cells + count
-    findings, views = [], []
+            composed.append(parts)
+    findings, views, limitations, covered = [], [], [], []
+    try:
+        for (frame, picture, layers, _), faces in zip(composed, find_faces([c[3] for c in composed], python, timeout)):
+            for name, alpha in layers.items():
+                covered += [(frame, name, *place, picture) for place in on_faces(alpha, faces)]
+    except FrameCutError as error:
+        if error.code != 'missing_capability':
+            raise
+        limitations.append(f'Whether writing covers a face was not checked. {error}')
     for frame, name, piece, view in seen:
         box = [round(v / s, 3) for v, s in zip(piece['box'], (d['width'], d['height']) * 2)]
         same = next((f for f in findings if f['layer'] == name and near(f['box'], box)), None)
@@ -172,12 +204,27 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600):
             continue
         findings.append({'layer': name, 'at_seconds': [at], 'box': box, 'contrast': piece['contrast'], 'share_lost': piece['lost']})
         views.append((at, name, piece, view))
+    for frame, name, box, share, picture in covered:
+        at = round(float(frame / fps), 2)
+        same = next((f for f in findings if f.get('covers') and f['layer'] == name), None)
+        if same:
+            same['at_seconds'].append(at)
+            if share <= same['share_covered']:
+                continue
+            same['share_covered'] = share
+        else:
+            findings.append({'layer': name, 'at_seconds': [at], 'covers': 'a face', 'share_covered': share, 'box': [round(v / s, 3) for v, s in zip(box, (d['width'], d['height']) * 2)]})
+        view = (at, name, {'covers': 'a face'}, picture.crop(around(box, picture.size)))
+        if same:
+            views[findings.index(same)] = view
+        else:
+            views.append(view)
     if sheet and views:
         draw(views, sheet)
     return {'schema': 'framecut-legibility/1', 'sequence': seq['id'], 'deliverable': deliverable, 'frames_measured': len(frames), 'frames_left_out': skipped,
-            'places_measured': cells, 'findings': findings, 'sheet_drawn': bool(sheet and views),
+            'places_measured': cells, 'findings': findings, 'sheet_drawn': bool(sheet and views), 'limitations': limitations,
             'reading': f'A place is reported when more than {round(LOST_SHARE * 100)}% of what is written there stands out by less than {WANTED:g}:1 from what is right beside it, shadow included; a letter with its own outline counts as readable. '
-                       'Words on their own opaque plate are measured only at the edge of the plate. It does not know what is important or whether a face is covered: look at the frames.'}
+                       'Words on their own opaque plate are measured only at the edge of the plate. A finding with `covers` is writing across somebody\'s eyes, nose or mouth: move it, make it smaller or change the crop. It does not know what else is important in the picture: look at the frames.'}
 
 
 def near(a, b):
@@ -200,7 +247,7 @@ def draw(views, path, width=640):
         view.thumbnail((width, 360))
         cell = Image.new('RGB', (width, view.height + 34), '#202020')
         cell.paste(view, (0, 34))
-        ImageDraw.Draw(cell).text((8, 10), f'{at:.2f} s   {name}   {piece["contrast"]}:1   {round(piece["lost"] * 100)}% lost', fill='#ffffff')
+        ImageDraw.Draw(cell).text((8, 10), f'{at:.2f} s   {name}   ' + (f'covers {piece["covers"]}' if 'covers' in piece else f'{piece["contrast"]}:1   {round(piece["lost"] * 100)}% lost'), fill='#ffffff')
         cells.append(cell)
     columns = [cells[0::2], cells[1::2]]
     sheet = Image.new('RGB', (width * 2 + 12, max(sum(c.height + 12 for c in column) for column in columns)), '#000000')

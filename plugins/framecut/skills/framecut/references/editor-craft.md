@@ -259,10 +259,10 @@ It has no LUTs, colour wheels, qualifiers, windows or scopes and no log transfor
 
 ## Another shape of the same film
 
-A second deliverable (9:16 beside 16:9) shares the edit; only the framing differs. `plan-reframe --deliverable vertical --sheet crops.jpg --ops-out ops.json` proposes a crop for every shot that has no framing yet: it follows detail, colour that stands out and movement, and travels only when the subject really crosses the picture in one direction.
+A second deliverable (9:16 beside 16:9) shares the edit; only the framing differs. `plan-reframe --deliverable vertical --sheet crops.jpg --ops-out ops.json` proposes a crop for every shot that has no framing yet. Where it sees a face, the crop is built around it: head whole, a little more room on the side a turned head looks to, two people together when they fit, and a travelling crop when the person walks across. Elsewhere it follows detail, colour that stands out and movement.
 
-1. Look at every row of the sheet. The measurement does not know who the shot is about: a bright vehicle in the foreground beats the person behind it. Put right what it got wrong with `--fix c16=0.7`, or `--fix c16=0.2:0.7` for a crop that travels.
-2. Rows marked LOOK have interest everywhere. A wide shot that lives from its width does not survive 9:16: pick a closer shot of the same moment, keep it whole with `contain` over a designed background, or give it more time.
+1. Look at every row of the sheet. Faces are found, meaning is not: it does not know which of two people is speaking, and in a shot without a face a bright vehicle beats the person seen from behind. Put right what it got wrong with `--fix c16=0.7`, or `--fix c16=0.2:0.7` for a crop that travels.
+2. Rows marked LOOK carry their reason in the result: two people who do not fit, a person who wanders out of a resting crop (split the shot there and run it again), a face too large or too small, or interest everywhere. A wide shot that lives from its width does not survive 9:16: pick a closer shot of the same moment, keep it whole with `contain` over a designed background, or give it more time.
 3. Leave room where a person looks or a thing moves. Keep faces in the upper middle, away from the interface and the captions.
 4. Apply the operations, then judge the joins of this version on the storyboard: eye-trace changes with the crop, so a cut that worked wide may now jump.
 

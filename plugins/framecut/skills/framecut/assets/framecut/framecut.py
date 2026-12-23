@@ -236,8 +236,10 @@ def main(argv=None):
         if name == "check-legibility":
             q.add_argument("--deliverable", required=True)
             q.add_argument("--sheet", help="New project-relative .jpg: every weak place with the picture around it")
+            q.add_argument("--python", help="Python with onnxruntime and numpy, for writing that covers a face (default: the one running FrameCut)")
         if name == "plan-reframe":
             q.add_argument("--deliverable", required=True, help="The deliverable whose shape the shots should fill")
+            q.add_argument("--python", help="Python with onnxruntime and numpy, for finding faces (default: the one running FrameCut)")
             q.add_argument("--fix", action="append", default=[], help="CLIP=CENTRE or CLIP=START:END, 0 (left or top) to 1; repeat for each shot the sheet shows wrong")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
             q.add_argument("--sheet", required=True, help="New project-relative .jpg: every shot with its crop drawn on the picture")
@@ -414,7 +416,7 @@ def main(argv=None):
                     except ValueError:
                         fixed[name] = []
                     require(1 <= len(fixed[name]) <= 2, "--fix needs CLIP=CENTRE or CLIP=START:END")
-                result = plan_reframe(project, args.deliverable, root, fixed, target)
+                result = plan_reframe(project, args.deliverable, root, fixed, target, python=args.python)
                 atomic_json(confined_output(root, args.out), result)
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet}
@@ -422,7 +424,7 @@ def main(argv=None):
                 from fc_legibility import check_legibility
                 target = confined_output(root, args.sheet) if args.sheet else None
                 require(target is None or (target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists()), "--sheet needs a new .jpg or .png path")
-                result = check_legibility(project, root, args.deliverable, target)
+                result = check_legibility(project, root, args.deliverable, target, python=args.python)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**result, "path": args.out}
             elif cmd == "check-colour":
