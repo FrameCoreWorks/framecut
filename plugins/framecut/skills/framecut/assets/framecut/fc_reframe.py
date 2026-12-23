@@ -17,6 +17,9 @@ TINY = .1           # a face shorter than this share of the picture is too small
 EYE_LINE = .38      # where the eyes sit in a crop that cuts the height
 LOOKS = 2.0         # pictures a second when looking for faces, and the most of them for one shot
 MOST_LOOKS = 60
+THIN = .04          # a black line along an edge of the recording is at most this share of it; more is a bar somebody put there
+BLACK = 14          # brightness (0 to 255) a black line stays under in every picture, however light the scene
+STEP = 8            # how much brighter the picture is right beside such a line
 CLEAR = 1.2         # the crop must hold this many times more of the interest than any crop would by chance
 
 
@@ -76,6 +79,33 @@ def choose(rows, width):
     if len(rows) > 2 and one_way and abs(travel) > MOVES * length and max(abs(s) for s in steps) < .7 * abs(travel) and gain > 1.1 * together[rest]:
         return places[0], places[-1], gain
     return rest, rest, together[rest]
+
+
+def black_edges(Image, pictures):
+    """Shares of the picture taken by black lines at its left, top, right and bottom edge, as old recordings and converted files have them.
+
+    A line is black in every picture and ends at once: a dark scene that fades towards its edge is not one."""
+    greys = [p.convert('L') for p in pictures]
+    result = []
+    T = Image.Transpose
+    for turns in ((T.TRANSPOSE,), (), (T.FLIP_LEFT_RIGHT, T.TRANSPOSE), (T.FLIP_TOP_BOTTOM,)):       # each edge in turn becomes the top one
+        rows = []
+        for view in greys:
+            for turn in turns:
+                view = view.transpose(turn)
+            deep = max(6, round(view.height * THIN) + 4)
+            strip = view.crop((0, 0, view.width, min(deep, view.height))).resize((16, min(deep, view.height)), Image.Resampling.BOX)
+            data = strip.tobytes()
+            rows.append([data[i:i + 16] for i in range(0, len(data), 16)])
+        depth = 0
+        while depth < len(rows[0]) and all(max(row[depth]) <= BLACK for row in rows):
+            depth += 1
+        mean = lambda row, at: sum(row[at]) / 16
+        jumps = [(mean(row, depth + 2) - mean(row, depth - 1), mean(row, depth + 3) - mean(row, depth + 2)) for row in rows] if depth and depth + 4 <= len(rows[0]) else []
+        sharp = any(jump >= STEP and abs(after) < jump / 2 for jump, after in jumps)
+        height = view.height
+        result.append((depth + 2) / height if depth and depth <= THIN * height and sharp else 0.0)
+    return result
 
 
 def around_faces(crowd, share, sideways):
@@ -162,8 +192,14 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
         start, length = span_seconds(project['assets'][clip['asset']], clip, fps)
         found = source_pictures(root, project['assets'][clip['asset']], start, length, min(LOOKS, MOST_LOOKS / max(.1, float(length))), timeout=timeout)
         return found[:1] if clip.get('freeze') else found
+    def for_edges(clip):
+        asset = project['assets'][clip['asset']]
+        start, length = span_seconds(asset, clip, fps)
+        full = source_pictures(root, asset, start, length, min(LOOKS, 3 / max(.1, float(length))), side=max(geometry(asset)), timeout=timeout)
+        return black_edges(Image, [p for _, p in full]) if full else [0.0] * 4
     with ThreadPoolExecutor(3) as pool:
         seen = dict(zip((c['id'] for c in todo), pool.map(look, todo)))
+        edges = dict(zip((c['id'] for c in todo), pool.map(for_edges, todo)))
         looked = list(pool.map(for_faces, [c for c in todo if c['id'] not in fixed]))
     crowds, limitations = {}, []
     try:
@@ -196,12 +232,22 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
         centre = lambda at: at + share / 2
         clear = held / share
         entry = {'id': clip['id'], 'centre': round(centre(first), 3), 'holds': round(min(1, held), 2), 'by_chance': round(share, 2)}
+        moving_line = None
         if first == last:
             at = round(min(1 - share, max(0, first)), 5)
-            framing[clip['id']] = {'fit': 'cover', 'crop': [at, 0, round(share, 5), 1] if sideways else [0, at, 1, round(share, 5)]}
+            crop = [at, 0, round(share, 5), 1] if sideways else [0, at, 1, round(share, 5)]
+            left, top, right, bottom = lines = edges[clip['id']]
+            if (sideways and (top or bottom)) or (not sideways and (left or right)) or crop[0] < left or crop[1] < top or crop[0] + crop[2] > 1 - right or crop[1] + crop[3] > 1 - bottom:
+                size = min((1 - left - right) / crop[2], (1 - top - bottom) / crop[3], 1)
+                wide, high = crop[2] * size, crop[3] * size
+                crop = [round(min(1 - right - wide, max(left, crop[0] + (crop[2] - wide) / 2)), 5), round(min(1 - bottom - high, max(top, crop[1] + (crop[3] - high) / 2)), 5), round(wide, 5), round(high, 5)]
+                entry['black_edge_cut'] = [name for name, line in zip(('left', 'top', 'right', 'bottom'), lines) if line]
+            framing[clip['id']] = {'fit': 'cover', 'crop': crop}
         else:
             # A travelling crop is the whole picture moved under the frame, in widths (or heights) of the delivery.
             entry['centre_at_end'] = round(centre(last), 3)
+            if any(edges[clip['id']][1::2] if sideways else edges[clip['id']][::2]):
+                moving_line = 'The recording has a thin black line along an edge and this moving crop shows it: scale the clip up a little (`scale` 1.02 to 1.05) and look at the edge.'
             at_x = lambda c: round(-(c - .5) / share, 5)
             end = clip['duration'] - 1
             framing[clip['id']] = {'fit': 'cover', 'crop': [0, 0, 1, 1], 'keyframes': {'x' if sideways else 'y': [
@@ -214,6 +260,8 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
             entry['fixed'] = True
         elif clear < CLEAR:
             entry['look'] = 'Interest is spread over the whole picture: this shot may not survive the crop. Fix the centre by eye, choose another shot, or keep it whole with `contain`.'
+        if moving_line:
+            entry['look'] = ' '.join(filter(None, (entry.get('look'), moving_line)))
         shots.append(entry)
         cells.append((clip['id'], pictures, sideways, share, first, last, 'look' in entry))
     order = [c['id'] for c in seq['clips']]

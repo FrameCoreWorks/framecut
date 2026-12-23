@@ -10,7 +10,7 @@ sys.path.insert(0, str(RUNTIME))
 from fc_board import preview_frame  # noqa: E402
 from fc_core import FrameCutError, apply_operations, validate  # noqa: E402
 from fc_media import ffmpeg, ingest  # noqa: E402
-from fc_reframe import choose, plan_reframe, windows  # noqa: E402
+from fc_reframe import black_edges, choose, plan_reframe, windows  # noqa: E402
 from framecut import project_init  # noqa: E402
 from PIL import Image  # noqa: E402
 
@@ -111,6 +111,29 @@ class Reframe(unittest.TestCase):
         project = self.applied(plan_reframe(self.project, 'tall', self.root))
         self.assertEqual(project['sequences'], self.project['sequences'])
         self.assertNotIn('framing', next(d for d in project['deliverables'] if d['id'] == 'wide'))
+
+    def test_a_thin_black_line_in_the_recording_stays_out_of_the_crop(self):
+        project = json.loads(json.dumps(self.project))
+        ffmpeg(['-i', str(self.root / 'right.mp4'), '-vf', 'drawbox=0:0:640:4:black:fill,drawbox=0:0:4:360:black:fill', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(self.root / 'lined.mp4')])
+        project['assets']['right'] = ingest(self.root, 'lined.mp4', 'right')
+        result = plan_reframe(project, 'tall', self.root)
+        self.assertEqual(self.shot(result, 'c-right')['black_edge_cut'], ['left', 'top'])
+        crop = result['operations'][0]['value']['framing']['c-right']['crop']
+        self.assertGreater(crop[1], 4 / 360)
+        self.assertLessEqual(crop[1] + crop[3], 1.00001)
+        self.assertAlmostEqual(crop[2] * 640 / (crop[3] * 360), 180 / 320, delta=.01)
+        self.assertNotIn('black_edge_cut', self.shot(plan_reframe(self.project, 'tall', self.root), 'c-right'))
+
+    def test_a_dark_scene_and_a_bar_are_not_a_thin_line(self):
+        fading = Image.linear_gradient('L').resize((320, 400)).convert('RGB')
+        barred = Image.new('RGB', (320, 400), '#808080'); barred.paste('#000000', (0, 0, 320, 60))
+        black = Image.new('RGB', (320, 400), '#000000')
+        for picture in (fading, barred, black):
+            self.assertEqual(black_edges(Image, [picture]), [0, 0, 0, 0])
+        lined = Image.new('RGB', (320, 400), '#808080'); lined.paste('#000000', (316, 0, 320, 400))
+        self.assertEqual([bool(v) for v in black_edges(Image, [lined])], [False, False, True, False])
+        night = Image.new('RGB', (320, 400), '#141414'); night.paste('#000000', (0, 0, 320, 4))
+        self.assertEqual([bool(v) for v in black_edges(Image, [night])], [False, True, False, False])
 
     def test_the_sheet_shows_every_proposed_shot(self):
         sheet = self.root / 'sheet.jpg'
