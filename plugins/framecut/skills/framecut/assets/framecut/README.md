@@ -231,6 +231,18 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 `--format short|long` replaces the default (short up to 90 s). The sheet shows the last picture before and the first after every join as delivered, with a ring where something moves; `joins` in the JSON holds the same as numbers (`difference`, `light_change`, `motion_before`, `motion_after`, `eye_travel` in frame widths). Pictures need Pillow; without it the rest still runs and `limitations` says so. At most 240 shots are compared as pictures. Shots inside one source file that the edit does not split are seen as one shot. No finding does not mean a good film ([check the cut as an editor](../../references/editor-craft.md#check-the-cut-as-an-editor)).
 
+### Alternatives and a blind look
+
+```bash
+python3 framecut.py compare-edits job/project.json --sequences main,alt --out checks/compare.json
+python3 framecut.py blind-pack job/project.json --items plans/blind.json --out checks/blind
+python3 framecut.py blind-result job/project.json --pack checks/blind --ballot checks/b1.json --ballot checks/b2.json --out checks/blind-result.json
+```
+
+`compare-edits` measures two or more sequences against each other: `shared_footage` (part of the shorter film that shows the same source seconds), `shared_order`, `same_opening`, `same_ending`, `same_music`, and a verdict per pair: `same_film`, `another_order` or `different_film`. `status` is `too_alike` when a pair is the same film or shares its first and last shot.
+
+`blind-pack` takes 2 to 6 `items`, each with an `id` and one of `text` (an idea), `sequence` (drawn as one picture per shot with times, sounds and on-screen text) or `file` (a video, picture or sound inside the project, copied without its metadata), an optional `intent`, and a `viewer` and `question` for all. `pack/` holds the lettered items and two ballots with opposite reading orders; `key.json` beside it holds names and intentions and stays with you. `blind-result` checks the answered ballots, puts the names back and prints what was understood beside what was intended. A winner needs both orders to agree. How to use them: [edit ideas](../../references/edit-ideas.md#4-the-blind-look).
+
 Known facts replace detection: `--bpm`, `--beats-per-bar`, `--downbeat-at` (seconds of any beat one). `--accents` adds each beat's 30-120 Hz energy relative to the median beat (`strong` lists beats at 1.5 and up: the kicks). `--click` writes a mono WAV of the song with a click on every beat, louder on the bar lines (or every `--accent-every` beats from beat number `--downbeat`), for checking by ear before cutting ([cutting to music](../../references/editor-craft.md#cutting-to-music)). Half and double tempo stay a matter of reading: check that the count feels right.
 
 ### Back-timed music and dense QA frames
