@@ -118,7 +118,7 @@ Every structural operation includes `sequence`, and all except `set_framing` inc
 
 An event's `keyframes` maps parameters to 1..128 ordered points, each `{ "frame": 0, "value": 1, "easing": "smooth" }`. Easing is `linear`, `smooth` (smoothstep) or `hold`; it belongs to the outgoing segment. Values hold outside the first/last point. The shared evaluator is used by stills and encoded frames. `keyframe_offset` preserves the original animation window after a trim/split; callers normally leave it to edit operations.
 
-Picture parameters: `x`/`y` are offsets in output-width/height units from the centered fit; `scale` is a factor, `rotation` is degrees clockwise, `opacity` is 0..1. `zoom` is 1..8 inside the crop, with normalized `pan_x`/`pan_y` selecting its position. `gain_db` is an additional audio envelope. Text supports position/scale/rotation/opacity; audio events support gain only. Explicit keyed text replaces its simple fade/pop animation. No automatic subject tracking is implied.
+Picture parameters: `x`/`y` are offsets in output-width/height units from the centered fit; `scale` is a factor, `rotation` is degrees clockwise, `opacity` is 0..1. `zoom` is 1..8 inside the crop, with normalized `pan_x`/`pan_y` selecting its position. `gain_db` is an additional audio envelope. Text supports position/scale/rotation/opacity; audio events support gain only. Explicit keyed text replaces its simple fade/pop animation. Subjects are not tracked; `plan-reframe` proposes one resting or travelling crop per shot, to be checked on its sheet.
 
 `deliverable.framing[event_id]` can override `crop`, `fit` and picture keyframe tracks. Crop is a normalized source rectangle; the variant's tracks override only matching event tracks. Source clocks, edit order, sound and captions remain shared. Native source decode is bounded to a 4096-pixel long side before these transforms; this is not a 16K-detail mastering path. POSIX uses cancellable bounded pipes; other hosts use a bounded file-backed fallback. Cross-platform runtime parity still requires host tests.
 
@@ -184,6 +184,14 @@ python3 framecut.py check-colour project.json --sequence main --match c16 --shot
 ```
 
 Three frames of every base shot, as delivered, give its brightness, the colour of what is nearly grey, and its saturation. `near_misses` are neighbours between one and three times the working limits (a third of a stop, 5 of 255 in balance); larger differences are counted as `clear_changes`. `--match` solves a `grade` for each named shot by applying the real effect and measuring again, writes it after the shot's own corrections and before its grain, and skips a shot that is clearly another place or time. Without anything near grey in a shot its colour balance is left alone. The numbers point; the sheet decides.
+
+### Another shape of the same edit
+
+```bash
+python3 framecut.py plan-reframe project.json --deliverable vertical --out reframe.json --ops-out reframe-ops.json --sheet crops.jpg [--fix c16=0.7]
+```
+
+For every base clip without its own framing the command writes a crop into that deliverable's `framing`: columns (or rows, when the delivery is wider than the source) are scored by detail, colour away from the common one and movement in five frames. `holds` is the share of that interest inside the crop, `by_chance` what any crop would hold; close together means `look`: the shot is spread out. A travelling crop becomes an `x` or `y` track and is proposed only for one-way movement over an eighth of the picture. `--fix ID=CENTRE` or `ID=START:END` replaces the proposal and may also reframe a clip that already has framing. The master edit and other deliverables stay as they are.
 
 ### Editor helpers: transitions, micro-fades, silence plans and beats
 

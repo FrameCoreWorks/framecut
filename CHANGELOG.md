@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-23
 
+- FrameCut 0.9.0: `plan-reframe` proposes and draws a crop for every shot when a wide edit is delivered in another shape.
 - FrameCut 0.8.0: one path in nine steps, a shorter skill page, and a guide for making footage and several motion engines read as one film.
 - FrameCut 0.7.0: a full grade and moving grain per shot, shots measured and matched to each other, whip and zoom transitions with motion blur.
 - FrameCut 0.6.0: automatic research on the artist, song and genre, edit ideas with parts to mix, a step aside, blind choices between rough cuts, and faster work from long recordings.

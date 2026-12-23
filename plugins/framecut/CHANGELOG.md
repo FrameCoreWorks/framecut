@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 (2026-12-23)
+
+Owner request 2026-12-23 (develop editing). Trigger: turning a wide edit into 9:16 meant typing a crop for every shot by hand.
+
+- **`plan-reframe`** (`fc_reframe.py`): for a deliverable in another shape it proposes a crop per shot from detail, colour that stands out and movement, lets the crop travel once when the subject crosses the picture, says when a shot is too spread out to survive, and draws every crop on a sheet. `--fix` corrects a shot; framing done by hand is left alone; the edit itself and other deliverables do not change.
+- **Editor craft:** [another shape of the same film](skills/framecut/references/editor-craft.md#another-shape-of-the-same-film), and a complete contents list.
+- Evidence (Claude cloud sandbox): 8 new tests with a subject at the side, one that travels, a tall picture in a wide delivery and a picture with interest everywhere. On a real 25-shot NASA edit the sheet, read by eye, held the subject in 24 shots; in one it chose a truck in the foreground instead of the rocket, which `--fix` put right. Faces, dialogue with two people in frame, a client film: `NOT_RUN`.
+
 ## 0.8.0 (2026-12-23)
 
 Owner request 2026-12-23 (orchestration, several engines in one coherent film). Trigger: the skill page had grown to 43 KB of long steps, so a run could lose its place, and nothing said how footage, coded motion and generated pieces become one film.
