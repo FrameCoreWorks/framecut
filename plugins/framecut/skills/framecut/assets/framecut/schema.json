@@ -313,7 +313,13 @@
             "slide_left",
             "slide_right",
             "slide_up",
-            "slide_down"
+            "slide_down",
+            "whip_left",
+            "whip_right",
+            "whip_up",
+            "whip_down",
+            "zoom_in",
+            "zoom_out"
           ],
           "description": "Picture transition over the declared `transition` overlap (base clips only); default dissolve. Audio crossfades over the same overlap."
         }

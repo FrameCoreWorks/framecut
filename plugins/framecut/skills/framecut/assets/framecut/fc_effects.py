@@ -3,7 +3,8 @@ from functools import lru_cache
 from pathlib import Path
 from fc_core import fingerprint, integer, keys, number, read_json, require
 
-PICTURE = {'brightness', 'contrast', 'saturation', 'blur', 'grayscale', 'vignette', 'pixelate', 'posterize', 'ordered_dither'}
+PICTURE = {'brightness', 'contrast', 'saturation', 'blur', 'grayscale', 'vignette', 'pixelate', 'posterize', 'ordered_dither',
+           'exposure', 'temperature', 'tint', 'tone_contrast', 'shadows', 'highlights', 'fade', 'split_tone', 'grain'}
 
 # 4x4 Bayer thresholds; every cell of the tile is a different brightness cut, so a flat tone becomes a fixed pattern.
 BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
@@ -78,14 +79,23 @@ def level_table(levels):
     return [round(round(v / step) * step) for v in range(256)]
 
 
-def picture(image, effects):
+def picture(image, effects, frame=0):
     from PIL import Image, ImageEnhance, ImageFilter
     for effect in effects:
         spec, steps = resolve(effect, 'picture')
         if not effect.get('enabled', True):
             continue
+        from fc_colour import CURVES, apply_curves, grain
+        curves = []
         for step in steps:
             name, value = step['op'], step['value']
+            if name in CURVES:      # consecutive curves become one table, so a grade is rounded to 8 bits once
+                curves.append((name, value))
+                continue
+            image, curves = apply_curves(image, curves), []
+            if name == 'grain':
+                image = grain(image, value, frame)
+                continue
             alpha = image.getchannel('A')
             if name in ('brightness', 'contrast', 'saturation'):
                 enhancer = {'brightness': ImageEnhance.Brightness, 'contrast': ImageEnhance.Contrast, 'saturation': ImageEnhance.Color}[name]
@@ -117,6 +127,7 @@ def picture(image, effects):
                         channels = [ImageChops.add(c, bias, 1, -128) for c in channels]
                     image = Image.merge('RGB', [c.point(table) for c in channels]).convert('RGBA')
             image.putalpha(alpha)
+        image = apply_curves(image, curves)
     return image
 
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 (2026-12-23)
+
+Owner request 2026-12-23 (develop editing towards a professional result). Trigger: colour stopped at brightness, contrast and saturation, nothing compared shots with each other, and a whip or zoom had to be built elsewhere. In the 2026 comparison of agents with human editors, polish, transitions and colour were among the main reasons people preferred the human cut.
+
+- **`grade`:** exposure in stops with a soft highlight roll-off, temperature, tint, contrast, shadows, highlights, lifted blacks, split tone and saturation in one effect, computed as one curve. **`grain`:** new in every frame, identical on every render, strongest in the middle tones.
+- **`check-colour`** (`fc_colour.py`): measures every shot as delivered, names neighbours that almost match, draws all shots in order, and with `--match` writes the grade that brings the other shots of a scene to the chosen one. It leaves another place or time of day alone, and the colour balance of a shot without anything near grey.
+- **Camera-move transitions** (`fc_moves.py`): `whip_left|right|up|down`, `zoom_in`, `zoom_out` with real motion blur, drawn by the same code in the storyboard still and in the render.
+- **Editor craft:** colour in five steps, one look and one grain on every shot, when a whip or a zoom is earned.
+- Evidence (Claude cloud sandbox): 10 new tests, among them nine frames of a render compared with their storyboard stills. On a real NASA recording three daylight shots with planted casts and exposure errors came back to the chosen shot, checked by eye on the sheet, and a night shot was left alone; an 11-second film with four moves was rendered and read frame by frame. Skin tones, a client film, a colourist's judgement and macOS: NOT_RUN.
+
 ## 0.6.0 (2026-12-23)
 
 Owner requests 2026-12-23: support creativity (several directions, looking at the work from the side, blind choices), and research the artist, song and genre by itself before a music video is planned.

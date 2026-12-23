@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-23
 
+- FrameCut 0.7.0: a full grade and moving grain per shot, shots measured and matched to each other, whip and zoom transitions with motion blur.
 - FrameCut 0.6.0: automatic research on the artist, song and genre, edit ideas with parts to mix, a step aside, blind choices between rough cuts, and faster work from long recordings.
 - FrameCut 0.5.0: `check-edit` measures how a cut reads (repeats, long holds, jumps, silence, rhythm) and draws both sides of every join.
 - Removed `fc030.tar`, a 2.6 MB package committed by accident with 0.4.0.
