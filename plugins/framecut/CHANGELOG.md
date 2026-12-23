@@ -6,6 +6,8 @@ Trigger: a fresh-eyes review of 0.14.0 to 0.17.0 in an empty installation. Asked
 
 - **The skill says first that its commands are the edit**, names the eight for one person talking, and when a script of your own is right.
 - **An empty plan says so:** `apply` with a plan that found nothing to change answers `nothing_to_apply` instead of "Expected bounded operations list".
+- **A black line at the edge of a recording stays out of the crop:** `plan-reframe` finds thin black lines (old broadcasts, converted files), crops inside them and names them in `black_edge_cut`; a dark scene that fades and a bar somebody put there are left alone. A NASA interview has five black rows at the top, which became a visible strip in 9:16.
+- Evidence: the same request after the change ran through FrameCut's own commands (assembly, crop, checks, render, one correction in the same project) and returned a better edit: a stutter and the interviewer's voice cut out, and the missing context named.
 - README: names the work with people talking to the camera (0.15.0 to 0.17.0) and music written for the cut (0.14.0).
 - Checked by hand with public NASA footage: `sync-recordings` with a turned phone clip at 29.97 fps, a 96 kHz recorder and sound that starts late, `plan-cameras`, `plan-reframe`, `plan-punch-in`, `compare-takes`, `sound-cues`, and a render of the result.
 

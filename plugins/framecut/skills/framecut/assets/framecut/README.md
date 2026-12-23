@@ -213,6 +213,8 @@ Faces come first: two pictures a second of each shot (at most 60) go through the
 
 For every base clip without its own framing the command writes a crop into that deliverable's `framing`. Without a face, columns (or rows, when the delivery is wider than the source) are scored by detail, colour away from the common one and movement in five frames. `holds` is the share of that interest inside the crop, `by_chance` what any crop would hold; close together means `look`: the shot is spread out. A travelling crop becomes an `x` or `y` track and is proposed only for one-way movement over an eighth of the picture. `--fix ID=CENTRE` or `ID=START:END` replaces the proposal and may also reframe a clip that already has framing. The master edit and other deliverables stay as they are.
 
+A thin black line along an edge of the recording (at most 4 % of it, black in every picture looked at, ending at once) is kept outside a resting crop, and the shot says so in `black_edge_cut`. A travelling crop still shows it and says `look`.
+
 ### Several cameras and a sound recorder
 
 ```bash
