@@ -50,7 +50,7 @@ Every job walks this path; a small job skips steps, never the order. Open the pa
 | 6 Look card | One page of colours, type, movement, light, texture and sound, before any engine starts | every designed piece can be made from it alone | [one film, several engines](references/one-film-several-engines.md) |
 | 7 Storyboard | Show the whole film in stills | the user accepted it: picture lock | [storyboard](references/storyboard-and-acceptance.md) |
 | 8 Finish | Sound, then `check-colour`, `grade` and `grain`, then captions and `check-legibility` | each layer checked on frames before the next | [layered work](references/layered-work.md) |
-| 9 Deliver | `render --mode final`, `verify`, `qa-frames`, `review` | every sheet was looked at; what nobody heard is said | [render and review](references/run-the-edit.md#render-and-review) |
+| 9 Deliver | `render --mode final`, `verify`, `qa-frames`, `check-heard` for speech, `review` | every sheet was looked at; what nobody heard is said | [render and review](references/run-the-edit.md#render-and-review) |
 
 ## Project passport and team mode
 

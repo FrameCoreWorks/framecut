@@ -1,0 +1,94 @@
+"""The voice at a cut, and planned words against the words heard in the finished film."""
+import math
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parents[1] / "skills/framecut/assets/framecut"
+sys.path.insert(0, str(ENGINE))
+import fc_heard  # noqa: E402
+from fc_media import probe  # noqa: E402
+
+RATE = 16000
+
+
+def words(*items):
+    return [{"id": f"w{i}", "text": t, "start": a, "end": b} for i, (t, a, b) in enumerate(items)]
+
+
+def heard(text):
+    return [{"text": t} for t in text.split()]
+
+
+class Heard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        # A "voice" of four held sounds, one second each, half a second of near silence after each.
+        with wave.open(str(cls.root / "talk.wav"), "wb") as f:
+            f.setnchannels(1), f.setsampwidth(2), f.setframerate(RATE)
+            f.writeframes(b"".join(struct.pack("<h", int((9000 if (n / RATE) % 1.5 < 1 else 20) * math.sin(n * .08))) for n in range(RATE * 6)))
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x64:r=25:d=6", "-i", str(cls.root / "talk.wav"),
+                        "-c:v", "libx264", "-c:a", "pcm_s16le", str(cls.root / "talk.mov")], check=True)
+        cls.asset = {"path": "talk.mov", "probe": probe(cls.root / "talk.mov")}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def project(self, *cuts):
+        base = self.asset["probe"].get("time_base", "1/12800")
+        num, den = (int(x) for x in str(base).split("/")) if isinstance(base, str) else (base["num"], base["den"])
+        clips = [{"id": f"c{i}", "asset": "talk", "source_in": round(a * den / num), "duration": round((b - a) * 25)} for i, (a, b) in enumerate(cuts, 1)]
+        for n, clip in enumerate(clips):
+            clip["start"] = sum(c["duration"] for c in clips[:n])
+        said = words(*((t, i * 1.5, i * 1.5 + 1) for i, t in enumerate(("one", "two", "three", "four"))))
+        return {"assets": {"talk": self.asset}, "analyses": {"talk": {"language": "en", "words": said}},
+                "sequences": [{"id": "main", "fps": {"num": 25, "den": 1}, "duration": sum(c["duration"] for c in clips), "clips": clips}]}
+
+    def test_a_cut_in_a_held_sound_is_named_and_a_cut_in_a_pause_is_not(self):
+        found, unjudged = fc_heard.voice_at_cuts(self.project((0, 1.2), (1.4, 2.0), (3.6, 4.2)), self.root, "main")
+        self.assertEqual([(f["events"], f["code"]) for f in found], [(["c2"], "voice_cut_in_mid_sound"), (["c3"], "voice_cut_in_mid_sound")])
+        self.assertEqual([f["at_seconds"] for f in found], [1.8, 1.8])
+        self.assertEqual(unjudged, [])
+
+    def test_a_split_that_plays_on_is_not_a_cut(self):
+        found, _ = fc_heard.voice_at_cuts(self.project((0, .4), (.4, 1.2)), self.root, "main")
+        self.assertEqual(found, [])
+
+    def test_planned_words_know_the_join_they_stand_beside(self):
+        project = self.project((0, 1.2), (3.0, 5.8))
+        planned = fc_heard.planned_words(project, project["sequences"][0])
+        self.assertEqual([w["text"] for w in planned], ["one", "three", "four"])
+        self.assertEqual([round(w["at"], 2) for w in planned], [0, 1.2, 2.7])
+        self.assertTrue(all(w["beside"] for w in planned))
+
+
+class Compare(unittest.TestCase):
+    def plan(self, text, beside=()):
+        return [{"text": t, "at": i, "event": "c1", "cut": i, "beside": "before" if i in beside else None} for i, t in enumerate(text.split())]
+
+    def test_a_word_missing_at_a_join_is_found(self):
+        beside, away, total = fc_heard.compare_words(self.plan("we roast by hand every morning", {3}), heard("we roast by every morning"), "en")
+        self.assertEqual(([m[0]["text"] for m in beside], away, total), (["hand"], [], 6))
+
+    def test_spelling_that_sounds_the_same_is_the_same_word(self):
+        beside, away, _ = fc_heard.compare_words(self.plan("bez burzy, na chmurze", {1, 3}), heard("bez bórzy na hmuże"), "pl")
+        self.assertEqual((beside, away), ([], []))
+
+    def test_one_word_heard_as_two_is_not_a_loss(self):
+        beside, away, _ = fc_heard.compare_words(self.plan("a notebook here", {1}), heard("a note book here"), "en")
+        self.assertEqual((beside, away), ([], []))
+
+    def test_a_filler_that_nobody_writes_down_is_not_a_loss(self):
+        beside, away, _ = fc_heard.compare_words(self.plan("um we roast", {0}), heard("we roast"), "en")
+        self.assertEqual((beside, away), ([], []))
+
+
+if __name__ == "__main__":
+    unittest.main()

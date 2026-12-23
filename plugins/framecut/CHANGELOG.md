@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0 (2026-12-23)
+
+Owner request 2026-12-23 (compare with similar plugins and take over what is good). Trigger: `check-speech` trusted word times, so a word clipped because its time was wrong passed unseen, and nobody checked the words of the finished file.
+
+- **`check-speech` listens to the recording:** a cut where the voice is still loud on both sides is named, whatever the word times say. Speech over music is listed as not judged.
+- **`check-heard`** (`fc_heard.py`): transcribes the delivered film with the local recogniser and names planned words that are gone at a join, and stretches where something is louder than the voice.
+- **Team rooms for ideas:** the lead writes its own directions first, helpers hand in short ones, and the cold viewer shows what is unclear instead of picking. Creative Studio measured this order against the earlier one with model judges; in FrameCut a team at work is `NOT_RUN`.
+- Evidence (Claude cloud sandbox, two public-domain Polish readings, whisper.cpp base model): in a film with six words cut in half and word times that hid it, the old check found none, the new one named 4 of 6; two films cut in the pauses gave no voice finding, and `check-heard` run on one of them gave none after its spelling comparison was corrected. With noise laid over 15 to 20 s of that film, `check-heard` named exactly that stretch. Archaic words gave one false place. 7 new tests. Client speech, several speakers, music under the voice, a Mac: `NOT_RUN`.
+
 ## 0.12.0 (2026-12-23)
 
 Owner request 2026-12-23 (compare with similar plugins and take over what is good). Trigger: small white labels in a trial film sank into bright shots, and nothing but a careful eye found them.
