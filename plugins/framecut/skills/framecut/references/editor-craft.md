@@ -192,6 +192,12 @@ Order of work: dialogue edit, dialogue processing (high-pass around 80 to 100 Hz
 
 - **Dialogue is the anchor.** Set it first; fit music and effects around it. Music under speech sits about 15 to 20 dB below the voice; 20 dB is the accessibility-safe gap. In FrameCut set the music event's `gain_db` for the music alone, then `duck_db` about -10 to -15 dB under speech (the engine default of -6 dB is gentle; *rule of thumb*), and listen.
 - **Edits need micro-fades and continuous ambience.** FrameCut adds the fades; add room tone where the background jumps.
+- **Sound written for this cut.** After picture lock run `sound-cues --sequence main --out checks/sound-cues.json`: every cut, transition, freeze, title, overlay and fast move with its second, where someone speaks, where nobody does, and the few strongest moments. Then decide:
+  1. **Places first.** Give each place its own quiet bed (room, street, wind, rain) that runs under all its shots and changes with the place, not with every cut. Generated and silent clips need this most.
+  2. **Pick the effects.** Three to six moments the eye follows get one; a whoosh on every cut is the sound of a template. An effect answers what is seen: its material, weight and distance.
+  3. **Music to the strongest moments, melody in the gaps.** Put the tune where nobody speaks, only pads, bass or a soft pulse under the words, and leave one real silence before the moment that matters.
+  4. With FrameMotion installed, write both in code to these seconds ([own music and effects](companion-plugins.md#music-and-effects-written-for-the-cut)); attach them as two files on the `music` and `sfx` buses, so each can still be turned down.
+  5. Listen to the whole mix once on a phone speaker level and once with the picture off: can you still tell what happens?
 - **Loudness by destination:**
 
 | Destination | Integrated | True peak |

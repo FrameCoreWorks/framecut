@@ -249,6 +249,8 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 `check-music --sequence main --beats analysis/music-beats.json --out checks/music.json` measures a finished sequence, however it was built: where every cut falls (`bar`, `beat`, `half_beat`, `early`, `late`, up to 3 frames early counts as on the beat), and `findings`: `off_the_beat`, `drift` (lengths added up by hand), `section_without_cut`, `even_rhythm` (8 or more shots of one length). It measures against the map; whether the downbeat is right is for the ear.
 
+`sound-cues --sequence main --out checks/sound-cues.json` lists what sound can answer in a locked cut: `moments` (`cut`, `transition`, `freeze`, `title`, `overlay`, `move`) with second and frame, `speech` and `free_of_speech` in seconds (from word times; a dialogue clip without them counts as speech and is named), and `strongest`, at most six moments as `[second, label]` for a tempo. It judges nothing: which moment gets a sound is a decision.
+
 `check-edit --sequence main --out checks/edit.json --sheet checks/joins.jpg` measures how a finished sequence reads, whatever it was cut from. It reports cuts per minute, shot lengths, the first change, how many cuts have a sound running across them and the unused assets. `findings` are places to look at:
 
 | Finding | Measured as |

@@ -226,6 +226,10 @@ class CommandLine(unittest.TestCase):
             r = fc("check-music", p, "--sequence", "main", "--beats", "beats.json", "--out", "check.json")
             self.assertEqual((r["cuts_on_bar"], r["cuts_on_beat"], r["cuts_off"]), (1, 1, 0))
             self.assertTrue((root / "check.json").is_file())
+            r = fc("sound-cues", p, "--sequence", "main", "--out", "cues.json")
+            cues = json.loads((root / "cues.json").read_text())
+            self.assertEqual([m["what"] for m in cues["moments"]], ["cut", "cut"])
+            self.assertEqual((r["moments"], r["placed"], cues["speech"]), (2, {"music": 1, "sfx": 0}, []))
 
 
 if __name__ == "__main__":
