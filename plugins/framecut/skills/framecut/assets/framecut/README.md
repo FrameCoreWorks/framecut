@@ -214,6 +214,23 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 `check-music --sequence main --beats analysis/music-beats.json --out checks/music.json` measures a finished sequence, however it was built: where every cut falls (`bar`, `beat`, `half_beat`, `early`, `late`, up to 3 frames early counts as on the beat), and `findings`: `off_the_beat`, `drift` (lengths added up by hand), `section_without_cut`, `even_rhythm` (8 or more shots of one length). It measures against the map; whether the downbeat is right is for the ear.
 
+`check-edit --sequence main --out checks/edit.json --sheet checks/joins.jpg` measures how a finished sequence reads, whatever it was cut from. It reports cuts per minute, shot lengths, the first change, how many cuts have a sound running across them and the unused assets. `findings` are places to look at:
+
+| Finding | Measured as |
+| --- | --- |
+| `slow_opening` | no new shot, text or overlay in the first 3 s (short) or 10 s (long) |
+| `long_hold` | more than 4 s (short) or 12 s (long) with nothing new and no keyed move; twice that while someone talks (needs a transcript with word times) |
+| `repeated_footage` | the same source seconds shown twice, more than 1 s |
+| `looks_the_same` | two shots that are not neighbours with almost the same picture |
+| `jump_cut` | a hard cut that keeps almost the same framing |
+| `cut_changes_nothing` | the next clip only continues the last one |
+| `even_rhythm` | 7 or more shots of one length in a row (within 10%) |
+| `no_sound`, `silent_stretch` | nothing to hear for more than 1 s (short) or 3 s (long); a clip whose recording holds only digital silence counts as silent |
+| `sound_stops_at_every_cut` | clip sound changes on every cut and nothing runs across |
+| `text_too_short` | less than 0.5 s plus one second for 17 characters |
+
+`--format short|long` replaces the default (short up to 90 s). The sheet shows the last picture before and the first after every join as delivered, with a ring where something moves; `joins` in the JSON holds the same as numbers (`difference`, `light_change`, `motion_before`, `motion_after`, `eye_travel` in frame widths). Pictures need Pillow; without it the rest still runs and `limitations` says so. At most 240 shots are compared as pictures. Shots inside one source file that the edit does not split are seen as one shot. No finding does not mean a good film ([check the cut as an editor](../../references/editor-craft.md#check-the-cut-as-an-editor)).
+
 Known facts replace detection: `--bpm`, `--beats-per-bar`, `--downbeat-at` (seconds of any beat one). `--accents` adds each beat's 30-120 Hz energy relative to the median beat (`strong` lists beats at 1.5 and up: the kicks). `--click` writes a mono WAV of the song with a click on every beat, louder on the bar lines (or every `--accent-every` beats from beat number `--downbeat`), for checking by ear before cutting ([cutting to music](../../references/editor-craft.md#cutting-to-music)). Half and double tempo stay a matter of reading: check that the count feels right.
 
 ### Back-timed music and dense QA frames

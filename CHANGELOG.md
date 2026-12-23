@@ -2,6 +2,11 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-23
+
+- FrameCut 0.5.0: `check-edit` measures how a cut reads (repeats, long holds, jumps, silence, rhythm) and draws both sides of every join.
+- Removed `fc030.tar`, a 2.6 MB package committed by accident with 0.4.0.
+
 ## 2026-12-22
 
 - FrameCut 0.4.3: burned captions no longer shift the colours of a film tagged BT.709.

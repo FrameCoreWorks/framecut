@@ -127,6 +127,19 @@ Rhythm is variation, not speed: alternate short and long shots and give a held s
 
 These are editing patterns, not a measured virality score; never present them as one.
 
+## Check the cut as an editor
+
+A technically clean file can still be a weak cut, and that is the usual way an edit made by a model fails. In a 2026 comparison of 16 AI agents with human editors on 56 real jobs (Timeline-Bench, arXiv 2609.35143), editors preferred the human cut in 83.5% of pairs. The agents cut 0.72 times as often, held their longest still shot 1.5 times as long, and showed the same footage twice. Only 5.5% of what they corrected in their own check was about story, shot choice or pace, against 66% of the notes people gave. So check the cut itself, early and with numbers:
+
+1. **Build a rough whole first.** Get the entire film standing, with rough lengths and the real sound, before polishing anything. A first complete version late in the job leaves no room to change the idea.
+2. **Run `check-edit --sheet` on it.** Settle every finding: fix it or write why it stays. "It is the style" is an answer only when the style runs through the film.
+3. **Read the joins sheet.** The ring marks where something moves before and after the cut. The eye arrives where it last looked, so a new shot works best when its subject or first movement is near that place, or when it moves at once; a far jump wants a longer first hold. A cut on a movement that continues in the next shot is the least visible one.
+4. **Watch it three ways:** without sound (does the picture tell it?), without the picture (does the sound carry it? ask the user when you cannot hear), and the first three seconds alone.
+5. **Try to remove.** Take out each shot in turn. If nothing is missed, it goes. Then look through the unused shots once more for one better than the weakest you kept.
+6. **Shorten, then stop.** When in doubt between two lengths, the shorter usually wins in short-form; a held shot earns its time by feeling, information or suspense, and you can say which.
+
+The limits are working values, not norms. A long take, a repeated shot or an even beat can be the idea.
+
 ## Reading the footage
 
 1. **Overview first.** With several sources, `analyze --asset all --out analysis/all` writes one overview sheet of every shot of every source, plus a folder for each. Look at the overview, then at the sheets of the sources that matter.
