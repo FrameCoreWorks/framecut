@@ -2,14 +2,17 @@
 
 Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. FrameCut turns your own footage into a finished, reviewed film: it asks what the film is for, analyses the material, transcribes speech, shows the whole film as a storyboard, then cuts, captions, mixes and renders it, and hands an editor a picture-cut EDL, OTIO and CSV when you want to finish elsewhere.
 
-**Current plugin version: 0.7.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. Plugins complement each other through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
+**Current plugin version: 0.8.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. Plugins complement each other through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
 
 ## What it does
 
+- **Ideas**: two or three different films from the same material, with openings, engines and endings you can mix; for a music video it looks up the artist, the song and the genre first. Rough versions can be compared blind.
 - **Highlights and clips** from a long recording, interview or podcast, each a complete thought with a hook.
 - **Full edits** of footage, screen recordings, photos and mixed material, in several aspect ratios from one timeline.
 - **Captions and subtitles**: word-timed captions burned in, SRT and VTT files, readability and platform safe-zone checks, translations as separate approved text.
 - **Sound**: J/L cuts, music lowered under speech, loudness targets, and with Earshot (from Toolbox or FrameMotion), effects placed on the cuts.
+- **Colour and finish**: shots measured and matched to each other, a grade per shot, one look and moving grain over the film, whip and zoom transitions with motion blur.
+- **A second look**: checks for repeated footage, long holds, jumps, dead sound and flat rhythm, with both sides of every cut drawn side by side.
 - **Storyboard first**: the whole film as numbered contact sheets for your corrections before the final render.
 - **Handoff**: picture-cut EDL, OTIO and CSV shot lists for DaVinci Resolve, Premiere and other editors. They carry the picture cuts only; independent audio, gain and ducking, titles, captions styling, motion, keyframes, effects and framing stay in the FrameCut project and are listed in the export's loss report. Import into a named editor is `NOT_RUN`.
 
@@ -18,7 +21,7 @@ Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. 
 - [Installation](INSTALL.md) for Claude Code, the Claude apps, Codex and ChatGPT Work
 - [The skill](plugins/framecut/skills/framecut/SKILL.md), its [captions method](plugins/framecut/skills/framecut/captions/CAPTIONS.md) and [editor craft](plugins/framecut/skills/framecut/references/editor-craft.md)
 - [Plugin changelog](plugins/framecut/CHANGELOG.md)
-- [Development rules](AGENTS.md) and the latest [handover](docs/handover-2026-12-22.md)
+- [Development rules](AGENTS.md) and the latest [handover](docs/handover-2026-12-23.md)
 
 ## What it needs
 
