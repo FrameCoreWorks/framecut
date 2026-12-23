@@ -185,6 +185,16 @@ python3 framecut.py check-colour project.json --sequence main --match c16 --shot
 
 Three frames of every base shot, as delivered, give its brightness, the colour of what is nearly grey, and its saturation. `near_misses` are neighbours between one and three times the working limits (a third of a stop, 5 of 255 in balance); larger differences are counted as `clear_changes`. `--match` solves a `grade` for each named shot by applying the real effect and measuring again, writes it after the shot's own corrections and before its grain, and skips a shot that is clearly another place or time. Without anything near grey in a shot its colour balance is left alone. The numbers point; the sheet decides.
 
+### What is said, against the finished film
+
+`check-speech` also measures the recording itself at every cut: `voice_cut_in_mid_sound` names an edge where the voice is still loud on both sides, which word times (estimates) can miss. Recordings without a clear quiet level, such as speech over music, are listed in `voice_not_judged`.
+
+```bash
+python3 framecut.py check-heard project.json --bundle renders/r5 --python /absolute/isolated/bin/python --model /absolute/ggml-base.bin --out heard.json
+```
+
+It transcribes the delivered film and compares it with the planned words: `word_lost_at_cut` within two words of a join, `words_not_heard` where four or more in a row are gone, usually because something is louder than the voice. Single differences elsewhere are listed, not reported. It needs word times in the project and the same optional PyWhisperCpp runtime as `transcribe`; a small model misreads rare words, so use the same model or a larger one. A recogniser fills in clipped words from the sentence: listen at the named places, and do not take silence as proof.
+
 ### What is written, against the picture behind it
 
 ```bash

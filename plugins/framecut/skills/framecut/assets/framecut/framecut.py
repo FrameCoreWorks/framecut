@@ -188,7 +188,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -197,7 +197,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -229,6 +229,10 @@ def main(argv=None):
         if name == "check-edit":
             q.add_argument("--format", choices=("short", "long"), help="What the lengths are measured against (default: short up to 90 seconds)")
             q.add_argument("--sheet", help="New project-relative .jpg: both sides of every join side by side")
+        if name == "check-heard":
+            q.add_argument("--bundle", required=True, help="A finished render of the current revision")
+            q.add_argument("--python", required=True, help="Python with PyWhisperCpp"); q.add_argument("--model", required=True, help="Local ggml model file")
+            q.add_argument("--language", help="Default: the language of the project's transcripts")
         if name == "check-legibility":
             q.add_argument("--deliverable", required=True)
             q.add_argument("--sheet", help="New project-relative .jpg: every weak place with the picture around it")
@@ -442,6 +446,17 @@ def main(argv=None):
             elif cmd == "check-speech":
                 from fc_speech import check_speech
                 result = check_speech(project, args.sequence)
+                from fc_heard import voice_at_cuts
+                voice, unjudged = voice_at_cuts(project, root, args.sequence)
+                result["findings"] = sorted([*result["findings"], *voice], key=lambda f: f["at_seconds"])
+                result["voice_not_judged"] = unjudged       # music or noise under the voice: the level says nothing there
+                if voice:
+                    result["status"] = "read_the_findings"
+                atomic_json(confined_output(root, args.out), result)
+                result = {**result, "path": args.out}
+            elif cmd == "check-heard":
+                from fc_heard import check_heard
+                result = check_heard(project, root, args.bundle, args.python, args.model, args.language)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**result, "path": args.out}
             elif cmd == "plan-cuts":

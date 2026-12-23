@@ -29,7 +29,7 @@
    "department": "post",
    "does": "Finds the film in the footage: what drives it, the selects, the structure and the rhythm",
    "owner": "framecut",
-   "hands_in": "a shot list for plan-assembly with one sentence on what the viewer will feel",
+   "hands_in": "what the room asks for: short directions, or a shot list for plan-assembly with one sentence on what the viewer will feel",
    "read": ["framecut/references/editor-craft.md", "framecut/references/edit-ideas.md"]
   },
   {
@@ -39,7 +39,7 @@
    "department": "post",
    "does": "Builds the picture on the map of the song: sections, bars, accents and the moments left alone",
    "owner": "framecut",
-   "hands_in": "a shot list in bars and beats",
+   "hands_in": "what the room asks for: short concepts, or a shot list in bars and beats",
    "read": ["framecut/references/music-video-editing.md", "framecut/references/editor-craft.md"]
   },
   {
@@ -111,13 +111,13 @@
    "title": "Three cuts",
    "when": "The footage could become different films and none is chosen",
    "waves": [["editor", "editor", "editor"], ["cold-viewer"]],
-   "note": "The editors get the same source log and do not see each other's work; each brief names a different thing that drives the film. The cold viewer gets a blind pack."
+   "note": "First the lead writes its own three directions, before reading any other. The editors get the same source log and do not see each other's work; each hands in four short directions of two or three sentences, each driven by something different, without polish. The lead compares all of them, picks by the strongest moment in this footage, whoever wrote it, and only then has the best two or three cut roughly. The cold viewer gets a blind pack and shows what is unclear: repair that; do not let its vote pick the safest film."
   },
   "music-video": {
    "title": "Music video cut",
    "when": "A song and footage are given",
    "waves": [["researcher", "footage-logger"], ["music-editor", "music-editor"], ["cold-viewer"]],
-   "note": "The song is measured once by the lead and shared. Each editor writes one shot list."
+   "note": "The song is measured once by the lead and shared. The lead writes its own two concepts first; each editor hands in three short ones. Choose as in the three cuts room, then one editor writes the shot list."
   },
   "finish": {
    "title": "Finishing",

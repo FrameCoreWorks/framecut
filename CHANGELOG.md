@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-23
 
+- FrameCut 0.13.0: hears clipped words at a cut and checks the finished film for planned words that nobody can hear.
 - FrameCut 0.12.0: measures whether captions and titles can be read against the picture, and compares takes of a line side by side.
 - FrameCut 0.11.0: reads and keeps the project passport shared by all plugins, and works with several agents when the user asks for it.
 - FrameCut 0.10.0: large sources stay clean when reduced, and renders with graphics and grading take a fraction of the time.
