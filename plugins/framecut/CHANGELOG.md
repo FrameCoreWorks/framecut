@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 (2026-12-23)
+
+Owner requests 2026-12-23: support creativity (several directions, looking at the work from the side, blind choices), and research the artist, song and genre by itself before a music video is planned.
+
+- **Artist, song and genre research** ([page](skills/framecut/references/artist-and-song-research.md)): starts by itself when a job names or contains a song, artist, brand, show or channel. Six things to look up, an artist card that opens the answer, three directions that differ in how they stand to the artist's work, and one test: put another artist under it.
+- **Edit ideas** ([page](skills/framecut/references/edit-ideas.md)): what only this footage has, many short ideas with how common each is, a random draw against the editor's own habits, crossing two ideas, stepping aside, and parts to mix (openings, engines, endings) for people who combine better than they invent.
+- **`compare-edits`** says whether two rough cuts are different films or one with changes; **`blind-pack`** and **`blind-result`** hide names and intentions, give two reading orders and put the names back.
+- **Faster stills, storyboards and renders from long recordings:** decoding starts shortly before the clip instead of at the start of the file, for containers with an index (MP4, MOV, MKV, WebM). The frames are identical.
+- `check-edit` draws joins from the same frames as the render.
+- Evidence (Claude cloud sandbox): 9 tests for alternatives and a frame-by-frame comparison for seeking. Headless trials with Opus 5.6, few runs each, read by the developer and not blind: on a music-video request 0.4.3 looked up the song and offered one plan; the first draft of this release came to nearly the same idea; after the page named the six searches the run looked at the band's other videos and brought three different films. On five minutes of footage without an idea every run now names the obvious film and offers parts to mix; separate runs still share some directions (hiding the subject, one cut). Whether the ideas make better films, a full blind round with people and macOS: NOT_RUN.
+
 ## 0.5.0 (2026-12-23)
 
 Owner request 2026-12-23 (develop editing, orchestration and creativity). Trigger: a file could pass every technical check and still be a weak cut, and nothing in FrameCut said so. In a 2026 comparison of AI agents with human editors (Timeline-Bench, arXiv 2609.35143) that was the usual failure: longer still shots, fewer cuts, footage shown twice, and self-checks that almost never touch pace or choice.

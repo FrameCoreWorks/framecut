@@ -188,7 +188,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "check-edit"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -197,7 +197,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "check-edit"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "check-edit", "compare-edits", "blind-pack", "blind-result"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -229,6 +229,11 @@ def main(argv=None):
         if name == "check-edit":
             q.add_argument("--format", choices=("short", "long"), help="What the lengths are measured against (default: short up to 90 seconds)")
             q.add_argument("--sheet", help="New project-relative .jpg: both sides of every join side by side")
+        if name == "compare-edits": q.add_argument("--sequences", required=True, help="Two or more sequence IDs, separated by commas")
+        if name == "blind-pack": q.add_argument("--items", required=True, help="JSON: 2 to 6 items (id and one of text, sequence, file; intent), viewer and question")
+        if name == "blind-result":
+            q.add_argument("--pack", required=True, help="The folder blind-pack wrote")
+            q.add_argument("--ballot", action="append", required=True, help="Answered ballot JSON; repeat for each")
         if name == "check-music": q.add_argument("--beats", required=True, help="The file beats wrote for the song in this sequence")
         if name == "export": q.add_argument("--sequence", required=True); q.add_argument("--otio", action="store_true")
         if name == "motion-request": q.add_argument("--event", required=True, help="JSON event with local duration and global start/anchor")
@@ -375,6 +380,19 @@ def main(argv=None):
                 result = check_edit(project, args.sequence, args.format, root, target)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**{k: v for k, v in result.items() if k not in ("joins", "shot_seconds")}, "path": args.out}
+            elif cmd == "compare-edits":
+                from fc_alternatives import compare_edits
+                result = compare_edits(project, [s.strip() for s in args.sequences.split(",") if s.strip()])
+                atomic_json(confined_output(root, args.out), result)
+                result = {**result, "path": args.out}
+            elif cmd == "blind-pack":
+                from fc_alternatives import blind_pack
+                result = blind_pack(project, root, read_json(confined(root, args.items, True)), args.out)
+            elif cmd == "blind-result":
+                from fc_alternatives import blind_result
+                result = blind_result(read_json(confined(root, args.pack + "/key.json", True)), [read_json(confined(root, b, True)) for b in args.ballot])
+                atomic_json(confined_output(root, args.out), result)
+                result = {**result, "path": args.out}
             elif cmd == "check-speech":
                 from fc_speech import check_speech
                 result = check_speech(project, args.sequence)

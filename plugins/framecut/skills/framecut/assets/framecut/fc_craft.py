@@ -8,11 +8,9 @@ from __future__ import annotations
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from statistics import median
 
-from fc_core import FrameCutError, confined, event_start, ratio, require, source_clock, span_seconds
-from fc_time import source_offset
+from fc_core import FrameCutError, confined, event_start, ratio, require, span_seconds
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
 # Seconds without a change of picture, text or camera, and seconds before the first change. Working limits, not norms.
@@ -164,30 +162,6 @@ def quiet_clips(project, root, seq):
     return quiet
 
 
-def _still(root, asset, clip, delivery, fps, frame, folder):
-    """The delivered picture of one clip frame, small. Seeks instead of decoding from the start of a long source."""
-    from fc_media import ffmpeg
-    from fc_picture import geometry, pillow, transform
-    Image = pillow()
-    source, probe = confined(root, asset["path"], True), asset["probe"]
-    width, height = geometry(asset)
-    small = min(1, 2 * PICTURE / max(width, height))
-    args = []
-    if asset["kind"] != "image":
-        rate = probe.get("fps", "25/1").split("/")
-        half = .5 * int(rate[1]) / max(1, int(rate[0]))
-        start, _ = span_seconds(asset, clip, fps)
-        last = float(source_clock(asset)[1]) + float(probe["duration"])
-        moment = float(start + source_offset(clip, frame, fps) + source_clock(asset)[1])
-        args = ["-seek_timestamp", "1", "-ss", f"{max(0, min(moment - half, last - 4 * half)):.5f}"]
-    still = Path(folder) / f"{clip['id']}-{frame}.png"
-    ffmpeg(["-y", *args, "-protocol_whitelist", "file,pipe", "-i", str(source), "-map", f"0:{probe['video_index']}", "-frames:v", "1",
-            "-vf", f"scale={max(2, round(width * small))}:{max(2, round(height * small))},setsar=1", str(still)], 60)
-    require(still.is_file(), f"No picture of {clip['id']} at frame {frame}", "render_failed")
-    with Image.open(still) as opened:
-        return transform(opened, clip, delivery, frame).convert("RGB")
-
-
 class View:
     """One small delivered picture, compared with its level and contrast evened out so that light alone is not a difference."""
     def __init__(self, picture):
@@ -220,12 +194,12 @@ def _movement(a, b):
                               round(sum(w * (i // side + .5) for i, w in enumerate(weights)) / mass / side, 2)]
 
 
-def look_at_joins(project, root, seq, shots, folder):
+def look_at_joins(project, root, seq, shots):
     """Both sides of every join as the viewer gets them, plus the pictures for the sheet."""
+    from fc_picture import clip_frame, geometry
     fps, assets = ratio(seq["fps"]), project["assets"]
     delivery = next((d for d in project["deliverables"] if d["sequence"] == seq["id"]), None)
     if delivery is None:
-        from fc_picture import geometry
         width, height = geometry(assets[shots[0]["clips"][0]["asset"]])
         delivery = {"width": width, "height": height}
     small = PICTURE / max(delivery["width"], delivery["height"])
@@ -240,7 +214,7 @@ def look_at_joins(project, root, seq, shots, folder):
         pairs.append({k: (c["id"], f) for k, (c, f) in ends.items()})
         wanted.update({(c["id"], f): c for c, f in ends.values()})
     with ThreadPoolExecutor(4) as pool:
-        views = dict(zip(wanted, pool.map(lambda item: View(_still(root, assets[item[1]["asset"]], item[1], delivery, fps, item[0][1], folder)), wanted.items())))
+        views = dict(zip(wanted, pool.map(lambda item: View(clip_frame(root, assets[item[1]["asset"]], item[1], delivery, fps, item[0][1], 120).convert("RGB")), wanted.items())))
     shown = [{k: views[v] for k, v in pair.items()} for pair in pairs]
     findings, joins = [], []
     for n, (shot, after) in enumerate(zip(shots, shots[1:])):
@@ -311,17 +285,15 @@ def check_edit(project, sequence_id, kind=None, root=None, sheet=None):
     result, shots = measure(project, seq, kind, quiet_clips(project, root, seq) if root is not None else ())
     result["joins"], sheets, limitations = [], [], []
     if root is not None and len(shots) > 1:
-        import tempfile
         if len(shots) > MAX_JOINS:
             limitations.append(f"Pictures were compared for the first {MAX_JOINS} shots of {len(shots)}.")
         try:
-            with tempfile.TemporaryDirectory(prefix=".framecut-joins-", dir=root) as folder:
-                result["joins"], found, pairs = look_at_joins(project, root, seq, shots[:MAX_JOINS], folder)
-                again = [f["clips"] for f in result["findings"] if f["code"] == "repeated_footage"]
-                result["findings"] += [f for f in found if f["code"] != "looks_the_same" or f["clips"] not in again]
-                if sheet is not None:
-                    sheet.parent.mkdir(parents=True, exist_ok=True)
-                    sheets = draw_joins(pairs, sheet)
+            result["joins"], found, pairs = look_at_joins(project, root, seq, shots[:MAX_JOINS])
+            again = [f["clips"] for f in result["findings"] if f["code"] == "repeated_footage"]
+            result["findings"] += [f for f in found if f["code"] != "looks_the_same" or f["clips"] not in again]
+            if sheet is not None:
+                sheet.parent.mkdir(parents=True, exist_ok=True)
+                sheets = draw_joins(pairs, sheet)
         except FrameCutError as error:
             if error.code != "missing_capability":
                 raise

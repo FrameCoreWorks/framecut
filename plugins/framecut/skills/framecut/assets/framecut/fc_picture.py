@@ -14,6 +14,10 @@ from fc_time import parameters, retime_expression
 from fc_jobs import checkpoint
 
 
+SEEK_AFTER, SEEK_LEAD = 5, 2    # seconds into a source from which it is worth seeking, and how early the decoding starts
+SEEKABLE = ('.mp4', '.mov', '.m4v', '.mkv', '.webm')    # these keep an index of keyframes; a transport stream lands after the wanted one
+
+
 def pillow():
     try:
         from PIL import Image
@@ -47,9 +51,14 @@ def decode_command(root, asset, event, fps, frame=None, output=None):
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1', '-copyts']
     if asset['kind'] == 'image':
         args += ['-loop', '1', '-framerate', str(fps)]
-    args += ['-protocol_whitelist', 'file,pipe', '-i', str(source)]
     relative, length = span_seconds(asset, event, fps)
     _, origin = source_clock(asset)
+    if asset['kind'] != 'image' and relative > SEEK_AFTER and source.suffix.lower() in SEEKABLE:
+        # Decode from a keyframe shortly before the clip, not from the start of a long recording. With -copyts the timestamps stay
+        # the source's own, so the filters below pick exactly the same frames. FFmpeg counts -ss from the file's first stream, which is
+        # never later than the picture's own start, so the seek can only be earlier.
+        args += ['-ss', decimal(relative - SEEK_LEAD)]
+    args += ['-protocol_whitelist', 'file,pipe', '-i', str(source)]
     filters = []
     if asset['kind'] != 'image':
         if event.get('freeze'):

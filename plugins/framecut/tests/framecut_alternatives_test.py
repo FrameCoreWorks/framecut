@@ -1,0 +1,135 @@
+"""compare-edits, blind-pack and blind-result: are the alternatives different films, and which one wins when nobody knows whose it is."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parents[1] / "skills/framecut/assets/framecut"
+sys.path.insert(0, str(ENGINE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fc_alternatives import blind_result, compare_edits  # noqa: E402
+from fc_core import FrameCutError  # noqa: E402
+from framecut_craft_test import project  # noqa: E402
+
+
+def films(**cuts):
+    base = None
+    for name, clips in cuts.items():
+        p = project(*clips)
+        p["sequences"][0]["id"] = name
+        base = base or p
+        if base is not p:
+            base["sequences"] += p["sequences"]
+    return base
+
+
+A = [{"source_in": n * 200, "duration": 50} for n in range(8)]
+
+
+class Compare(unittest.TestCase):
+    def pair(self, other, **k):
+        return compare_edits(films(one=A, two=other), ["one", "two"])["pairs"][0]
+
+    def test_a_trimmed_copy_is_the_same_film(self):
+        r = self.pair([{**c, "duration": 40} for c in A])
+        self.assertEqual((r["verdict"], r["same_opening"], r["same_ending"], r["shared_footage"]), ("same_film", True, True, 1.0))
+
+    def test_the_same_shots_in_another_order_are_another_version(self):
+        r = self.pair(A[::-1])
+        self.assertEqual((r["verdict"], r["shared_order"], r["same_opening"]), ("another_order", 0.0, False))
+
+    def test_other_footage_is_another_film(self):
+        r = self.pair([{"source_in": 5000 + n * 200, "duration": 50} for n in range(8)])
+        self.assertEqual((r["verdict"], r["shared_footage"]), ("different_film", 0.0))
+
+    def test_needs_two_known_sequences(self):
+        for names in (["one"], ["one", "nope"], ["one", "one"]):
+            with self.assertRaises(FrameCutError):
+                compare_edits(films(one=A, two=A), names)
+
+
+KEY = {"labels": {"A": "scale", "B": "night", "C": "slow"}, "intents": {"scale": "the rocket is enormous"}, "orders": [["A", "B", "C"], ["C", "B", "A"]]}
+
+
+def ballot(order, *ranked, **more):
+    return {"order": order, "answers": [{"label": x, "rank": i + 1, "understood": f"about {x}", "stops_at": "never", "remembers": "a wheel"} for i, x in enumerate(ranked)], **more}
+
+
+class Result(unittest.TestCase):
+    def test_a_winner_in_both_orders(self):
+        r = blind_result(KEY, [ballot(1, "B", "A", "C"), ballot(2, "B", "C", "A")])
+        self.assertEqual((r["status"], r["winner"]), ("winner", "night"))
+        self.assertEqual([i["id"] for i in r["items"]][0], "night")
+        scale = next(i for i in r["items"] if i["id"] == "scale")
+        self.assertEqual((scale["intended"], scale["understood"]), ("the rocket is enormous", ["about A", "about A"]))
+
+    def test_whatever_was_read_first_wins_is_no_winner(self):
+        r = blind_result(KEY, [ballot(1, "A", "B", "C"), ballot(2, "C", "B", "A")])
+        self.assertEqual((r["status"], r["winner"]), ("no_clear_winner", None))
+        self.assertIn("read first", r["note"])
+
+    def test_one_order_only_is_not_enough(self):
+        r = blind_result(KEY, [ballot(1, "A", "B", "C")])
+        self.assertEqual((r["status"], r["winner"]), ("no_clear_winner", None))
+        self.assertIn("one order", r["note"])
+
+    def test_incomplete_ballots_are_refused(self):
+        bad = ballot(1, "A", "B")
+        ties = ballot(1, "A", "B", "C")
+        ties["answers"][1]["rank"] = 1
+        for b in (bad, ties, ballot(3, "A", "B", "C")):
+            with self.assertRaises(FrameCutError):
+                blind_result(KEY, [b])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is missing")
+class Pack(unittest.TestCase):
+    def fc(self, root, command, *args, ok=True):
+        run = subprocess.run([sys.executable, str(ENGINE / "framecut.py"), command, str(root / "project.json"), *args], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0 if ok else 2, run.stderr)
+        return json.loads(run.stdout or run.stderr)
+
+    def test_the_pack_hides_who_made_what(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=20", "-pix_fmt", "yuv420p", "-metadata", "title=secret", str(root / "a.mp4")], check=True)
+            self.fc(root, "init", "--id", "cut")
+            self.fc(root, "ingest", "--asset", "cam", "--media", "a.mp4", "--base-revision", "1")
+            p = json.loads((root / "project.json").read_text())
+            tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+            p["sequences"] = [{"id": "first-idea", "fps": {"num": 25, "den": 1}, "duration": 75, "clips": [{"id": f"c{i}", "asset": "cam", "start": i * 25, "duration": 25, "source_in": s * tick} for i, s in enumerate((2, 9, 15))],
+                               "texts": [{"id": "t", "text": "Hello", "start": 0, "duration": 25}]}]
+            (root / "project.json").write_text(json.dumps(p))
+            items = {"question": "Which would you watch to the end?", "viewer": "a parent on a phone", "items": [
+                {"id": "first-idea", "sequence": "first-idea", "intent": "a greeting"}, {"id": "film-b", "file": "a.mp4"}, {"id": "words", "text": "A wheel turns. Only at the end we see what it carries."}]}
+            (root / "items.json").write_text(json.dumps(items))
+            r = self.fc(root, "blind-pack", "--items", "items.json", "--out", "blind")
+            pack = root / "blind/pack"
+            key = json.loads((root / "blind/key.json").read_text())
+            self.assertEqual(sorted(key["labels"]), ["A", "B", "C"])
+            self.assertEqual(key["orders"][1], key["orders"][0][::-1])
+            text = "".join(f.read_text() for f in pack.rglob("*.md"))
+            for hidden in ("first-idea", "film-b", "a greeting", "words\n"):
+                self.assertNotIn(hidden, text)
+            self.assertIn("a parent on a phone", text)
+            film = next(k for k, v in key["labels"].items() if v == "film-b")
+            tags = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", str(pack / f"{film}.mp4")], capture_output=True, text=True).stdout
+            self.assertNotIn("secret", tags)
+            for item in ("first-idea", "film-b"):
+                self.assertTrue((pack / f"{next(k for k, v in key['labels'].items() if v == item)}.jpg").is_file())
+            self.assertEqual(r["give_the_viewer"], "blind/pack")
+            ballots = []
+            for n in (1, 2):
+                name = f"b{n}.json"
+                ranked = sorted(key["labels"], key=lambda x: key["labels"][x] != "words")
+                (root / name).write_text(json.dumps(ballot(n, *ranked)))
+                ballots += ["--ballot", name]
+            r = self.fc(root, "blind-result", "--pack", "blind", *ballots, "--out", "result.json")
+            self.assertEqual(r["winner"], "words")
+
+
+if __name__ == "__main__":
+    unittest.main()
