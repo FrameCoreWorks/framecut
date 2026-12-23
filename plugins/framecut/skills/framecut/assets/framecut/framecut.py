@@ -188,16 +188,16 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech"):
+        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech", "compare-takes"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "check-legibility", "check-heard"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -243,6 +243,19 @@ def main(argv=None):
             q.add_argument("--fix", action="append", default=[], help="CLIP=CENTRE or CLIP=START:END, 0 (left or top) to 1; repeat for each shot the sheet shows wrong")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
             q.add_argument("--sheet", required=True, help="New project-relative .jpg: every shot with its crop drawn on the picture")
+        if name == "sync-recordings":
+            q.add_argument("--to", required=True, help="Asset ID whose clock leads: the camera the edit is or will be cut on")
+            q.add_argument("--assets", required=True, help="The other recordings of the same moment, separated by commas: cameras and sound recorders")
+        if name == "plan-cameras":
+            q.add_argument("--sequence", required=True)
+            q.add_argument("--sync", required=True, help="Project-relative result of sync-recordings")
+            q.add_argument("--show", action="append", default=[], help="CLIP=CAMERA; repeat for each clip another camera shows")
+            q.add_argument("--sound", help="The recording that is heard throughout (default: the one the others were synced to)")
+            q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operations, ready for `apply --ops`")
+        if name == "compare-takes":
+            q.add_argument("--takes", help="Lines (s004 or s004-s006) or seconds (12.5-16), separated by commas, each optionally after ASSET: (default: every line read-speech found said twice)")
+            q.add_argument("--python", help="Python with onnxruntime and numpy, for finding faces (default: the one running FrameCut)")
+            q.add_argument("--sheet", required=True, help="New project-relative .jpg: a row of close-ups for each take")
         if name == "plan-punch-in":
             q.add_argument("--deliverable", required=True)
             q.add_argument("--tight", help="Clip IDs that come closer, separated by commas: the lines that matter (default: every second piece of a take)")
@@ -435,6 +448,26 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), result)
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet if target.is_file() else None}
+            elif cmd == "sync-recordings":
+                from fc_sync import sync
+                result = sync(project, args.to, [s.strip() for s in args.assets.split(",") if s.strip()], root)
+                atomic_json(confined_output(root, args.out), result)
+                result["path"] = args.out
+            elif cmd == "plan-cameras":
+                from fc_sync import plan_cameras
+                require(all(s.count("=") == 1 for s in args.show) and (args.show or args.sound), "Use --show CLIP=CAMERA, --sound RECORDING, or both")
+                result = plan_cameras(project, args.sequence, read_json(confined(root, args.sync, True)), dict(s.split("=") for s in args.show), args.sound)
+                require(result["operations"], "Nothing would change")
+                atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
+                atomic_json(confined_output(root, args.ops_out), result["operations"])
+                result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out}
+            elif cmd == "compare-takes":
+                from fc_takes import compare_takes
+                target = confined_output(root, args.sheet)
+                require(target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists(), "--sheet needs a new .jpg or .png path")
+                result = compare_takes(project, args.asset, root, [s.strip() for s in args.takes.split(",") if s.strip()] if args.takes else None, target, python=args.python)
+                atomic_json(confined_output(root, args.out), result)
+                result = {**result, "path": args.out, "sheet": args.sheet}
             elif cmd == "check-legibility":
                 from fc_legibility import check_legibility
                 target = confined_output(root, args.sheet) if args.sheet else None

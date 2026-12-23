@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-23
 
+- FrameCut 0.17.0: `compare-takes` puts the takes of a line side by side as close-ups and names the soft, dark, missing, turned or restless face; `sync-recordings` and `plan-cameras` cut between cameras with one sound throughout.
 - FrameCut 0.16.0: `plan-punch-in` hides the jumps inside a speaker's take by coming closer with the eyes in place, and `check-edit` accepts a clear change of size.
 - FrameCut 0.15.0: 9:16 crops are built around the speaker's face, and `check-legibility` names writing that covers a face.
 - README: a picture of a finished film, how to install in one line, and plainer words. The plugin itself is unchanged.

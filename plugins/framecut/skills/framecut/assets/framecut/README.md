@@ -213,6 +213,25 @@ Faces come first: two pictures a second of each shot (at most 60) go through the
 
 For every base clip without its own framing the command writes a crop into that deliverable's `framing`. Without a face, columns (or rows, when the delivery is wider than the source) are scored by detail, colour away from the common one and movement in five frames. `holds` is the share of that interest inside the crop, `by_chance` what any crop would hold; close together means `look`: the shot is spread out. A travelling crop becomes an `x` or `y` track and is proposed only for one-way movement over an eighth of the picture. `--fix ID=CENTRE` or `ID=START:END` replaces the proposal and may also reframe a clip that already has framing. The master edit and other deliverables stay as they are.
 
+### Several cameras and a sound recorder
+
+```bash
+python3 framecut.py sync-recordings project.json --to camera-a --assets camera-b,recorder --out sync.json
+python3 framecut.py plan-cameras project.json --sequence main --sync sync.json --show c4=camera-b [--sound recorder] --out cameras.json --ops-out cameras-ops.json
+```
+
+`sync-recordings` compares the rises of the voice for a first estimate and then seven stretches of four seconds in full detail. `offset` and `drift` give the time in the other recording: `t * (1 + drift) + offset`; `agreement` counts the points on one line within 4 ms and `spread_ms` their distance from it. Fewer than three clear points: `found` is false. It needs only FFmpeg, and up to three hours a file.
+
+`plan-cameras` replaces the asset and source time of the named clips, mutes the pictures of synced recordings and lays the `--sound` recording (default: the reference) under them as `voice-...` events anchored to the clips; sound that runs on under a change of camera stays one event. A crop, effect or keyframe made for the old camera is left out and named in `warnings`. It stops when a camera was not running at that moment. Captions follow the recording that is heard, so that one needs the transcript.
+
+### Takes side by side
+
+```bash
+python3 framecut.py compare-takes project.json --asset camera --out takes.json --sheet takes.jpg [--takes s004,s011,camera2:12.5-16] [--python /absolute/isolated/bin/python]
+```
+
+Up to four pictures a second of each take (at most 24) go through the face model. `face_seen` and `looks_away` are shares of those pictures, `sharpness` is the detail of the face against the sharpest take, `moves` the travel of the eyes between two pictures in face widths, `light` the brightness of the face. `notes` compares only takes of one group. Without `--takes` the groups are the lines `read-speech` found said twice; with it, the named lines or seconds are one group and may come from several recordings. The sheet shows eight close-ups a take. Closed eyes and expression are not measured: they are what the sheet is for. Without onnxruntime the command stops with `missing_capability`.
+
 ### Closer on a jump cut
 
 ```bash
