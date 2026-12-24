@@ -30,9 +30,10 @@ class CameraTest(unittest.TestCase):
         self.root = Path(temp.name) / "Kamil's film, [A&B]; 50% a:b"
         self.root.mkdir()
 
-    def code(self, name, value, tags=(), matrix='bt709'):
+    def code(self, name, value, tags='bt709:color_primaries=bt709', matrix='bt709'):
         """A clip of one grey: `value` is the 10-bit code that stands in the file."""
-        ffmpeg(['-f', 'lavfi', '-i', f'color=black:s=64x64:r=25:d=0.4,format=yuv420p10le,geq=lum={value}:cb=512:cr=512', '-c:v', 'ffv1', '-color_range', 'tv', '-colorspace', matrix, *tags, str(self.root / name)])
+        ffmpeg(['-f', 'lavfi', '-i', f'color=black:s=64x64:r=25:d=0.4,format=yuv420p10le,geq=lum={value}:cb=512:cr=512,setparams=range=tv:colorspace={matrix}:color_trc={tags}', '-c:v', 'ffv1', '-color_range', 'tv',
+                '-colorspace', matrix, str(self.root / name)])
         return ingest(self.root, name, 'cam')
 
     def grey(self, asset):
@@ -70,7 +71,7 @@ class CameraTest(unittest.TestCase):
                     self.assertAlmostEqual(channel / 255, .447, delta=.012)
 
     def test_hdr_is_known_by_its_tags(self):
-        asset = self.code('hlg.mkv', 64 + round(.75 * 876), ('-color_trc', 'arib-std-b67', '-color_primaries', 'bt2020'), 'bt2020nc')
+        asset = self.code('hlg.mkv', 64 + round(.75 * 876), 'arib-std-b67:color_primaries=bt2020', 'bt2020nc')
         self.assertEqual(asset['probe']['color_transfer'], 'arib-std-b67')
         self.assertAlmostEqual(self.grey(asset)[1] / 255, .903, delta=.012)
         self.assertAlmostEqual(self.grey({**asset, 'camera': {'profile': 'none'}})[1] / 255, .75, delta=.012)

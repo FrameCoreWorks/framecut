@@ -230,6 +230,16 @@ python3 framecut.py plan-cameras project.json --sequence main --sync sync.json -
 
 `--by-speaker` looks at every synced camera during each clip and shows the one where the lips move clearly more than on the others; `speakers` lists the measured movement. A clip where nobody or more than one camera shows moving lips (a wide shot beside a close one) stays as it is, `--show` wins over the measurement, and nothing is split: cut the clips where the speaker changes first. Needs the face models.
 
+### A master for the archive, a colourist or a translation
+
+```bash
+python3 framecut.py render project.json --deliverable main --out renders/r5-master --mode master --max-disk-mb 20000
+```
+
+A master passes the gates of a final and holds its files, and adds `master.mov` (ProRes 422 HQ, 10-bit 4:2:2, 24-bit sound), `master-textless.mov` (the same film without captions and titles, only when there are any) and `stems/dialogue.wav`, `music.wav` and `sfx.wav` (48 kHz, 32-bit float, the length of the film). The parts carry the gain of the mix, with the music already lowered under speech, and no limiter: laid together they are the mix, except on peaks the limiter lowered (`master.peaks_over_db` in the receipt). A sound belongs to the part named by its `bus`; a clip's own sound is dialogue.
+
+Inside, clips are kept finer than for a final, but FrameCut works on the picture in 8 bits per channel: this is a clean copy of the finished film, not the camera's 10 bits. ProRes takes about 220 Mb/s at 1080p; the disk check counts it.
+
 ### HDR and log footage
 
 HDR (HLG from phones, PQ) is recognised by its tags and shown in Rec.709 everywhere: sheets, stills, boards and renders. The compile warning `hdr_converted` names it. Log carries no tag, so name the profile:

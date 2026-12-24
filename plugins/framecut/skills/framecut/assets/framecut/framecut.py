@@ -220,7 +220,8 @@ def main(argv=None):
         if name == "undo": q.add_argument("--revision", type=int, required=True)
         if name in ("compile", "render", "motion-request", "preview-frame", "storyboard"): q.add_argument("--deliverable", required=True)
         if name == "render":
-            q.add_argument("--mode", choices=("preview", "final"), default="preview")
+            q.add_argument("--mode", choices=("preview", "final", "master"), default="preview",
+                           help="master: a final plus ProRes 422 HQ, a copy without words and separate sound parts")
             q.add_argument("--timeout", type=int, help="Seconds each render step may take (default: from the render time estimate)")
             q.add_argument("--max-disk-mb", type=int, default=2048)
             q.add_argument("--estimate", action="store_true", help="Report the time estimate and the step budget; render nothing")
