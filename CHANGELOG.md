@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-24
 
+- FrameCut 0.24.0: makes a song exactly as long as the film by leaving out or repeating whole bars, with its own opening and ending, and grades every join.
 - FrameCut 0.23.0: takes back a timeline that an editor changed in DaVinci Resolve or Premiere and lists the changes in words, and remembers, if the user agrees, which ideas they liked and rejected.
 - FrameCut 0.22.0: hands the whole timeline to DaVinci Resolve or Premiere: dissolves, speed, framing, voice and music with their levels.
 - FrameCut 0.21.0: holds shaky shots calmer, or as still as on a tripod, without extra programs.

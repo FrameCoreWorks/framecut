@@ -291,4 +291,4 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
             "limitations": ["The ending is the last sound above the threshold; a long reverb tail can make it later than the final hit "
                             "(pass --land-at with the hit time).",
                             "The bars come from the beat file: check by ear that the entry sits on a bar's first beat.",
-                            "A cut inside the track (removing bars to fit) is not planned here; split the music by hand on a downbeat."]}
+                            "This keeps the ending and loses the opening; `fit-music` keeps both by leaving out or repeating whole bars."]}

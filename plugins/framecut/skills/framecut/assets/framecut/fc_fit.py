@@ -1,0 +1,280 @@
+"""Music cut to a length: `fit-music` leaves out or repeats whole bars where the song resembles itself, and keeps its own ending.
+
+Every beat gets a small portrait: its chord and how loud its low, middle and high parts are. A join from one beat to another is good
+when the four beats before and after it look alike on both sides, on the same count of the bar. The cheapest chain of such joins that
+gives the length wins; what is left over is taken up by a slightly different speed. Needs only FFmpeg."""
+from __future__ import annotations
+
+import copy
+import math
+import re
+import wave
+from fractions import Fraction
+
+from fc_core import apply_operations, integer, number, ratio, require
+from fc_time import fraction_data
+from music_map import RATE, _floats, envelopes, note_changes
+
+AROUND = 4                 # beats compared on each side of a join
+SHORTEST = 8               # beats played between two joins
+JOIN = .1                  # what any join costs, so one good join beats three
+CLEAR, FAIR = .16, .28     # a join up to the first is hardly noticed; above the second it is likely heard
+FINE = 8000                # samples a second for laying two attacks on each other
+
+
+def portraits(path, beats, seconds):
+    """(chord as a unit vector or None, levels in dB of three bands in both halves of the beat) for every beat."""
+    bands = envelopes(path, seconds)
+    _, chords = note_changes(path, beats, seconds)
+    ends = [*beats[1:], beats[-1] + (beats[-1] - beats[-2])]
+    peaks = [max(band) + 1e-10 for band in bands]
+    rows = []
+    for a, b, chord in zip(beats, ends, chords):
+        size = math.sqrt(sum(v * v for v in chord)) if chord else 0
+        levels = []
+        for band, peak in zip(bands, peaks):
+            for x, y in ((a, (a + b) / 2), ((a + b) / 2, b)):
+                part = band[int(x * RATE):max(int(x * RATE) + 1, int(y * RATE))] or [0.0]
+                levels.append(max(-45.0, 10 * math.log10(sum(part) / len(part) / peak + 1e-10)))
+        rows.append(([v / size for v in chord] if size else None, levels))
+    return rows
+
+
+def unlike(a, b):
+    """0 for two beats that sound the same, 1 for two that have nothing in common."""
+    if a[0] and b[0]:
+        chord = min(1.0, 2.5 * (1 - sum(p * q for p, q in zip(a[0], b[0]))))
+    else:
+        chord = 0.0 if a[0] is b[0] else 1.0
+    return .55 * chord + .45 * min(1.0, sum(abs(p - q) for p, q in zip(a[1], b[1])) / len(a[1]) / 9)
+
+
+def joins(rows, beats, meter, first, words, longer):
+    """[(cost, unlikeness, leave at beat, enter at beat)], the best few for every number of beats left out or repeated."""
+    n, found, seen = len(rows), {}, {}
+    half = meter // 2 if meter and meter % 2 == 0 else None
+    def between(i, j):
+        key = (i, j) if i < j else (j, i)
+        if key not in seen:
+            seen[key] = unlike(rows[i], rows[j])
+        return seen[key]
+    def spoken(k):
+        return any(a + .03 < beats[k] < b - .03 for a, b in words)
+    busy = [spoken(k) for k in range(n)]
+    for i in range(SHORTEST, n - SHORTEST):
+        for j in range(SHORTEST, n - SHORTEST):
+            step = j - i
+            if (step >= 0) == longer or abs(step) < (meter or 4):
+                continue
+            extra = 0.0
+            if meter and step % meter:
+                if step % meter != half:
+                    continue
+                extra += .12
+            if meter and step % (4 * meter):
+                extra += .03
+            if meter and (i - first) % meter:
+                extra += .03
+            extra += .25 * (busy[i] + busy[j])
+            pairs = [(k, 1.0 if k in (-1, 0) else .7) for k in range(-AROUND, AROUND)]
+            differs = sum(w * between(i + k, j + k) for k, w in pairs) / sum(w for _, w in pairs)
+            row = found.setdefault(step, [])
+            row.append((differs + extra + JOIN, differs, i, j))
+            if len(row) > 24:
+                row.sort()
+                del row[6:]
+    return [r for rows_ in found.values() for r in sorted(rows_)[:4]]
+
+
+def chain(edges, beats, total, wanted, stretch, most):
+    """The cheapest joins that bring `total` seconds to `wanted`: (cost, [edges], seconds played at normal speed)."""
+    def judged(cost, moved):
+        length = total + moved
+        speed = length / wanted
+        if speed > 1 + stretch or length <= 0:
+            return None
+        short = max(0.0, wanted - length / (1 - stretch))
+        return cost + .06 * min(1, abs(speed - 1) / max(stretch, 1e-6)) + .25 * short + (10 if short > 2.5 else 0)
+    best, need = None, wanted - total
+    start = judged(0.0, 0.0)
+    if start is not None:
+        best = (start, [], total)
+    edges = sorted(edges)
+    layer = {0: [(0.0, 0, [], 0.0)]}
+    for _ in range(most):
+        following = {}
+        for kept in layer.values():
+            for cost, last, path, moved in kept:
+                for edge in edges:
+                    now = cost + edge[0]
+                    if best is not None and now >= best[0]:
+                        break
+                    if edge[2] < last + SHORTEST:
+                        continue
+                    gone = moved + beats[edge[2]] - beats[edge[3]]
+                    if (need < 0 and total + gone < wanted * (1 - stretch) - 2.5) or (need > 0 and total + gone > wanted * (1 + stretch)):
+                        continue
+                    again = .04 * sum(1 for e in path if e[2:] == edge[2:])
+                    full = judged(now + again, gone)
+                    if full is not None and (best is None or full < best[0]):
+                        best = (full, [*path, edge], total + gone)
+                    row = following.setdefault((round(gone, 1), edge[3] // 16), [])
+                    row.append((now + again, edge[3], [*path, edge], gone))
+                    if len(row) > 6:
+                        row.sort(key=lambda r: (r[0], r[1]))
+                        del row[2:]
+        layer = {k: sorted(v, key=lambda r: (r[0], r[1]))[:2] for k, v in following.items()}
+        if not layer:
+            break
+    return best
+
+
+def exact(seconds):
+    return Fraction(round(seconds * 1_000_000), 1_000_000)
+
+
+def aligned(samples, leave, enter):
+    """Seconds to add to `enter` so the attacks of both places fall together, within 20 ms, and how alike they are there."""
+    size, reach = int(.35 * FINE), int(.02 * FINE)
+    a, b = int((leave - .15) * FINE), int((enter - .15) * FINE)
+    if a < 0 or b - reach < 0 or a + size > len(samples) or b + reach + size > len(samples):
+        return 0.0, 0.0
+    here = samples[a:a + size:2]
+    energy = math.sqrt(sum(v * v for v in here))
+    best = (0.0, 0)
+    for shift in range(-reach, reach + 1):
+        there = samples[b + shift:b + shift + size:2]
+        size_there = math.sqrt(sum(v * v for v in there))
+        if energy and size_there:
+            score = sum(p * q for p, q in zip(here, there)) / energy / size_there - .0005 * abs(shift)
+            best = max(best, (score, shift))
+    return (best[1] / FINE, best[0]) if best[0] > .5 else (0.0, best[0])
+
+
+def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0, end_frame=None, stretch=2.0, most=6, event_id="music", gain_db=0.0, duck_db=None):
+    seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
+    require(seq is not None, "Unknown sequence")
+    asset = project["assets"].get(asset_id)
+    require(asset is not None and asset["probe"].get("has_audio"), "The music asset has no audio stream")
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,50}", event_id), "Invalid --id")
+    fps = ratio(seq["fps"])
+    end_frame = seq["duration"] if end_frame is None else integer(end_frame, "end frame", 1, seq["duration"])
+    integer(start_frame, "start frame", 0, end_frame - 1)
+    stretch = number(stretch, "--stretch", 0, 4) / 100
+    integer(most, "--max-joins", 0, 40)
+    wanted = float(Fraction(end_frame - start_frame) / fps)
+    beats = [float(b) for b in grid.get("beats", []) if float(b) < ending]
+    require(len(beats) >= 2 * SHORTEST + AROUND, "This song has no steady beat to cut on; use backtime-music, which keeps the ending and cuts the head", "unsupported_operation")
+    meter = grid.get("meter") or {}
+    known = meter.get("confidence") in ("clear", "likely") and grid.get("bars")
+    count, first = (meter["beats_per_bar"], grid["bars"][0]["beat"]) if known else (None, 0)
+    analysis = project["analyses"].get(asset_id, {})
+    words = [(w["start"], w["end"]) for w in analysis.get("words", []) if w.get("start") is not None]
+    longer = wanted > ending
+    warnings = [] if known else ["bars_unknown: the bar lines of this song are uncertain; listen to every join, or run `beats` again with --downbeat-at"]
+    edges = joins(portraits(source, beats, ending + 1), beats, count, first, words, longer) if abs(ending / wanted - 1) > min(stretch, .002) else []
+    best = chain(edges, beats, ending, wanted, stretch, most)
+    require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
+    _, path, length = best
+    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", ending + 1) if path else []
+    told, moves = [], []
+    for cost, differs, i, j in path:
+        shift, alike = aligned(sound, beats[i], beats[j])
+        moves.append((exact(beats[i]), exact(beats[j] + shift)))
+        length -= shift
+        sections = [next((s["letter"] for s in grid.get("sections", []) if s["start"] - .05 <= beats[k] < s["end"] - .05), None) for k in (i, j)]
+        told.append({"leaves": round(beats[i], 3), "enters": round(beats[j] + shift, 3), "bars": round((j - i) / count, 2) if count else None, "beats": j - i, "sections": sections,
+                     "unlike": round(differs, 3), "verdict": "clean" if differs <= CLEAR else "listen" if differs <= FAIR else "likely heard"})
+    speed = Fraction(str(round(min(1 + stretch, max(1 - stretch, length / wanted)), 6)))
+    if abs(speed - 1) < Fraction(1, 20000):
+        speed = Fraction(1)
+    early = wanted - length / float(speed)
+
+    # Pieces on the timeline. The change of piece ends just before the beat, so the beat itself is heard once and whole.
+    tick = Fraction(asset["probe"]["time_base"])
+    origin = Fraction(asset["probe"]["start_pts"]) * tick
+    lap = max(1, round(fps / 30))
+    events, begin, offset = [], start_frame, Fraction(0)              # song second = offset + speed * seconds since start_frame
+    def song(frame):
+        return offset + speed * Fraction(frame - start_frame) / fps
+    last = min(end_frame, start_frame + math.ceil(exact(length) / speed * fps))
+    for n, (leave, enter) in enumerate([*moves, (None, None)]):
+        if leave is None:
+            stop = last
+        else:
+            beat = start_frame + (leave - offset) / speed * fps
+            stop = math.floor(beat - Fraction(8, 1000) * fps)
+        event = {"id": event_id if not n else f"{event_id}-{n + 1}", "asset": asset_id, "start": begin, "duration": stop - begin, "bus": "music"}
+        at = max(origin, song(begin) + origin)
+        event["source_in"] = at // tick
+        rest = at - event["source_in"] * tick
+        if rest:
+            event["source_remainder"] = fraction_data(rest)
+        if speed != 1:
+            event["speed_curve"] = [{"frame": f, "speed": fraction_data(speed)} for f in (0, stop - begin)]
+        if gain_db:
+            event["gain_db"] = gain_db
+        if duck_db is not None:
+            event["duck_db"] = duck_db
+        if n:
+            event["fade"] = float(Fraction(lap) / fps)
+        elif leave is not None:
+            # Only its end is lowered: a fade of its own would also soften the first note of the film.
+            event["keyframes"] = {"gain_db": [{"frame": stop - begin - lap, "value": 0}, {"frame": stop - begin, "value": -40}]}
+        events.append(event)
+        if leave is not None:
+            told[n]["frame"] = stop
+            told[n]["at"] = round(float(Fraction(stop) / fps), 2)
+            begin = stop - lap
+            offset += enter - leave
+    # The song's file may stop right at its last sound.
+    tail = events[-1]
+    over = float((Fraction(tail["source_in"]) * tick - origin + speed * Fraction(tail["duration"]) / fps) - Fraction(str(asset["probe"]["duration"])))
+    if over > 0:
+        tail["duration"] -= math.ceil(over / float(speed) * fps)
+        if "speed_curve" in tail:
+            tail["speed_curve"][-1]["frame"] = tail["duration"]
+    old = [e for e in seq.get("audio", []) if e["id"] != event_id and not (re.fullmatch(re.escape(event_id) + r"-\d+", e["id"]) and e["asset"] == asset_id)]
+    for other in old:
+        if other.get("bus") == "music" and other.get("start", 0) < end_frame and other.get("start", 0) + other["duration"] > start_frame:
+            warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
+    clean = None
+    if any(j["verdict"] == "likely heard" for j in told):
+        once = [beats[i] - beats[j] for _, differs, i, j in edges if differs <= CLEAR]
+        lengths = {round(ending + a + b, 2) for a in once for b in [0.0, *once] if ending + a + b > 2 * SHORTEST * (beats[1] - beats[0])}
+        clean = []
+        for value in sorted(lengths, key=lambda v: abs(v - wanted)):
+            if all(abs(value - other) > .5 for other in clean) and len(clean) < 3:
+                clean.append(value)
+        warnings.append("weak_join: the song does not repeat well enough here; listen, " + (f"move the end to one of {sorted(clean)} s after the music starts, " if clean else "") + "or use backtime-music")
+    if early > .75:
+        warnings.append(f"ends_early: the song's last sound comes {early:.1f} s before the end; let the picture end with it, or raise --stretch")
+    operation = {"op": "set_audio", "sequence": sequence_id, "value": [*copy.deepcopy(old), *events]}
+    apply_operations(project, [operation])
+    return {"status": "fit_plan", "sequence": sequence_id, "asset": asset_id, "song_seconds": round(ending, 3), "wanted_seconds": round(wanted, 3), "joins": told,
+            **({"clean_lengths_seconds": sorted(clean)} if clean else {}), "speed_percent": round(float(speed) * 100, 3), "ends_early_seconds": round(max(0.0, early), 3), "events": [e["id"] for e in events], "warnings": warnings, "operations": [operation],
+            "limitations": ["The joins are chosen by measured likeness of chords and levels, not by ear: listen to each one, above all under singing."]}
+
+
+def write_joins(root, project, plan, cache, out, around=4.0):
+    """A WAV with every join as the film will play it: `around` seconds on each side, half a second of silence between two joins."""
+    from fc_render import soundtrack
+    seq = copy.deepcopy(next(s for s in project["sequences"] if s["id"] == plan["sequence"]))
+    names = set(plan["events"])
+    seq["audio"] = [e for e in plan["operations"][0]["value"] if e["id"] in names]
+    seq["tracks"] = []
+    seq["clips"] = []
+    mix = soundtrack(root, project, seq, {}, cache)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fps, starts, wrote = ratio(seq["fps"]), [], 0
+    with wave.open(str(mix), "rb") as reader, wave.open(str(out), "wb") as writer:
+        rate, size = reader.getframerate(), reader.getnchannels() * reader.getsampwidth()
+        writer.setparams(reader.getparams())
+        for join in plan["joins"]:
+            middle = int(Fraction(join["frame"]) / fps * rate)
+            first, last = max(0, middle - int(around * rate)), min(reader.getnframes(), middle + int(around * rate))
+            reader.setpos(first)
+            starts.append(round((wrote + middle - first) / rate, 2))
+            writer.writeframes(reader.readframes(last - first) + bytes(size * (rate // 2)))
+            wrote += last - first + rate // 2
+    return starts

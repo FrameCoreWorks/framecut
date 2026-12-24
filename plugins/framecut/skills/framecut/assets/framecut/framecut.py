@@ -192,16 +192,16 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "read-edit", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "fit-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "read-edit", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech", "compare-takes", "clean-voice"):
+        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "fit-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "read-edit", "check-legibility", "check-heard"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "fit-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "read-edit", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -356,6 +356,18 @@ def main(argv=None):
             q.add_argument("--id", default="music", help="Audio event ID (an existing event with this ID is replaced)")
             q.add_argument("--gain-db", type=float, default=0.0)
             q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
+        if name == "fit-music":
+            q.add_argument("--sequence", required=True)
+            q.add_argument("--ops-out", required=True, help="New project-relative path for the operation to review and apply")
+            q.add_argument("--beats", required=True, help="Music map JSON from `beats` for this asset")
+            q.add_argument("--start-frame", type=int, default=0, help="Frame the music starts on")
+            q.add_argument("--end-frame", type=int, help="Frame the song's own ending lands on (default: the sequence end)")
+            q.add_argument("--stretch", type=float, default=2.0, metavar="PERCENT", help="Most the speed may change, 0 to 4 percent; the pitch moves with it (default 2)")
+            q.add_argument("--max-joins", type=int, default=6)
+            q.add_argument("--id", default="music", help="Audio event ID; the pieces are ID, ID-2, ID-3 and replace those already there")
+            q.add_argument("--gain-db", type=float, default=0.0)
+            q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
+            q.add_argument("--joins-out", help="New project-relative WAV: every join with four seconds around it, to check by ear")
         if name == "qa-frames":
             q.add_argument("--bundle", required=True)
             q.add_argument("--every", type=float, default=0.5, help="Grid spacing over the whole film, seconds")
@@ -640,6 +652,25 @@ def main(argv=None):
                 if "accents" in grid:
                     result["strong_beats"] = len(grid["accents"]["strong"])
                 result.update(beats=len(grid["beats"]), path=args.out, click=args.click)
+            elif cmd == "fit-music":
+                from fc_editor import audible_end
+                from fc_fit import plan_fit, write_joins
+                asset = project["assets"][args.asset]
+                require(asset["probe"].get("has_audio"), "This asset has no audio stream")
+                source = confined(root, asset["path"], True)
+                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
+                require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
+                grid = read_json(confined(root, args.beats, True))
+                require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
+                plan = plan_fit(project, args.sequence, args.asset, source, audible_end(source, args.threshold_db), grid, args.start_frame, args.end_frame,
+                                args.stretch, args.max_joins, args.id, args.gain_db)
+                if args.joins_out and plan["joins"]:
+                    from fc_render import Cache
+                    places = write_joins(root, project, plan, Cache(root, project["id"], {}, 600), confined_output(root, args.joins_out))
+                    plan["joins_file"] = {"path": args.joins_out, "joins_at_seconds": places}
+                atomic_json(confined_output(root, args.ops_out), plan["operations"])
+                atomic_json(confined_output(root, args.out), plan)
+                result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file") if k in plan}
             elif cmd == "backtime-music":
                 from fc_editor import audible_end, plan_music_backtime
                 asset = project["assets"][args.asset]
