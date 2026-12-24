@@ -289,7 +289,7 @@ def validate(project, root=None, verify_sources=False):
             require(isinstance(events, list) and len(events) <= 2000, "Too many events", "resource_limit")
             for event in events:
                 keys(event, ("id", "asset", "start", "duration", "source_in", "speed", "gain_db", "mute", "fit", "crop", "transition",
-                             "transition_style", "anchor", "rect", "alpha", "text", "size", "color", "animation", "position", "fade", "bus", "duck_db", "note", "keyframes", "keyframe_offset", "speed_curve", "freeze", "source_remainder", "effects"),
+                             "transition_style", "anchor", "rect", "alpha", "text", "size", "color", "animation", "position", "fade", "bus", "duck_db", "note", "keyframes", "keyframe_offset", "speed_curve", "freeze", "source_remainder", "effects", "steady"),
                      ("id", "duration"))
                 identifier(event["id"])
                 if "note" in event:
@@ -323,6 +323,11 @@ def validate(project, root=None, verify_sources=False):
                 integer(event.get("source_in", asset["probe"]["start_pts"]), "source in PTS", -MAX_INTEGER)
                 validate_time(event, fps, Fraction(asset["probe"]["time_base"]))
                 validate_effects(event.get("effects", []), "audio" if kind == "audio" else "picture")
+                if event.get("steady") is not None:
+                    require(kind in ("clips", "overlays") and asset["kind"] == "video", "Only a filmed clip can be steadied")
+                    keys(event["steady"], ("path", "sha256"), ("path", "sha256"))
+                    if root is not None:
+                        confined(root, event["steady"]["path"], verify_sources)
                 if kind == "audio":
                     require(set(event.get("keyframes", {})) <= {"gain_db"}, "Audio supports gain keyframes only")
                     require(not event.get("freeze"), "Use a gap for silent audio; freeze is a picture operation")

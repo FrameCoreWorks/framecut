@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.21.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop named stabilisation as missing, and FFmpeg's own tool for it is absent from common builds (Homebrew).
+
+- **New command `plan-steady`**: measures how the camera trembled in every filmed clip and holds the shaky ones calmer. `calm` keeps pans, `still` holds an interview as on a tripod. The picture comes only as much closer as its edges need, the recording stays as it is, and splits and trims keep the result.
+- It follows the room and not the person: the sides and the top of the picture decide. A real interview showed why: a checked shirt had more to follow than the wall behind it.
+- Works with any FFmpeg, needs only numpy, and sends nothing anywhere.
+- Evidence: on real clips shaken on purpose the camera's way is found to about 0.1 pixel per frame; in a hand-held interview the trembling of the wall fell from 1.9 to 0.3 pixels of 1080. `NOT_RUN`: a walking shot, a strong rolling shutter, a Mac, a viewer's eyes.
+
 ## 0.20.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop: FrameCut refused HDR, which phones record by default, and showed log footage flat and grey.

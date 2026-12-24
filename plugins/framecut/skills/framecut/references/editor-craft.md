@@ -279,7 +279,7 @@ A second deliverable (9:16 beside 16:9) shares the edit; only the framing differ
 
 Say so plainly and offer the route that exists, instead of approximating silently:
 
-- **Tracking a subject through a shot** (a moving mask, Magic Mask, object tracking), stabilisation and rotoscoping: not available. With several cameras you name who is seen; FrameCut does not pick the speaker. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
+- **Tracking a subject through a shot** (a moving mask, Magic Mask, object tracking) and rotoscoping: not available. With several cameras you name who is seen; FrameCut does not pick the speaker. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
 - **Colour by region and log** (LUTs, wheels, qualifiers, windows, scopes, log transforms): not available; grading and shot matching for Rec.709 are ([colour](#colour-for-editors)).
 - **Voice isolation, dialogue levelling, compression and de-essing:** use the high-pass, low-pass and denoise effects, or Earshot through Toolbox for analysis.

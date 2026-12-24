@@ -48,7 +48,7 @@ Every job walks this path; a small job skips steps, never the order. Open the pa
 | 2 Research | A song, artist, brand or show in the job: look them up first | the artist card is in the answer | [artist and song](references/artist-and-song-research.md) |
 | 3 Look and listen | `analyze`, `beats`, `read-speech` | a source log with the best moments and what is missing | [run the edit](references/run-the-edit.md#look-at-the-material) |
 | 4 Idea | Bring directions, or choose when the choice is yours | one sentence says what the viewer will feel or know | [edit ideas](references/edit-ideas.md) |
-| 5 Rough whole | `plan-assembly`, `apply`, `check-edit --sheet`, step aside | it works without effects, and one other way was considered | [editor craft](references/editor-craft.md), [music videos](references/music-video-editing.md) |
+| 5 Rough whole | `plan-assembly`, `apply`, `check-edit --sheet`, `plan-steady` for shaky shots, step aside | it works without effects, and one other way was considered | [editor craft](references/editor-craft.md), [music videos](references/music-video-editing.md) |
 | 6 Look card | One page of colours, type, movement, light, texture and sound, before any engine starts | every designed piece can be made from it alone | [one film, several engines](references/one-film-several-engines.md) |
 | 7 Storyboard | Show the whole film in stills | the user accepted it: picture lock | [storyboard](references/storyboard-and-acceptance.md) |
 | 8 Finish | Sound written to `sound-cues`, then `check-colour`, `grade` and `grain`, then captions and `check-legibility` | each layer checked on frames before the next | [layered work](references/layered-work.md) |

@@ -51,6 +51,9 @@ def compile_project(project, root, deliverable_id):
             warnings.append({"code": "hdr_converted", "asset": event["asset"], "handling": f"HDR ({look['profile']}) is shown in Rec.709; look at faces and bright skies, and correct the exposure with set_camera"})
         elif asset["probe"].get("color_transfer", "unknown") == "unknown" and asset["kind"] != "audio" and not look:
             warnings.append({"code": "unlabelled_color", "asset": event["asset"], "handling": "treated as SDR; inspect the output"})
+        if event.get("steady"):
+            from fc_steady import load
+            load(root, asset, event, fps)
         if "motion_contract" in asset:
             ref = asset["motion_contract"]
             contract_path = confined(root, ref["path"], True)

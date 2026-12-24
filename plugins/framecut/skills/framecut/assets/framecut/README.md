@@ -64,7 +64,7 @@ Deliverables contain id, sequence, width, height, fit, captions, optional lufs/s
 
 ## Revision operations
 
-`apply --ops operations.json --base-revision N --reason ...` accepts an array of closed typed operations (plus the native edit operations listed below): `add_sequence`, `set_sequence`, `replace_clip`, `set_captions` (a partial value changes those settings and keeps the rest), `set_audio`, `set_overlays`, `set_texts`, `set_brief`, `set_authorization`, `set_locks`, `set_deliverables`, `set_voice` ([a clean voice](#a-clean-voice)), `set_camera` ([HDR and log footage](#hdr-and-log-footage)). Every operation has `op` and `value`; sequence-scoped edits include `sequence`, and replace_clip includes `id`. `set_sequence` preserves its ID. Changes create a new revision; stale base revision fails. No arbitrary JSON Patch, filtergraph, shell string or callback is accepted.
+`apply --ops operations.json --base-revision N --reason ...` accepts an array of closed typed operations (plus the native edit operations listed below): `add_sequence`, `set_sequence`, `replace_clip`, `set_captions` (a partial value changes those settings and keeps the rest), `set_audio`, `set_overlays`, `set_texts`, `set_brief`, `set_authorization`, `set_locks`, `set_deliverables`, `set_voice` ([a clean voice](#a-clean-voice)), `set_camera` ([HDR and log footage](#hdr-and-log-footage)), `set_steady` ([a shaky shot](#a-shaky-shot-held-calmer)). Every operation has `op` and `value`; sequence-scoped edits include `sequence`, and replace_clip includes `id`. `set_sequence` preserves its ID. Changes create a new revision; stale base revision fails. No arbitrary JSON Patch, filtergraph, shell string or callback is accepted.
 
 ```json
 [
@@ -252,6 +252,19 @@ python3 framecut.py camera-colour project.json --assets drone --lut luts/maker-t
 Profiles: `slog3` (S-Gamut3.Cine), `slog3-sgamut3`, `vlog`, `logc3`, `logc4`, `clog2`, `clog3`, `flog`, `flog2`, `nlog`, `dlog` (D-Gamut; not the D-Log M of smaller drones: use DJI's .cube), `applelog`, `hlg`, `pq`, `none`. The sheet shows each recording as stored and as converted; open it before applying. `--exposure` moves the recorded light by stops, before the bright parts are bent, so a dark or bright take is corrected here and not with an effect.
 
 The operation is `{"op":"set_camera","id":"a7-1","value":{"profile":"slog3","exposure":0.5}}` or `{"lut":{"path":"...","sha256":"..."}}`; `null` returns to the automatic choice. The recording stays as it is. FFmpeg applies one 3D table in 16 bits while decoding, before crop, effects and 8-bit work. White of the scene lands near 85 to 90 % and brighter light is bent, not cut. A .cube from a maker usually expects the picture from black to white (`--range video`); if the sheet looks crushed or milky, try `full`. The output stays SDR Rec.709.
+
+### A shaky shot held calmer
+
+```bash
+python3 framecut.py plan-steady project.json --sequence main --out steady.json --ops-out steady-ops.json
+python3 framecut.py plan-steady project.json --sequence main --clips interview-2 --mode still --out steady.json --ops-out steady-ops.json
+```
+
+Without `--clips` it measures every filmed clip and plans only those that really shake. `calm` (the default) keeps pans and walks and takes the trembling out; `--seconds` says how slow a movement must be to stay. `still` holds the room as on a tripod: for an interview or a shot that should not move, not for a walk. The picture comes closer by the reported `zoom`, at most `--most` (1.15), to hide its moving edges; what that cannot hide is left in, softly, and reported as `weak`.
+
+`shake` and `left` are the typical trembling before and after, in pixels of a 1080-pixel-high picture. The camera is read from the sides and the top of the picture, because the person in the middle moves on their own. A shot whose sides are full of moving people or water needs your eyes. Blur inside a shaken frame, bending from a fast rolling shutter and a camera that walks past near things are not corrected.
+
+`set_steady` stores the measured path with the clip (`null` takes it off) and the recording stays as it is. Splitting and trimming keep it; after a change of speed, or a trim that shows new frames, the compile stops and asks for a new `plan-steady`. Do it before crops, grading and captions. It needs numpy and about 30 ms per frame.
 
 ### A clean voice
 

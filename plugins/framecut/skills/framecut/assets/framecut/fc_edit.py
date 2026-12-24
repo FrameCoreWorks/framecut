@@ -4,7 +4,7 @@ from fc_core import (event_start, fingerprint, identifier, integer, keys, ratio,
 from fc_time import trim_time
 
 EDIT_OPERATIONS = {'split_clip', 'trim_clip', 'move_clip', 'remove_clip', 'freeze_frame',
-                   'set_keyframes', 'set_speed_curve', 'set_effects', 'set_framing'}
+                   'set_keyframes', 'set_speed_curve', 'set_effects', 'set_steady', 'set_framing'}
 
 
 def timeline_read(project, sequence_id=None):
@@ -95,6 +95,11 @@ def apply_edit(project, op):
         if field == 'speed_curve':
             clip.pop('speed', None)
             clip.pop('freeze', None)
+        return
+    if kind == 'set_steady':
+        clip.pop('steady', None)
+        if value is not None:
+            clip['steady'] = copy.deepcopy(value)
         return
     require(clip in seq['clips'], 'This structural edit requires a base picture clip')
     if kind == 'split_clip':
