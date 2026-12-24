@@ -105,7 +105,7 @@ def write_export(project, seq, output, relative, otio):
     if complex_edit:
         losses.append("Transitions or speed changes require the native FrameCut project; basic EDL/OTIO is withheld rather than flattened misleadingly.")
     atomic_json(output / "framecut-project.json", project)
-    atomic_json(output / "relink.json", {"base": "original project root", "assets": {k: {"path": a["path"], "sha256": a["sha256"]} for k, a in project["assets"].items()},
+    atomic_json(output / "relink.json", {"base": "original project root", "assets": {k: {"path": a["path"], "sha256": a["sha256"], **({"voice": a["voice"]} if a.get("voice") else {})} for k, a in project["assets"].items()},
                                           "note": "Media is not copied; relink to the original project root. This snapshot is not a standalone media bundle."})
     with (output / "shots.csv").open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=("source", "in", "out", "record_in", "name", "note", "source_hash", "record_frames"))
@@ -188,16 +188,16 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech", "compare-takes"):
+        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "check-legibility", "check-heard"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -255,6 +255,15 @@ def main(argv=None):
             q.add_argument("--python", help="Python with onnxruntime and numpy, for --by-speaker (default: the one running FrameCut)")
             q.add_argument("--sound", help="The recording that is heard throughout (default: the one the others were synced to)")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operations, ready for `apply --ops`")
+        if name == "clean-voice":
+            q.add_argument("--voice", required=True, help="New project-relative .wav: the cleaned voice, as long as the recording")
+            q.add_argument("--sample", help="New project-relative .wav: ten seconds before and the same ten after, equally loud")
+            q.add_argument("--strength", type=float, default=18, help="How many decibels lower the room gets, 0 (leave it) to 40")
+            q.add_argument("--level", type=float, default=6, help="How far a quiet or loud line may be moved, 0 to 12 decibels")
+            q.add_argument("--keep-tone", action="store_true", help="Leave boom, dullness and sharp s as recorded")
+            q.add_argument("--channel", choices=("auto", "mix", "left", "right"), default="auto", help="Which side of a stereo recording holds the voice")
+            q.add_argument("--python", help="Python with onnxruntime and numpy (default: the one running FrameCut)")
+            q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
         if name == "compare-takes":
             q.add_argument("--takes", help="Lines (s004 or s004-s006) or seconds (12.5-16), separated by commas, each optionally after ASSET: (default: every line read-speech found said twice)")
             q.add_argument("--python", help="Python with onnxruntime and numpy, for finding faces (default: the one running FrameCut)")
@@ -470,6 +479,14 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out}
+            elif cmd == "clean-voice":
+                from fc_voice import clean_voice
+                result = clean_voice(project, args.asset, root, confined_output(root, args.voice), confined_output(root, args.sample) if args.sample else None,
+                                     args.strength, args.level, not args.keep_tone, args.channel, args.python)
+                atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
+                if result["operations"]:
+                    atomic_json(confined_output(root, args.ops_out), result["operations"])
+                result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out if result["operations"] else None}
             elif cmd == "compare-takes":
                 from fc_takes import compare_takes
                 target = confined_output(root, args.sheet)

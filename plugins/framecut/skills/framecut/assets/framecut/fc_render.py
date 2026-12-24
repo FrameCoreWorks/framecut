@@ -152,9 +152,10 @@ class Cache:
     def watch(self, root, project):
         """Remember each source's size and mtime so a file swapped mid-render cannot be stored as that source's stage."""
         for asset in project["assets"].values():
-            path = confined(root, asset["path"], True)
-            info = path.stat()
-            self.watched[path] = (info.st_size, info.st_mtime_ns)
+            for name in (asset["path"], *([asset["voice"]["path"]] if asset.get("voice") else [])):
+                path = confined(root, name, True)
+                info = path.stat()
+                self.watched[path] = (info.st_size, info.st_mtime_ns)
 
     def unchanged(self):
         for path, seen in self.watched.items():
@@ -393,9 +394,11 @@ def soundtrack(root, project, seq, d, cache):
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
     settings = {"events": [{**e, "resolved_start": event_start(e, seq)} for e in events],
-                "assets": {e["asset"]: {"sha256": project["assets"][e["asset"]]["sha256"], "probe": project["assets"][e["asset"]]["probe"]} for e in events},
+                "assets": {e["asset"]: {"sha256": project["assets"][e["asset"]]["sha256"], "probe": project["assets"][e["asset"]]["probe"],
+                                       **({"voice": project["assets"][e["asset"]]["voice"]["sha256"]} if project["assets"][e["asset"]].get("voice") else {})} for e in events},
                 "fps": str(fps), "samples": samples, "lufs": d.get("lufs"), "master": 2, "duck_default": DEFAULT_DUCK_DB,
                 "speech": speech_intervals(project, seq)}
+    from fc_voice import sound_of
     def build(out):
         args = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         graph, outputs = [f"[0:a]atrim=end_sample={samples},asetpts=PTS-STARTPTS[silence]"], ["[silence]"]
@@ -430,7 +433,8 @@ def soundtrack(root, project, seq, d, cache):
                 e = copy.deepcopy(e)
                 e.pop("speed_curve", None); e.pop("source_remainder", None)
                 e["source_in"] = asset["probe"]["start_pts"]
-            args += ["-copyts", "-protocol_whitelist", "file,pipe", "-i", str(confined(root, asset["path"], True))]
+            sound, stream, onto_clock = sound_of(root, asset)
+            args += ["-copyts", "-protocol_whitelist", "file,pipe", "-i", str(sound)]
             relative, length = span_seconds(asset, e, fps)
             _, origin = source_clock(asset)
             start_seconds = origin + relative
@@ -438,7 +442,7 @@ def soundtrack(root, project, seq, d, cache):
             duration = Fraction(e["duration"]) / fps
             n = round_boundary(duration * 48000)
             start_samples = round_boundary(Fraction(event_start(e, seq)) / fps * 48000)
-            filters = [f"atrim=start={decimal(start_seconds)}:duration={decimal(length)}", "asetpts=PTS-STARTPTS"]
+            filters = [*onto_clock, f"atrim=start={decimal(start_seconds)}:duration={decimal(length)}", "asetpts=PTS-STARTPTS"]
             filters += [*tempo_filters(speed), "aresample=48000", "aformat=channel_layouts=stereo"]
             audio_stream = next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"])
             offset = max(Fraction(0), Fraction(audio_stream.get("start_time", "0")) - start_seconds) / speed
@@ -462,7 +466,7 @@ def soundtrack(root, project, seq, d, cache):
                 # Smooth ramps follow the speech, not the whole clip; duck_db 0 keeps the music level.
                 filters.append(duck_gain(dialogue, round(10 ** (duck / 20), 4), float(Fraction(event_start(e, seq)) / fps)))
             filters.append(f"adelay={start_samples}S:all=1")
-            graph.append(f"[{i}:{asset['probe']['audio_index']}]" + ",".join(filters) + f"[a{i}]")
+            graph.append(f"[{i}:{stream}]" + ",".join(filters) + f"[a{i}]")
             outputs.append(f"[a{i}]")
         graph.append("".join(outputs) + f"amix=inputs={len(outputs)}:normalize=0:dropout_transition=0,atrim=end_sample={samples},alimiter=limit=0.95:level=0:latency=1[mix]")
         filters = ";".join(graph)
