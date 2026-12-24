@@ -14,6 +14,18 @@ from fc_time import timeline_offset, parameters
 from fc_core import event_start, fingerprint, ratio, require, round_boundary, span_seconds
 
 
+TITLES = {"mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr.", "vs.", "ul.", "św.", "mgr.", "inż.", "np.", "tzw."}
+
+
+def ends_sentence(text):
+    """A full stop after a title or an abbreviation ("Mr.") belongs to the next word."""
+    return text[-1:] in ".!?…" and text.lower().lstrip("„\"'(") not in TITLES if text else False
+
+
+def caption_language(project):
+    return str((project.get("brief") or {}).get("language", "en")).lower().replace("_", "-").split("-")[0]
+
+
 def project_captions(project, seq):
     fps = ratio(seq["fps"])
     style = seq.get("captions", {})
@@ -54,20 +66,24 @@ def project_captions(project, seq):
             result.append({"id": f"{clip['id']}:{word['id']}", "source_id": word["id"], "asset": clip["asset"], "clip": clip["id"],
                            "start": start, "end": finish, "source_start": word["start"], "source_end": word["end"],
                            "text": style.get("corrections", {}).get(correction_key, word["text"]), "kind": kind,
-                           "verbatim": word["verbatim"] if "verbatim" in word else word["text"], "timing": analysis.get("timing", "unknown")})
+                           "verbatim": word["verbatim"] if "verbatim" in word else word["text"], "timing": analysis.get("timing", "unknown"),
+                           **({"speaker": word["speaker"]} if word.get("speaker") else {})})
     result.sort(key=lambda w: (w["start"], w["end"], w["id"]))
     if style.get("mode") == "kinetic" and any(w["kind"] != "word" for w in result):
         warnings.append({"code": "kinetic_requires_word_timing", "message": "Keep sentence mode or supply checked word timing; no fabricated word alignment."})
     groups, current = [], []
     owner = caption_owner()
-    language = str((project.get("brief") or {}).get("language", "en")).lower().replace("_", "-").split("-")[0]
+    language = caption_language(project)
     seconds = float(fps)
     heard = lambda x: {"word": x["text"], "start": x["start"] / seconds, "end": x["end"] / seconds}
     too_long = lambda group, incoming: (len(group) >= style.get("max_words", 6) or len(" ".join(x["text"] for x in group) + " " + incoming["text"]) > 70)
+    # A pause or a filler cut out of one speaker's sentence leaves two clips but one sentence for the viewer.
+    same_sentence = lambda a, b: (a["asset"] == b["asset"] and 0 <= b["source_start"] - a["source_end"] <= 20 and not ends_sentence(a["text"])
+                                  and a.get("speaker") == b.get("speaker"))
     for w in result:
         # A new clip, a segment, a pause or a finished sentence always starts a new cue.
-        if current and (w["clip"] != current[-1]["clip"] or w["kind"] == "segment" or current[-1]["kind"] == "segment"
-                        or w["start"] - current[-1]["end"] > fps / 2 or (len(current) >= 2 and current[-1]["text"][-1:] in ".!?…")):
+        if current and ((w["clip"] != current[-1]["clip"] and not same_sentence(current[-1], w)) or w["kind"] == "segment" or current[-1]["kind"] == "segment"
+                        or w["start"] - current[-1]["end"] > fps / 2 or (len(current) >= 2 and ends_sentence(current[-1]["text"]))):
             groups.append(current); current = []
         # Too long: end the cue at a natural break (punctuation, clause start, pause), never after a one-letter word.
         while current and too_long(current, w):
@@ -187,6 +203,7 @@ Style: Text,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,1
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines, layout = [], []
+    language = caption_language(project)
     if asked < floor and cap.get("enabled", False):
         layout.append({"code": "caption_size_raised", "asked": asked, "used": floor})
     def emit(start, end, style, content, layer=0):
@@ -198,6 +215,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # Conservative width estimate is a warning; actual frame review remains required.
             chars = max(8, int(w * .84 / max(1, size * .59)))
             wrapped = textwrap.wrap(text, width=chars, break_long_words=False, break_on_hyphens=False)
+            if len(wrapped) == 2:   # The same balanced break as in the SRT, not one word left alone below.
+                wrapped = (caption_owner().break_lines(text, language, chars) or "\n".join(wrapped)).split("\n")
             if len(wrapped) > 2 or any(len(line) > chars for line in wrapped):
                 layout.append({"code": "caption_layout_overflow", "start": group[0]["start"], "text": text})
             if cap.get("mode", "sentence") == "kinetic" and all(x["kind"] == "word" for x in group):

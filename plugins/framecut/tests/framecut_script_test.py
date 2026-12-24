@@ -139,6 +139,33 @@ class Grouping(unittest.TestCase):
         groups = self.groups('Najpierw przyjmujemy towar, potem go kontrolujemy i składujemy na półkach', max_words=5)
         self.assertTrue(any(group[-1].endswith(',') for group in groups), groups)
 
+    def joined(self, words, cuts, asset=lambda i: 'a'):
+        """Cues of an edit that keeps `cuts` ((source start, source end) in seconds) back to back."""
+        from fc_captions import project_captions
+        words = [{'id': f'w{i}', 'text': t, 'start': a, 'end': b} for i, (t, a, b) in enumerate(words)]
+        one = {'probe': {'time_base': '1/1000', 'clock': {'num': 1, 'den': 1000}, 'start_pts': 0, 'duration': 30, 'has_audio': True}, 'sha256': 'a' * 64}
+        said = {'source_hash': 'a' * 64, 'timing': 'aligned', 'words': words}
+        clips, at = [], 0
+        for i, (a, b) in enumerate(cuts):
+            clips.append({'id': f'c{i}', 'asset': asset(i), 'start': at, 'duration': round((b - a) * 30), 'source_in': round(a * 1000)})
+            at += round((b - a) * 30)
+        project = {'revision': 1, 'brief': {'language': 'en'}, 'assets': {'a': one, 'b': one}, 'analyses': {'a': said, 'b': said}}
+        seq = {'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': at, 'captions': {'enabled': True}, 'clips': clips}
+        return [' '.join(w['text'] for w in group) for group in project_captions(project, seq)['groups']]
+
+    SPOKEN = [('I', 1.0, 1.2), ('want', 1.2, 1.5), ('to', 1.5, 1.6), ('be', 1.6, 2.0), ('someone', 5.0, 5.5), ('here.', 5.5, 6.0), ('He', 9.0, 9.4), ('did', 9.4, 10.0)]
+
+    def test_a_pause_cut_out_of_a_sentence_does_not_split_its_cue(self):
+        self.assertEqual(self.joined(self.SPOKEN, [(1.0, 2.0), (5.0, 6.0), (9.0, 10.0)]), ['I want to be someone here.', 'He did'])
+
+    def test_a_title_before_a_name_does_not_end_the_cue(self):
+        self.assertEqual(self.groups('Remember me as Mr. Caruso. He did', 'en', 8), [['Remember', 'me', 'as', 'Mr.', 'Caruso.'], ['He', 'did']])
+        self.assertEqual(self.groups('Zapraszam do dr. Nowaka jutro', 'pl', 8), [['Zapraszam', 'do', 'dr.', 'Nowaka', 'jutro']])
+
+    def test_a_cut_to_another_recording_or_backwards_still_starts_a_new_cue(self):
+        self.assertEqual(self.joined(self.SPOKEN, [(1.0, 2.0), (5.0, 6.0)], lambda i: 'ab'[i]), ['I want to be', 'someone here.'])
+        self.assertEqual(self.joined(self.SPOKEN, [(9.0, 10.0), (5.0, 6.0)]), ['He did', 'someone here.'])
+
 
 class Glyphs(unittest.TestCase):
     def test_missing_glyphs_are_found_and_polish_letters_are_not_flagged(self):

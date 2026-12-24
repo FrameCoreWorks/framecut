@@ -2,10 +2,12 @@
 
 The model itself (torch, transformers, a wav2vec2 folder) is not available in CI; these tests drive the alignment with a crafted
 emission matrix and check the command's refusals. The full path was run by hand on 2026-12-11 (see the 0.1.25 changelog entry)."""
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -13,6 +15,7 @@ PACKAGE = Path(__file__).resolve().parents[1]
 RUNTIME = PACKAGE / 'skills/framecut/assets/framecut'
 sys.path.insert(0, str(RUNTIME))
 import ctc_align
+import fc_media
 from fc_core import FrameCutError
 from fc_media import align_words
 
@@ -114,6 +117,22 @@ class Command(unittest.TestCase):
             with self.assertRaises(FrameCutError) as caught:
                 align_words('.', {}, analysis, sys.executable, empty)
         self.assertEqual(caught.exception.code, 'model_unavailable')
+
+    def test_a_kept_word_takes_the_place_the_aligner_left_for_it(self):
+        """An aligned word may move over a neighbour that was not heard; the words must stay in order."""
+        def fake_run(command, timeout):
+            Path(command[command.index('--out') + 1]).write_text(json.dumps({'segments': [{'words': [
+                {'text': 'have', 'start': 1.0, 'end': 1.6, 'score': 0.9, 'aligned': True},
+                {'text': 'he', 'start': 1.6, 'end': 1.62, 'score': 0.1, 'aligned': False}]}]}), encoding='utf-8')
+        analysis = {'words': [{'id': 'w1', 'text': 'have', 'start': 1.0, 'end': 1.2}, {'id': 'w2', 'text': 'he', 'start': 1.2, 'end': 1.4}]}
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('config.json', 'model.safetensors', 'a.wav'):
+                (Path(folder) / name).write_text('{}', encoding='utf-8')
+            asset = {'path': 'a.wav', 'sha256': fc_media.file_hash(Path(folder) / 'a.wav'), 'probe': {'audio_index': 0}}
+            with mock.patch.object(fc_media, 'ffmpeg'), mock.patch.object(fc_media, 'run', fake_run):
+                result = align_words(folder, asset, analysis, sys.executable, folder)
+        self.assertEqual([(w['start'], w['end']) for w in result['words']], [(1.0, 1.6), (1.6, 1.62)])
+        self.assertEqual(result['report']['kept_recogniser_times'], ['w2'])
 
 
 if __name__ == '__main__':

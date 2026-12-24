@@ -393,6 +393,8 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
         if w.get("aligned"):
             updated[i].update(start=w["start"], end=w["end"], confidence=w["score"])
         else:
+            # The aligner moves a kept word aside when an aligned neighbour now stands in its place.
+            updated[i].update(start=w["start"], end=w["end"])
             kept.append(updated[i]["id"])
     return {"words": updated, "report": {"engine": "ctc-align", "model": model.name, "model_hash": file_hash(weights),
                                          "words": len(timed), "aligned": len(timed) - len(kept), "kept_recogniser_times": kept}}

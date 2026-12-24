@@ -33,5 +33,16 @@ class CaptionSizeFloor(unittest.TestCase):
         self.assertEqual(layout, [])
 
 
+class CaptionLines(unittest.TestCase):
+    def test_two_burned_lines_are_balanced_like_the_sidecar(self):
+        """A greedy wrap left one word alone on the second line."""
+        words = [{'text': t, 'start': i, 'end': i + 1, 'kind': 'word'} for i, t in
+                 enumerate('Mr. Caruso was one of the biggest influences on my life.'.split())]
+        seq = {'id': 'main', 'fps': {'num': 30, 'den': 1}, 'captions': {'enabled': True, 'size': .05}}
+        document, layout = ass_document({'brief': {'language': 'en'}}, seq, {'width': 1920, 'height': 1080}, {'groups': [words]})
+        self.assertIn('Mr. Caruso was one of the biggest\\Ninfluences on my life.', document)
+        self.assertEqual(layout, [])
+
+
 if __name__ == '__main__':
     unittest.main()
