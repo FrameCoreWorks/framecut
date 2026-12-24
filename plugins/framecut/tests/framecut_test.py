@@ -454,15 +454,15 @@ class Media(unittest.TestCase):
         result=export_edit(self.p,self.root,'main','export')
         self.assertTrue((self.root/'export/picture.edl').exists())
         self.assertEqual(result['editor_import'],'NOT_RUN')
-        self.assertTrue(any('Motion' in s for s in result['losses']))
+        self.assertTrue(any('Titles are markers' in s for s in result['losses']))
         self.assertTrue((RUNTIME.parents[1]/'scripts/edit_export.py').exists())
 
-    def test_complex_sequence_withholds_whole_interchange(self):
-        # Research intake 2026-11-11 (R01): a sequence with a speed change or transition exports no EDL/OTIO subset at all.
+    def test_complex_sequence_withholds_the_plain_edl(self):
+        # Research intake 2026-11-11 (R01): a list that cannot say a speed change or transition is not written; since 0.22.0 timeline.xml and timeline.otio carry them.
         self.p['sequences'][0]['clips'][0]['speed']={'num':1,'den':2}
         result=export_edit(self.p,self.root,'main','export-complex')
         out=self.root/'export-complex'
-        self.assertFalse((out/'picture.edl').exists());self.assertFalse((out/'picture.otio').exists())
+        self.assertFalse((out/'picture.edl').exists());self.assertTrue((out/'timeline.otio').exists());self.assertTrue((out/'timeline.xml').exists())
         self.assertTrue((out/'shots.csv').exists());self.assertTrue((out/'framecut-project.json').exists())
         self.assertTrue(any('withheld' in s for s in result['losses']))
 

@@ -55,23 +55,19 @@ def propose(project, asset_id):
             "warnings": ["No automatic last-take-wins, filler removal or virality score. Review negations, numbers, qualifiers and joins."]}
 
 
-def export_edit(project, root, sequence_id, relative, use_otio=False):
+def export_edit(project, root, sequence_id, relative, use_otio=False, deliverable=None, media_root=None):
     validate(project, root, True)
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
+    sizes = [d for d in project["deliverables"] if d["sequence"] == sequence_id and deliverable in (None, d["id"])]
+    require(sizes or deliverable is None, f"No deliverable {deliverable!r} for this sequence")
     output = confined_output(root, relative)
     require(not output.exists(), "Export directory already exists")
-    otio = None
-    if use_otio:
-        try:
-            import opentimelineio as otio
-        except ImportError as e:
-            raise FrameCutError("missing_capability", "Official OpenTimelineIO Python library is absent; use native/CSV/EDL export or disclose its isolated installation plan") from e
     # Built beside the target and renamed at the end: a failed export leaves no half-written directory to block a retry.
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".framecut-export-", dir=output.parent))
     try:
-        result = write_export(project, seq, staging, relative, otio)
+        result = write_export(project, seq, staging, relative, Path(root), sizes[0] if sizes else None, media_root, use_otio)
         os.rename(staging, output)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -85,15 +81,25 @@ def spreadsheet_safe(value):
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
-def write_export(project, seq, output, relative, otio):
+def write_timelines(project, seq, output, relative, root, delivery, media_root):
+    """`timeline.xml` and `timeline.otio`; returns what they cannot carry."""
+    from fc_interchange import Edit, otio, xml_rate, xmeml
+    if delivery is None:
+        first = next((project["assets"][c["asset"]]["probe"] for c in seq["clips"]), {})
+        delivery = {"id": "", "sequence": seq["id"], "width": first.get("width", 1920), "height": first.get("height", 1080)}
+    edit = Edit(project, seq, root, output, relative, delivery, media_root)
+    if xml_rate(edit.fps):
+        (output / "timeline.xml").write_text(xmeml(edit), encoding="utf-8")
+    else:
+        edit.lose(f"timeline.xml is left out: the format has no frame rate of {float(edit.fps):g}.")
+    atomic_json(output / "timeline.otio", otio(edit))
+    return [f"Laid out for {delivery['width']}x{delivery['height']}" + (f" ({delivery['id']})" if delivery["id"] else "") + ".", *edit.losses,
+            "timeline.otio carries cuts, dissolves, constant speed, tracks and markers; framing, opacity and sound levels are in timeline.xml only."]
+
+
+def write_export(project, seq, output, relative, root, delivery, media_root, check_otio):
     fps = ratio(seq["fps"])
-    losses = []
-    if seq.get("audio"):
-        losses.append("Independent audio events and gain/ducking remain in the FrameCut project; basic editorial export covers picture cuts only.")
-    if seq.get("overlays") or seq.get("texts") or seq.get("captions", {}).get("enabled"):
-        losses.append("Motion, titles and caption styling are retained in the FrameCut project/authoring contracts; editor interchange does not recreate them.")
-    if any(c.get("keyframes") or c.get("effects") for c in seq["clips"]) or any(d.get("framing") for d in project["deliverables"] if d['sequence']==seq['id']):
-        losses.append("Keyframes, effects and deliverable framing remain in the native project; picture interchange does not recreate them.")
+    losses = write_timelines(project, seq, output, relative, root, delivery, media_root)
     events = []
     complex_edit = False
     for c in seq["clips"]:
@@ -103,7 +109,7 @@ def write_export(project, seq, output, relative, otio):
         events.append({"source": a["path"], "in": float(start), "out": float(start+length), "record_in": float(Fraction(c["start"])/fps),
                        "name": c["id"], "note": c.get("note", ""), "source_hash": a["sha256"], "record_frames": [c["start"], c["start"]+c["duration"]]})
     if complex_edit:
-        losses.append("Transitions or speed changes require the native FrameCut project; basic EDL/OTIO is withheld rather than flattened misleadingly.")
+        losses.append("Transitions or speed changes do not fit a plain EDL, so picture.edl is withheld; use timeline.xml.")
     atomic_json(output / "framecut-project.json", project)
     atomic_json(output / "relink.json", {"base": "original project root", "assets": {k: {"path": a["path"], "sha256": a["sha256"], **({"voice": a["voice"]} if a.get("voice") else {})} for k, a in project["assets"].items()},
                                           "note": "Media is not copied; relink to the original project root. This snapshot is not a standalone media bundle."})
@@ -120,22 +126,19 @@ def write_export(project, seq, output, relative, otio):
             raise FrameCutError("unsupported_operation", f"EDL export is unavailable for this sequence: {error}. Use the native project and CSV files") from None
         (output / "picture.edl").write_text(legacy.edl(timeline), encoding="utf-8")
         losses.append("CMX EDL is picture-only non-drop-frame at a nominal timebase; source PTS/VFR precision remains in source-map/native project. Named editor import is unverified.")
-        if otio:
-            track = otio.schema.Track(name="V1", kind=otio.schema.TrackKind.Video)
-            previous = 0
-            for c, e in zip(seq["clips"], events):
-                if c["start"] > previous:
-                    track.append(otio.schema.Gap(source_range=otio.opentime.TimeRange(otio.opentime.RationalTime(0, float(fps)), otio.opentime.RationalTime(c["start"]-previous, float(fps)))))
-                clip = otio.schema.Clip(name=c["id"], media_reference=otio.schema.ExternalReference(target_url=e["source"]),
-                                        source_range=otio.opentime.TimeRange(otio.opentime.RationalTime(e["in"]*float(fps), float(fps)), otio.opentime.RationalTime(c["duration"], float(fps))))
-                clip.metadata["framecut"] = {"asset_hash": e["source_hash"], "project_revision": project["revision"], "source_in_pts": c.get("source_in", project["assets"][c["asset"]]["probe"]["start_pts"])}
-                track.append(clip); previous = c["start"]+c["duration"]
-            timeline = otio.schema.Timeline(name=seq["id"]); timeline.tracks.append(track)
-            otio.adapters.write_to_file(timeline, str(output / "picture.otio"))
-            reread = otio.adapters.read_from_file(str(output / "picture.otio"))
-            require(round_boundary(Fraction(str(reread.duration().to_seconds())) * fps) == previous, "OTIO round-trip duration differs", "qa_failed")
-    atomic_json(output / "loss-report.json", {"losses": losses, "editor_import": "NOT_RUN", "official_otio": bool(otio), "project_revision": project["revision"]})
-    return {"status": "exported", "output": relative, "losses": losses, "editor_import": "NOT_RUN"}
+    checked = False
+    if check_otio:
+        try:
+            import opentimelineio
+        except ImportError:
+            losses.append("The OpenTimelineIO library is not installed, so timeline.otio was not read back by it.")
+        else:
+            read = opentimelineio.adapters.read_from_file(str(output / "timeline.otio"))
+            last = max((c["start"] + c["duration"] for c in seq["clips"]), default=0)
+            require(not last or round_boundary(Fraction(str(read.video_tracks()[0].duration().to_seconds())) * fps) == last, "OTIO round-trip duration differs", "qa_failed")
+            checked = True
+    atomic_json(output / "loss-report.json", {"losses": losses, "editor_import": "NOT_RUN", "official_otio": checked, "project_revision": project["revision"]})
+    return {"status": "exported", "output": relative, "files": sorted(p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()), "losses": losses, "editor_import": "NOT_RUN"}
 
 
 def analysis_summary(data, out):
@@ -306,7 +309,7 @@ def main(argv=None):
             q.add_argument("--pack", required=True, help="The folder blind-pack wrote")
             q.add_argument("--ballot", action="append", required=True, help="Answered ballot JSON; repeat for each")
         if name == "check-music": q.add_argument("--beats", required=True, help="The file beats wrote for the song in this sequence")
-        if name == "export": q.add_argument("--sequence", required=True); q.add_argument("--otio", action="store_true")
+        if name == "export": q.add_argument("--sequence", required=True); q.add_argument("--otio", action="store_true", help="Also read timeline.otio back with the OpenTimelineIO library when it is installed"); q.add_argument("--deliverable", help="Lay the framing out for this format; the sequence's first one by default"); q.add_argument("--media-root", help="The project folder as the editor's computer names it, for a job made elsewhere")
         if name == "motion-request": q.add_argument("--event", required=True, help="JSON event with local duration and global start/anchor")
         if name == "attach-motion":
             q.add_argument("--contract", required=True); q.add_argument("--fps", required=True, help="Rational num/den")
@@ -704,7 +707,7 @@ def main(argv=None):
                 result = task_result(project, root, args.bundle, read_json(args.request) if args.request else None, args.host)
                 atomic_json(confined_output(root, args.out), result)
                 result = {"status": result["status"], "path": args.out, "outputs": len(result["outputs"]), "unexecuted_checks": result["unexecuted_checks"]}
-            elif cmd == "export": result = export_edit(project, root, args.sequence, args.out, args.otio)
+            elif cmd == "export": result = export_edit(project, root, args.sequence, args.out, args.otio, args.deliverable, args.media_root)
             elif cmd == "motion-request":
                 d = next(x for x in project["deliverables"] if x["id"] == args.deliverable)
                 seq = next(x for x in project["sequences"] if x["id"] == d["sequence"])

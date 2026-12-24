@@ -345,6 +345,32 @@ def speech_intervals(project, seq):
     return result
 
 
+def dialogue_spans(project, seq, events, speech=None):
+    """Where the dialogue bus speaks, as merged (start, end) seconds on the timeline: the music steps back there."""
+    fps = ratio(seq["fps"])
+    speech = speech_intervals(project, seq) if speech is None else speech
+    dialogue = []
+    for e in events:
+        if e.get("bus", "dialogue") != "dialogue":
+            continue
+        if e["id"] in speech:
+            dialogue += speech[e["id"]]
+        else:
+            dialogue.append((float(Fraction(event_start(e, seq)) / fps), float(Fraction(event_start(e, seq) + e["duration"]) / fps)))
+    dialogue.sort()
+    gap = 0.0
+    while True:
+        merged = []
+        for a, b in dialogue:
+            if merged and a <= merged[-1][1] + gap:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        if len(merged) <= 400:  # keeps the filter expression bounded for very long talks
+            return [tuple(x) for x in merged]
+        gap = max(1.0, gap * 2)
+
+
 def duck_gain(intervals, amplitude, offset):
     """ffmpeg volume expression: smooth ramps down to `amplitude` inside each interval, 1 elsewhere. Intervals must not overlap."""
     terms = []
@@ -417,28 +443,7 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
     def build(out):
         args = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         graph, outputs = [f"[0:a]atrim=end_sample={samples},asetpts=PTS-STARTPTS[silence]"], ["[silence]"]
-        speech = settings["speech"]
-        dialogue = []
-        for e in events:
-            if e.get("bus", "dialogue") != "dialogue":
-                continue
-            if e["id"] in speech:
-                dialogue += speech[e["id"]]
-            else:
-                dialogue.append((float(Fraction(event_start(e, seq)) / fps), float(Fraction(event_start(e, seq) + e["duration"]) / fps)))
-        dialogue.sort()
-        gap = 0.0
-        while True:
-            merged = []
-            for a, b in dialogue:
-                if merged and a <= merged[-1][1] + gap:
-                    merged[-1][1] = max(merged[-1][1], b)
-                else:
-                    merged.append([a, b])
-            if len(merged) <= 400:  # keeps the filter expression bounded for very long talks
-                break
-            gap = max(1.0, gap * 2)
-        dialogue = [tuple(x) for x in merged]
+        dialogue = dialogue_spans(project, seq, events, settings["speech"])
         heard = [e for e in events if not bus or e.get("bus", "dialogue") == bus]
         for i, e in enumerate(heard, 1):
             asset = project["assets"][e["asset"]]

@@ -8,7 +8,7 @@ An Edit Pack becomes files and steps the editor can follow without guessing: the
 python3 scripts/edit_export.py edit.json --out-dir handoff/    # edit.edl, edit.otio, edit-shots.csv
 ```
 
-For a FrameCut project use `framecut.py export project.json --sequence ID --out handoff/rN` instead: it writes the native project, relink map, CSV, an EDL when the edit is plain picture cuts and optional OTIO (`--otio`), plus a loss report.
+For a FrameCut project use `framecut.py export project.json --sequence ID --out handoff/rN` instead: it writes `timeline.xml` and `timeline.otio` with the whole edit, sound included ([what each file carries](../assets/framecut/README.md#the-edit-in-resolve-or-premiere)), and a loss report. The rest of this section is about `edit_export.py`, the plan-only list.
 
 `edit.json` holds the title, the frame rate, an optional start timecode and the clips in order: `source` (file name), `in` and `out` (seconds or `HH:MM:SS:FF`), and optionally `record_in`, `name` and `note`. The tool writes:
 
@@ -26,14 +26,14 @@ Written on 2026-10-11 from the editors' documented features; menus change betwee
 
 1. Set the timeline resolution (for example 1080 × 1920 for 9:16) and the frame rate in Project Settings before importing anything; the frame rate cannot change once media is in a timeline.
 2. Add the source files to the Media Pool.
-3. File > Import > Timeline and choose the `.otio` (or the `.edl`); let it link to the clips in the Media Pool.
+3. File > Import > Timeline and choose `timeline.xml` (from a FrameCut project; leave importing the media on and turn on "Use sizing information", which brings the framing), otherwise the `.otio` or `.edl`; let it link to the clips in the Media Pool.
 4. Import the SRT into the Media Pool and drag it onto a subtitle track, or burn in the captions Studio already rendered.
 5. Check every cut against `-shots.csv`, then export on the Deliver page: H.264 or the delivery spec's codec, the timeline's resolution and frame rate.
 
 ### Premiere Pro
 
 1. Create a sequence with the delivery size and frame rate (custom frame size for 9:16).
-2. File > Import and choose the `.edl`; Premiere builds a sequence from it. Relink the offline clips to the source files when asked.
+2. File > Import and choose `timeline.xml` (from a FrameCut project; it brings its own sequence with framing, sound and levels, so skip steps 1 and 3), otherwise the `.edl`. Relink the offline clips to the source files when asked.
 3. Copy the cuts into the delivery sequence if the imported one has different settings.
 4. Import the SRT and drag it onto the timeline as a caption track; style it in the captions panel, or use the burned-in captions.
 5. Check against `-shots.csv`, then File > Export > Media: H.264, the sequence's size and frame rate.

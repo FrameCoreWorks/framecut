@@ -82,7 +82,23 @@ Cuts/gaps, explicit transitions (dissolve, dips, wipes, slides, whips, zooms), a
 
 Render stages have child time budgets, a stall watchdog, bounded inputs, a disk budget check and atomic final directory publication. Interrupting the CLI kills its active child; completed stages resume after hash checks. A machine/process kill may leave `render.lock`; inspect the owning process before removing an abandoned lock. No final is published until full decode, frame count, dimensions/rate/audio length and requested loudness checks pass. Receipt/project hashes prevent stale delivery. The default 2 GiB budget is a cache ceiling, not an OS memory quota; each stage can temporarily consume disk before the next checkpoint. Use host quotas for hard disk/RAM ceilings.
 
-Bundles include video, SRT/VTT, Caption Studio QA, exact source map, project snapshot, projection, technical receipt and review frames. The snapshot retains original relative source paths; relink to the original project root when moved. `export` gives native JSON, relink map and CSV; picture EDL only for supported cuts. `--otio` uses the official library and verifies a read/write round trip. A loss report identifies omitted layered audio/motion/style, unsupported overlaps/retimes and untested editor imports. Do not claim a complete native NLE round trip.
+Bundles include video, SRT/VTT, Caption Studio QA, exact source map, project snapshot, projection, technical receipt and review frames. The snapshot retains original relative source paths; relink to the original project root when moved. `export` hands the edit to an editor's own program; see [The edit in Resolve or Premiere](#the-edit-in-resolve-or-premiere).
+
+### The edit in Resolve or Premiere
+
+```bash
+python3 framecut.py export job/project.json --sequence main --out handoff/r5 --deliverable wide --media-root "/Volumes/Disk/film"
+```
+
+| File | What it carries |
+| --- | --- |
+| `timeline.xml` | Final Cut Pro 7 XML for Premiere Pro and DaVinci Resolve: cuts, gaps, dissolves with their handles, speed and ramps, framing, moves, turn, opacity and crop as keyframes, picture in picture on its own track, the sound of every clip (the cleaned voice when there is one), music and effects on their own stereo tracks with their level curve (fades, level keys, music stepping back under speech), linked picture and sound, notes and titles as markers |
+| `timeline.otio` | OpenTimelineIO for Resolve and newer Premiere: the same cuts, dissolves, constant speed, tracks and markers, without framing and levels |
+| `picture.edl`, `shots.csv` | a plain cut list, only when there is no change of speed and no dissolve; the shot table always |
+| `media/`, `looks/`, `captions.srt` | held frames as stills, the camera conversion of each log or HDR source as a .cube file, the captions |
+| `loss-report.json` | what the editor has to rebuild: graded clips, steadied shots, special transitions, titles, the final loudness |
+
+No library is needed; `--otio` additionally reads `timeline.otio` back with OpenTimelineIO when it is installed. Framing is laid out for one deliverable (`--deliverable`, by default the sequence's first). Media is not copied: the files point to the project folder, and `--media-root` names that folder as the editor's computer sees it when the job was made elsewhere. Positions are rounded to the sequence's frames. Import into a named program is `NOT_RUN`; check the first and last clip, a dissolve and one framed shot after importing.
 
 ## Native development commands
 

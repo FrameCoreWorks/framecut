@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-24
 
+- FrameCut 0.22.0: hands the whole timeline to DaVinci Resolve or Premiere: dissolves, speed, framing, voice and music with their levels.
 - FrameCut 0.21.0: holds shaky shots calmer, or as still as on a tripod, without extra programs.
 - FrameCut 0.20.0: takes HDR footage from phones as it is and turns log footage from cameras and drones into a normal picture, writes a ProRes master with separate sound parts, and keeps the exact brightness and colour tags of the source.
 - FrameCut 0.19.0: cleans a recorded voice (noise, boom, sharp s, uneven lines) with one command, under every cut and without touching the recording.
