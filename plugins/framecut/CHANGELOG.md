@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.18.0 (2026-12-24)
+
+Trigger: a comparison with a professional editor's workshop named eyes, expression and the speaking person as gaps; the owner asked for Google's MediaPipe.
+
+- **Two MediaPipe models ship with FrameCut** (`assets/expression`, 3.5 MB, Apache-2.0) and run in the onnxruntime it already uses for faces: nothing new to install. MediaPipe's own library stays out, because it reports its use to Google with no way to switch that off.
+- **`check-edit` names a cut on closed eyes** (`eyes_closed_at_cut`) for the first and last picture of every shot, and says how many frames further in the eyes are open again.
+- **`compare-takes`** notes closed eyes at the start or end of a take and measures the `smile`.
+- **`plan-reframe` holds the one who talks** when two people do not fit into the new shape; before, it held the larger face. In a NASA studio recording it now follows the woman who speaks, where 0.17.3 held the man who listens.
+- **`plan-cameras --by-speaker`** shows each clip on the camera of the person whose lips move; clips where that is not clear stay.
+- A face from the side or under 60 pixels wide gets no verdict on its eyes. Lowered eyes (reading notes) count like closed ones, and the message says "closed or lowered".
+- Evidence: six public NASA recordings with a beard, glasses, profiles, small faces and two people; the lips of the speaking person moved about ten times more than the listener's. `NOT_RUN`: two real cameras, a client's film, children, a Mac.
+
 ## 0.17.3 (2026-12-23)
 
 Trigger: a trial film with speech, title cards and music. The mix reached -14 LUFS, but the last step had turned into a compressor, and the assistant had to rebuild the sound outside FrameCut.

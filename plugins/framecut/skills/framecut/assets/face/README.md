@@ -1,6 +1,6 @@
 # Face model
 
-`face_detection_yunet_2023mar.onnx` is YuNet, a face detector of 232 KB by Shiqi Yu and others. It gives a box and five points (eyes, nose, corners of the mouth) for each face. `../framecut/fc_faces.py` runs it with onnxruntime on this machine; no picture leaves it. It finds faces and recognises nobody.
+`face_detection_yunet_2023mar.onnx` is YuNet, a face detector of 232 KB by Shiqi Yu and others. It gives a box and five points (eyes, nose, corners of the mouth) for each face. `../framecut/fc_faces.py` runs it with onnxruntime on this machine; no picture leaves it. It finds faces and recognises nobody. What a face does (eyes, smile, lips) is read by the [expression models](../expression/README.md).
 
 | Source | Licence | SHA-256 |
 | --- | --- | --- |

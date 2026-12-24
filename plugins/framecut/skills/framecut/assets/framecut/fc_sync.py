@@ -161,6 +161,38 @@ def there(entry, seconds):
     return Fraction(str(seconds)) * (1 + Fraction(str(entry['drift']))) + Fraction(str(entry['offset']))
 
 
+def by_speaker(project, sequence_id, synced, root, python=None, timeout=600):
+    """({clip: camera}, report): for every clip the synced camera that shows the one who talks; where that is not clear the clip stays."""
+    from fc_expression import lips, speaker
+    seq = next((s for s in project['sequences'] if s['id'] == sequence_id), None)
+    require(seq is not None, 'Unknown sequence')
+    require(synced.get('schema') == 'framecut-sync/1', '--sync needs the result of sync-recordings')
+    assets, fps = project['assets'], ratio(seq['fps'])
+    table = {synced['reference']: {'found': True, 'offset': 0, 'drift': 0}, **{n: r for n, r in synced['recordings'].items() if r['found']}}
+    for name in table:
+        require(name in assets and assets[name]['sha256'] == synced['sources'][name], f'{name} changed since it was synced', 'stale_source')
+    cameras, show, report = [n for n in table if assets[n]['kind'] == 'video'], {}, []
+    for clip in sorted(seq['clips'], key=lambda c: c['start']):
+        if clip['asset'] not in table or clip.get('freeze') or clip.get('speed_curve') or ratio(clip.get('speed', {'num': 1, 'den': 1})) != 1:
+            continue
+        seconds, length = span_seconds(assets[clip['asset']], clip, fps)
+        known, moves = table[clip['asset']], {}
+        common = (seconds - Fraction(str(known['offset']))) / (1 + Fraction(str(known['drift'])))
+        for name in cameras:
+            at = float(there(table[name], common))
+            if at < 0 or at + float(length) > float(assets[name]['probe']['duration']) + 1 / float(fps):
+                continue
+            seen = [p['moves'] for p in lips(root, assets[name], at, float(length), python, timeout) if p['moves'] is not None]
+            moves[name] = max(seen, default=None)
+        order = list(moves)
+        one = speaker([moves[n] for n in order]) if len(order) > 1 else None
+        talks = order[one] if one is not None else None
+        if talks and talks != clip['asset']:
+            show[clip['id']] = talks
+        report.append({'clip': clip['id'], 'talks': talks, 'lips_move': {n: round(m, 4) if m is not None else None for n, m in moves.items()}})
+    return show, report
+
+
 def plan_cameras(project, sequence_id, synced, show, sound=None):
     """Other pictures for named clips; what is heard comes from one recording throughout, so a cut between cameras cannot be heard."""
     seq = next((s for s in project['sequences'] if s['id'] == sequence_id), None)
