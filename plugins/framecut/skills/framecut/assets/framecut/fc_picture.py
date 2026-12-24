@@ -20,6 +20,18 @@ SEEK_AFTER, SEEK_LEAD = 5, 2    # seconds into a source from which it is worth s
 SEEKABLE = ('.mp4', '.mov', '.m4v', '.mkv', '.webm')    # these keep an index of keyframes; a transport stream lands after the wanted one
 
 
+# FFmpeg's quick conversion to RGB darkens the whole picture by about one level of 255 and repeats colour in blocks of two
+# pixels; these flags take the exact one (measured 2026-12-24 with FFmpeg 6.1).
+TO_RGB = 'scale=flags=bicubic+full_chroma_int+full_chroma_inp+accurate_rnd'
+
+# From FFmpeg 8 the frames decide the colour tags of a file and `-color_trc` alone leaves them unknown, so frames are marked too.
+TAGGED = 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709'
+
+# Inner copies between the source and the delivery. A master is encoded once more, so its copies are finer.
+STAGE = ('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-pix_fmt', 'yuv444p')
+MASTER_STAGE = ('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-pix_fmt', 'yuv444p10le')
+
+
 def pillow():
     try:
         from PIL import Image
@@ -64,6 +76,7 @@ def working_size(asset, event, delivery):
 
 
 def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
+    from fc_camera import camera_filters
     from fc_render import decimal
     source = confined(root, asset['path'], True)
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1', '-copyts']
@@ -86,8 +99,8 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
-    filters += [f'fps=fps={fps}:start_time=0', f'scale={width}:{height}', 'setsar=1',
-                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={event["duration"]}', 'format=rgba']
+    filters += [f'fps=fps={fps}:start_time=0', *camera_filters(root, asset, (width, height)), 'setsar=1',
+                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={event["duration"]}', TO_RGB, 'format=rgba']
     if frame is not None:
         # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.
         filters += [f"select='eq(n,{0 if asset['kind'] == 'image' else frame})'"]
@@ -243,7 +256,7 @@ def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False)
     deadline = time.monotonic()+timeout
     encoder_args = ['ffmpeg','-hide_banner','-nostdin','-v','error','-threads','2','-filter_threads','1',
                     '-f','rawvideo','-pix_fmt','rgba','-s',f'{delivery["width"]}x{delivery["height"]}', '-r',str(fps),'-i','pipe:0','-an']
-    encoder_args += ['-c:v','qtrle','-pix_fmt','argb'] if alpha else ['-vf','scale=out_color_matrix=bt709:out_range=tv','-c:v','libx264','-preset','veryfast','-crf','16','-pix_fmt','yuv444p','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709']
+    encoder_args += ['-c:v','qtrle','-pix_fmt','argb'] if alpha else ['-vf','scale=out_color_matrix=bt709:out_range=tv,'+TAGGED,*(MASTER_STAGE if delivery.get('master') else STAGE),'-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709']
     processes = []
     with tempfile.TemporaryFile() as decoder_log, tempfile.TemporaryFile() as encoder_log:
         try:
@@ -291,7 +304,7 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha):
             with Image.open(directory/f'source-{frame+1:08d}.png') as image:
                 transformed = transform(image, event, delivery, frame, alpha)
             transformed.save(directory/f'render-{frame+1:08d}.png')
-        encoding = ['-c:v','qtrle','-pix_fmt','argb'] if alpha else ['-vf','scale=out_color_matrix=bt709:out_range=tv','-c:v','libx264','-crf','16','-pix_fmt','yuv444p','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709']
+        encoding = ['-c:v','qtrle','-pix_fmt','argb'] if alpha else ['-vf','scale=out_color_matrix=bt709:out_range=tv,'+TAGGED,*(MASTER_STAGE if delivery.get('master') else STAGE),'-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709']
         ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(event['duration']),*encoding,str(output)], timeout)
 
 

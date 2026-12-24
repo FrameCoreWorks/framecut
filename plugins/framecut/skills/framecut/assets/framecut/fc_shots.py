@@ -332,7 +332,7 @@ def shape(probe):
     return 1 / ratio if round(abs(probe.get("rotation", 0))) % 180 == 90 else ratio
 
 
-def contact_sheets(source, probe, shots, times, folder, ffmpeg):
+def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None):
     """Labelled sheets of one source; every cell names its shot and source time. Adds `sharpness` to each card."""
     cells, omitted = [], 0
     for shot, wanted in zip(shots, pictures_per_shot(shots)):
@@ -341,7 +341,7 @@ def contact_sheets(source, probe, shots, times, folder, ffmpeg):
             continue
         first = bisect_left(times, shot["start"] - 5e-4)
         for i in sorted({first + min(shot["frames"] - 1, int((k + .5) * shot["frames"] / wanted)) for k in range(wanted)}):
-            cells.append({"source": source, "probe": probe, "shot": shot["shot"], "source_seconds": round(times[i], 3)})
+            cells.append({"source": source, "probe": probe, "onto": onto, "shot": shot["shot"], "source_seconds": round(times[i], 3)})
     sheets, detail = draw_sheets(cells, folder, "sheet", ffmpeg)
     for shot in shots:
         if shot["shot"] in detail:
@@ -350,10 +350,10 @@ def contact_sheets(source, probe, shots, times, folder, ffmpeg):
 
 
 def overview(entries, folder, ffmpeg):
-    """One set of sheets for many clips: `entries` are (asset id, source, probe, shots). Long shots show two pictures."""
-    total = sum(len(shots) for *_, shots in entries)
-    cells = [{"source": source, "probe": probe, "asset": name, "shot": shot["shot"], "source_seconds": round(shot["start"] + share * shot["seconds"], 3)}
-             for name, source, probe, shots in entries for shot in shots for share in ((.25, .75) if shot["seconds"] >= 2 and total <= MAX_CELLS / 2 else (.5,))]
+    """One set of sheets for many clips: `entries` are (asset id, source, probe, shots, onto); `onto` gives the filters for a size. Long shots show two pictures."""
+    total = sum(len(shots) for _, _, _, shots, _ in entries)
+    cells = [{"source": source, "probe": probe, "onto": onto, "asset": name, "shot": shot["shot"], "source_seconds": round(shot["start"] + share * shot["seconds"], 3)}
+             for name, source, probe, shots, onto in entries for shot in shots for share in ((.25, .75) if shot["seconds"] >= 2 and total <= MAX_CELLS / 2 else (.5,))]
     return draw_sheets(cells[:MAX_CELLS], folder, "overview", ffmpeg)[0], max(0, len(cells) - MAX_CELLS)
 
 
@@ -379,7 +379,7 @@ def draw_sheets(cells, folder, prefix, ffmpeg):
             still, own = Path(folder) / ".cell.png", shape(cell["probe"])
             fit = (width, max(2, round(width * own))) if own <= height / width else (max(2, round(height / own)), height)
             ffmpeg(["-y", "-ss", f"{max(0, cell['source_seconds'] - .002):.4f}", "-i", str(cell["source"]), "-map", f"0:{cell['probe']['video_index']}",
-                    "-frames:v", "1", "-vf", f"scale={fit[0]}:{fit[1]}", str(still)], 60)
+                    "-frames:v", "1", "-vf", ",".join(cell["onto"](fit)) if cell["onto"] else f"scale={fit[0]}:{fit[1]}", str(still)], 60)
             with Image.open(still) as opened:
                 picture = opened.convert("RGB")
             still.unlink()
@@ -393,7 +393,7 @@ def draw_sheets(cells, folder, prefix, ffmpeg):
             draw.text((x + 2, y + 2), label, fill=(255, 214, 90), font=font)
         name = f"{prefix}-{len(sheets) + 1:02d}.jpg"
         sheet.save(Path(folder) / name, quality=88)
-        sheets.append({"file": name, "cells": [{k: v for k, v in c.items() if k not in ("source", "probe")} for c in part],
+        sheets.append({"file": name, "cells": [{k: v for k, v in c.items() if k not in ("source", "probe", "onto")} for c in part],
                        "sha256": file_hash(Path(folder) / name)})
     return sheets, detail
 

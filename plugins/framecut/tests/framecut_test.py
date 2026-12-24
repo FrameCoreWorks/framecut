@@ -400,10 +400,10 @@ class Media(unittest.TestCase):
         self.assertLess(sum(abs(x) for x in a[12000:24000])/12000,10)
         self.assertGreater(sum(abs(x) for x in a[60000:72000])/12000,100)
 
-    def test_hdr_is_not_silently_washed_out(self):
+    def test_hdr_is_converted_and_said(self):
         self.p['assets']['a']['probe']['color_transfer']='smpte2084'
-        with self.assertRaises(FrameCutError) as e: compile_project(self.p,self.root,'wide')
-        self.assertEqual(e.exception.code,'unsupported_operation')
+        plan=compile_project(self.p,self.root,'wide')
+        self.assertIn('hdr_converted',[w['code'] for w in plan['warnings']])
 
     def test_disk_budget_and_timeout_do_not_publish(self):
         with self.assertRaises(FrameCutError) as e: render(self.p,self.root,'wide','bad',max_disk_mb=1)

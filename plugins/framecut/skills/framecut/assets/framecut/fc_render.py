@@ -37,6 +37,7 @@ def tempo_filters(speed):
 
 
 def compile_project(project, root, deliverable_id):
+    from fc_camera import camera_of
     validate(project, root, True)
     d = next((x for x in project["deliverables"] if x["id"] == deliverable_id), None)
     require(d is not None, "Unknown deliverable")
@@ -45,9 +46,10 @@ def compile_project(project, root, deliverable_id):
     warnings = []
     for event in [*seq["clips"], *seq.get("overlays", []), *seq.get("audio", [])]:
         asset = project["assets"][event["asset"]]
-        require(asset["probe"].get("color_transfer") not in ("smpte2084", "arib-std-b67"),
-                "HDR input needs an explicit tested SDR conform before editing; no silent tone mapping", "unsupported_operation")
-        if asset["probe"].get("color_transfer", "unknown") == "unknown" and asset["kind"] != "audio":
+        look = camera_of(asset)
+        if look and not asset.get("camera"):
+            warnings.append({"code": "hdr_converted", "asset": event["asset"], "handling": f"HDR ({look['profile']}) is shown in Rec.709; look at faces and bright skies, and correct the exposure with set_camera"})
+        elif asset["probe"].get("color_transfer", "unknown") == "unknown" and asset["kind"] != "audio" and not look:
             warnings.append({"code": "unlabelled_color", "asset": event["asset"], "handling": "treated as SDR; inspect the output"})
         if "motion_contract" in asset:
             ref = asset["motion_contract"]
@@ -191,8 +193,10 @@ class Cache:
 def video_clip(root, asset, event, d, fps, cache, alpha=False):
     w, h = d["width"], d["height"]
     settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "transition", "bus")},
-                "width": w, "height": h, "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha}
+                "width": w, "height": h, "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha, "camera": asset.get("camera")}
     from fc_picture import encode_clip
+    if d.get("master"):
+        settings["master"] = True
     settings["framing"] = d.get("framing", {}).get(event["id"], {})
     return cache.stage("visual", settings, ".mov" if alpha else ".mp4",
                        lambda out: encode_clip(root, asset, event, d, fps, out, cache.timeout, alpha))
@@ -221,11 +225,12 @@ def pictures(root, project, seq, d, cache):
 
 def base_picture(root, project, seq, d, cache, ready):
     fps = ratio(seq["fps"])
+    finer = {"master": True} if d.get("master") else {}
     items, end = [], 0
     def blank(length):
-        return cache.stage("gap", {"length": length, "fps": str(fps), "d": [d['width'], d['height']], "color": seq.get("background", "#000000")}, ".mp4",
+        return cache.stage("gap", {"length": length, "fps": str(fps), "d": [d['width'], d['height']], "color": seq.get("background", "#000000"), **finer}, ".mp4",
                            lambda out: ffmpeg(["-f", "lavfi", "-i", f"color=c={seq.get('background','#000000')}:s={d['width']}x{d['height']}:r={fps}",
-                                               "-frames:v", str(length), "-an", "-vf", "scale=in_color_matrix=bt601:out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv444p", str(out)], cache.timeout))
+                                               "-frames:v", str(length), "-an", "-vf", "scale=in_color_matrix=bt601:out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", *stage_codec(d), str(out)], cache.timeout))
     for clip in seq["clips"]:
         if clip["start"] > end:
             items.append((blank(clip["start"]-end), end, clip["start"]-end, 0, "fade"))
@@ -236,7 +241,7 @@ def base_picture(root, project, seq, d, cache, ready):
         items.append((blank(seq["duration"] - end), end, seq["duration"] - end, 0, "fade"))
     if len(items) == 1:
         return items[0][0]
-    settings = {"items": [(file_hash(p), start, length, overlap) + ((style,) if style != "fade" else ()) for p, start, length, overlap, style in items],
+    settings = {**finer, "items": [(file_hash(p), start, length, overlap) + ((style,) if style != "fade" else ()) for p, start, length, overlap, style in items],
                 "fps": str(fps), "cfr_crossfade": 1}
     from fc_moves import MOVES, encode_move
     trims = [[0, length] for _, _, length, _, _ in items]
@@ -272,7 +277,7 @@ def base_picture(root, project, seq, d, cache, ready):
                 graph.append(f"[{last}][v{i}]concat=n=2:v=1:a=0[{label}]")
             last = label
         ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", f"[{last}]", "-an", "-r", str(fps), "-frames:v", str(seq["duration"]),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv444p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], cache.timeout)
+                *stage_codec(d), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], cache.timeout)
     return cache.stage("assembly", settings, ".mp4", build)
 
 
@@ -386,10 +391,15 @@ def master(source, out, target, samples, timeout):
               f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:print_format=json")
     # Default log level: loudnorm prints its JSON at info level; normalization_type says whether it stayed linear.
     _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", str(source), "-af", f"{params},{tail}", "-c:a", "pcm_s24le", str(out)], timeout)
-    return {"normalization_type": loudnorm_mode(log)}
+    moved = float(measure_loudness(out, timeout, target)["input_i"]) - float(measured["input_i"])
+    return {"normalization_type": loudnorm_mode(log), "gain_db": round(moved, 2), "peaks_over_db": round(max(0.0, peak + moved + 1.5), 2)}
 
 
-def soundtrack(root, project, seq, d, cache):
+STEMS = {"dialogue": "voices and the clips' own sound", "music": "music, already lowered under speech", "sfx": "effects"}
+
+
+def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
+    """The mix at its delivery loudness, or one `bus` of it at the same gain, before any limiter: the parts of a master."""
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
@@ -398,6 +408,8 @@ def soundtrack(root, project, seq, d, cache):
                                        **({"voice": project["assets"][e["asset"]]["voice"]["sha256"]} if project["assets"][e["asset"]].get("voice") else {})} for e in events},
                 "fps": str(fps), "samples": samples, "lufs": d.get("lufs"), "master": 2, "duck_default": DEFAULT_DUCK_DB,
                 "speech": speech_intervals(project, seq)}
+    if bus:
+        settings.update(bus=bus, gain_db=gain_db)
     from fc_voice import sound_of
     def build(out):
         args = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -424,7 +436,8 @@ def soundtrack(root, project, seq, d, cache):
                 break
             gap = max(1.0, gap * 2)
         dialogue = [tuple(x) for x in merged]
-        for i, e in enumerate(events, 1):
+        heard = [e for e in events if not bus or e.get("bus", "dialogue") == bus]
+        for i, e in enumerate(heard, 1):
             asset = project["assets"][e["asset"]]
             if e.get("speed_curve"):
                 from fc_audio import varispeed
@@ -468,17 +481,22 @@ def soundtrack(root, project, seq, d, cache):
             filters.append(f"adelay={start_samples}S:all=1")
             graph.append(f"[{i}:{stream}]" + ",".join(filters) + f"[a{i}]")
             outputs.append(f"[a{i}]")
-        graph.append("".join(outputs) + f"amix=inputs={len(outputs)}:normalize=0:dropout_transition=0,atrim=end_sample={samples},alimiter=limit=0.95:level=0:latency=1[mix]")
+        graph.append("".join(outputs) + f"amix=inputs={len(outputs)}:normalize=0:dropout_transition=0,atrim=end_sample={samples}" +
+                     (f",volume={gain_db}dB[mix]" if bus else ",alimiter=limit=0.95:level=0:latency=1[mix]"))
         filters = ";".join(graph)
+        target = d.get("lufs")
+        if bus:
+            # Floating point: a part may pass full scale where the limiter of the mix would have caught it.
+            ffmpeg([*args, "-filter_complex", filters, "-map", "[mix]", "-c:a", "pcm_f32le", str(out)], cache.timeout)
+            return
         intermediate = out.with_name("unmastered.wav")
         ffmpeg([*args, "-filter_complex", filters, "-map", "[mix]", "-c:a", "pcm_s24le", str(intermediate)], cache.timeout)
-        target = d.get("lufs")
         if target is None:
             os.replace(intermediate, out)
         else:
             loudness.update(master(intermediate, out, target, samples, cache.timeout))
     loudness = {}
-    path = cache.stage("mix", settings, ".wav", build)
+    path = cache.stage("stem" if bus else "mix", settings, ".wav", build)
     sidecar = path.with_suffix(".loudnorm.json")
     if loudness:
         atomic_json(sidecar, loudness, overwrite=True)
@@ -508,6 +526,14 @@ def verify_video(path, seq, d, timeout=300):
         require(float(measurement["input_tp"]) <= -.5, "Delivered audio exceeds true peak ceiling", "qa_failed")
     return {"status": "PASS", "decoded_frames": frames, "probe": p, "loudness": measurement,
             "review": "Technical verification only; actual picture, joins, speech meaning and sound need scoped review."}
+
+
+def check_master(path, seq, d, timeout):
+    p = probe(path)
+    out, errors = run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries", "stream=nb_read_packets,codec_name", "-of", "json", str(path)], timeout)
+    found = json.loads(out)["streams"][0]
+    require(found["codec_name"] == "prores" and int(found["nb_read_packets"]) == seq["duration"] and (p["width"], p["height"]) == (d["width"], d["height"])
+            and Fraction(p["fps"]) == ratio(seq["fps"]) and p["has_audio"] and not errors.strip(), f"{path.name} differs from the film", "qa_failed")
 
 
 def take_lock(lock, root, project):
@@ -574,6 +600,20 @@ FIXED_OVERHEAD_BYTES = 64 * 1024**2  # review stills, captions, receipts, FFmpeg
 SAFETY_FACTOR = 1.5
 
 
+PRORES_BITS_PER_PIXEL = 5  # measured 4.85 for 422 HQ on 960x540 at 30 fps (2026-12-24); larger frames need less
+MASTER_STAGE_FACTOR = 3
+
+
+def has_words(seq):
+    return bool(seq.get("texts") or seq.get("captions", {}).get("enabled"))
+
+
+def stage_codec(d):
+    """The inner copies between the source and the delivery; a master keeps them finer and in 10 bits."""
+    from fc_picture import STAGE, MASTER_STAGE
+    return MASTER_STAGE if d.get("master") else STAGE
+
+
 def source_bits_per_pixel(asset):
     """The source's own video bits per pixel per frame, or None when the probe cannot tell (stills, missing rate)."""
     info = (asset or {}).get("probe", {})
@@ -588,7 +628,7 @@ def source_bits_per_pixel(asset):
     return rate / (pixels * fps) if rate > 0 and fps > 0 and pixels > 0 else None
 
 
-def estimate_render_bytes(seq, d, assets=None):
+def estimate_render_bytes(seq, d, assets=None, mode="final"):
     """Upper estimate of the disk one render writes (new cache stages plus the published bundle), with margin."""
     assets = assets or {}
     frames = int(seq["duration"])
@@ -609,12 +649,16 @@ def estimate_render_bytes(seq, d, assets=None):
     for e in seq.get("overlays", []):
         bits += pixels * e["rect"][2] * e["rect"][3] * int(e["duration"]) * rates(e)[0]
     audio = seconds * PCM_BYTES_PER_SECOND * AUDIO_STAGE_COPIES
+    if mode == "master":
+        # Stages at a higher rate, one or two ProRes files, and three parts twice (cache and bundle) in 32 bits.
+        bits = bits * MASTER_STAGE_FACTOR + pixels * frames * PRORES_BITS_PER_PIXEL * (2 if has_words(seq) else 1)
+        audio += seconds * 48000 * 2 * 4 * len(STEMS) * 2
     return int((bits / 8 + audio + FIXED_OVERHEAD_BYTES) * SAFETY_FACTOR)
 
 
-def disk_preflight(root, seq, d, max_disk_mb, assets=None):
+def disk_preflight(root, seq, d, max_disk_mb, assets=None, mode="final"):
     """Stop only when the render cannot fit; a free-space figure below the cache budget is reported, not fatal."""
-    need = estimate_render_bytes(seq, d, assets)
+    need = estimate_render_bytes(seq, d, assets, mode)
     free = shutil.disk_usage(Path(root)).free
     mb = lambda n: max(1, round(n / 1024**2))
     require(free >= need, f"Not enough free disk for this render: it needs about {mb(need)} MB (estimate with margin) "
@@ -632,7 +676,7 @@ def disk_preflight(root, seq, d, max_disk_mb, assets=None):
 # stills) about 0.03 s per delivery megapixel-frame. "typical_seconds" uses these figures; each step's time budget is
 # BUDGET_FACTOR times its own typical time, at least 600 s, so a slower computer still finishes, while a hung step is
 # stopped by the stall watchdog (fc_media.STALL_SECONDS) long before its budget ends.
-SECONDS_PER_MEGAPIXEL_FRAME = {"clip_stage": 0.056, "still_stage": 0.012, "assembly": 0.008, "preview": 0.006, "final": 0.012, "verify": 0.004, "stills": 0.003}
+SECONDS_PER_MEGAPIXEL_FRAME = {"clip_stage": 0.056, "still_stage": 0.012, "assembly": 0.008, "preview": 0.006, "final": 0.012, "master": 0.03, "verify": 0.004, "stills": 0.003}
 BUDGET_FACTOR = 8
 MIN_STEP_SECONDS, MAX_STEP_SECONDS = 600, 7200
 JOB_THRESHOLD_SECONDS = 300  # longer renders start as a background job: host shells often stop a command after ten minutes
@@ -661,7 +705,9 @@ def estimate_render_time(seq, d, mode="preview", assets=None):
         steps.append((f"overlay:{event['id']}", event["duration"] * (source_mp(event) + area) * rate(event)))
     if len(seq.get("clips", [])) != 1:
         steps.append(("assembly", frames * out_mp * k["assembly"]))
-    steps.append(("encode", frames * out_mp * k["final" if mode == "final" else "preview"]))
+    steps.append(("encode", frames * out_mp * k["preview" if mode == "preview" else "final"]))
+    if mode == "master":
+        steps.append(("master", frames * out_mp * k["master"]))
     steps += [(f"verify:{n}", frames * out_mp * k["verify"]) for n in ("frames", "errors", "loudness")]
     steps.append(("review_stills", frames * out_mp * k["stills"]))
     side_by_side = sum(seconds for name, seconds in steps if name.startswith(("picture:", "overlay:")))
@@ -680,7 +726,7 @@ def render_preflight(project, root, deliverable_id, out_relative, mode="preview"
     plan = compile_project(project, root, deliverable_id)
     seq, d = plan["sequence"], plan["deliverable"]
     blockers = final_blockers(plan["warnings"], seq)
-    if mode == "final":
+    if mode != "preview":
         require(project.get("authorization"), "Record the user's existing instruction covering this final", "authorization_missing")
         require(not blockers, f"Resolve caption/meaning/layout warnings before final ({d['id']}): " + blocker_detail(blockers), "qa_failed")
     output = confined_output(root, out_relative)
@@ -691,7 +737,7 @@ def render_preflight(project, root, deliverable_id, out_relative, mode="preview"
 
 
 def render(project, root, deliverable_id, out_relative, mode="preview", timeout=None, max_disk_mb=2048):
-    """Render a deliverable. `timeout` is each step's budget in seconds; None takes it from the time estimate."""
+    """Render a deliverable; mode `master` is a final with a ProRes file, a copy without words and the sound in parts. `timeout` is each step's budget in seconds; None takes it from the time estimate."""
     plan, seq, d, output = render_preflight(project, root, deliverable_id, out_relative, mode, max_disk_mb)
     estimate = estimate_render_time(seq, d, mode, project["assets"])
     timing = {**{k: estimate[k] for k in ("typical_seconds", "longest_step", "step_timeout_seconds", "stall_seconds")},
@@ -699,7 +745,8 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     if timeout:
         timing["step_timeout_seconds"] = timeout
     timeout = timing["step_timeout_seconds"]
-    disk = disk_preflight(root, seq, d, max_disk_mb, project["assets"])
+    disk = disk_preflight(root, seq, d, max_disk_mb, project["assets"], mode)
+    work_d = {**d, "master": True} if mode == "master" else d
     env = capabilities()
     from fc_effects import catalogue_info
     env["effect_catalogue_hash"] = catalogue_info()["catalogue_hash"]
@@ -726,10 +773,13 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             timing["stages"][label] = round(time.monotonic() - since, 3)
             return time.monotonic()
         mark = started
-        ready = pictures(root, project, seq, d, cache)
-        picture = base_picture(root, project, seq, d, cache, ready)
+        ready = pictures(root, project, seq, work_d, cache)
+        picture = base_picture(root, project, seq, work_d, cache, ready)
         mark = timed("picture", mark)
         audio = soundtrack(root, project, seq, d, cache)
+        mix_info = audio.with_suffix(".loudnorm.json")
+        mastered = read_json(mix_info) if mix_info.is_file() else {}
+        stems = {bus: soundtrack(root, project, seq, d, cache, bus, mastered.get("gain_db", 0.0)) for bus in STEMS} if mode == "master" else {}
         mark = timed("audio", mark)
         layers = [(e, ready[e["id"]]) for e in seq.get("overlays", [])]
         require(sum(p.stat().st_size for p in cache.root.rglob('*') if p.is_file()) <= max_disk_mb * 1024**2,
@@ -739,7 +789,8 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             work = Path(tmp)
             (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
             args = ["-i", str(picture), "-i", str(audio)]
-            graph = ["[0:v]setpts=PTS-STARTPTS,format=rgba[v0]"]
+            from fc_picture import TAGGED, TO_RGB
+            graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
             last = "v0"
             fps = ratio(seq["fps"])
             for i, (event, layer) in enumerate(layers, 2):
@@ -750,17 +801,33 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                 graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0:enable='gte(t,{decimal(start)})*lt(t,{decimal(start+duration)})'[v{i}]")
                 last = f"v{i}"
             text_pass = "ass=filename=captions.ass," if burn_text else ""
-            graph.append(f"[{last}]{text_pass}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[final]")
+            films = {}
+            if mode == "master":
+                films = {"master.mov": text_pass, **({"master-textless.mov": ""} if burn_text else {})}
+                graph.append(f"[{last}]split={len(films) + 1}[film]" + "".join(f"[copy{i}]" for i in range(len(films))))
+                last = "film"
+                for i, words in enumerate(films.values()):
+                    graph.append(f"[copy{i}]{words}scale=out_color_matrix=bt709:out_range=tv,format=yuv422p10le,{TAGGED}[master{i}]")
+            graph.append(f"[{last}]{text_pass}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAGGED}[final]")
+            tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+            prores = [part for i, name in enumerate(films) for part in (
+                "-map", f"[master{i}]", "-map", "1:a:0", "-frames:v", str(seq["duration"]), "-r", str(fps), "-c:v", "prores_ks", "-profile:v", "3",
+                "-vendor", "apl0", "-c:a", "pcm_s24le", "-ar", "48000", *tags, name)]
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4"], timeout, work)
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
             mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
             checkpoint("verification")
             checks = verify_video(work / "video.mp4", seq, d, timeout)
+            if mode == "master":
+                (work / "stems").mkdir()
+                for bus, path in stems.items():
+                    shutil.copyfile(path, work / "stems" / f"{bus}.wav")
+                for name in films:
+                    check_master(work / name, seq, d, timeout)
             mark = timed("verify", mark)
-            mix_info = audio.with_suffix(".loudnorm.json")
-            checks["loudnorm_mode"] = read_json(mix_info).get("normalization_type") if mix_info.is_file() else None
+            checks["loudnorm_mode"] = mastered.get("normalization_type")
             if checks["loudnorm_mode"] == "dynamic":
                 plan["warnings"].append({"code": "loudness_dynamic", "message": "loudnorm fell back to dynamic compression to reach the target; "
                                          "lower the mix peaks or the music, then render again to keep the dynamics"})
@@ -794,6 +861,10 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                        "visual_audio_review": {"status": "NOT_RUN", "note": "Inspect actual media and record scope; encoder success is not acceptance."},
                        "disk": disk, "timing": timing, "cache_hits": cache.hits, "cache_built": cache.built, "elapsed_seconds": round(time.monotonic()-started, 3),
                        "environment": env, "files": {p.relative_to(work).as_posix(): file_hash(p) for p in work.rglob('*') if p.is_file()}}
+            if mode == "master":
+                receipt["master"] = {"files": list(films), "stems": STEMS, "gain_db": mastered.get("gain_db", 0.0),
+                                     "peaks_over_db": mastered.get("peaks_over_db", 0.0),
+                                     "note": "The parts carry the gain of the mix and no limiter: together they are the mix, except on peaks the limiter lowered."}
             atomic_json(work / "receipt.json", receipt)
             require(not output.exists(), "Output created concurrently")
             from fc_jobs import checkpoint
@@ -821,7 +892,7 @@ def validate_review(evidence):
 
 def delivery_readiness(review, receipt=None):
     if receipt is not None:
-        if receipt.get("mode") != "final":
+        if receipt.get("mode") not in ("final", "master"):
             return {"status": "PREVIEW_ONLY", "reason": "A preview bundle skips the final gates; render with --mode final to deliver"}
         blocked = sorted({w["code"] for w in receipt.get("warnings", []) if w.get("code") in FATAL_WARNINGS})
         if blocked:

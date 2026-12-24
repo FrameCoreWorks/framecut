@@ -91,7 +91,7 @@ def validate_request(request):
     keys(request, ('kind', 'deliverable', 'out', 'mode', 'timeout', 'max_disk_mb', 'panels'), ('kind', 'deliverable', 'out'))
     require(request['kind'] in ('render', 'storyboard'), 'Unknown job kind')
     identifier(request['deliverable'])
-    require(request.get('mode', 'preview') in ('preview', 'final'), 'Unknown render mode')
+    require(request.get('mode', 'preview') in ('preview', 'final', 'master'), 'Unknown render mode')
     if request.get('timeout') is not None:  # absent: each render step's budget comes from its time estimate
         integer(request['timeout'], 'timeout', 1, 7200)
     integer(request.get('max_disk_mb', 2048), 'disk budget', 64, 102400)

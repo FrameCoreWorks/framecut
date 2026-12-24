@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.20.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop: FrameCut refused HDR, which phones record by default, and showed log footage flat and grey.
+
+- **HDR footage works as it is.** HLG and PQ recordings used to stop the render; now they are recognised by their tags and shown in normal Rec.709 on every sheet, still, board and render, with a warning that names them.
+- **New command `camera-colour` for log footage**: Sony S-Log3, Panasonic V-Log, Canon Log 2 and 3, Fujifilm F-Log and F-Log2, Nikon N-Log, DJI D-Log, ARRI LogC3 and LogC4, Apple Log, or a .cube file of the user. A sheet shows each recording as stored and as converted, and `--exposure` corrects a dark or bright take on the recorded light.
+- The conversion runs in 16 bits while the source is decoded, before the 8-bit work. The recording is untouched and nothing new has to be installed: it uses FFmpeg's `lut3d`, which every build has, and no `zscale`.
+- **New `render --mode master`**: next to the usual MP4 a ProRes 422 HQ file, a copy without captions and titles, and the voice, music and effects as three WAV files that add up to the mix.
+- **The picture keeps its brightness.** FFmpeg's quick conversion to RGB darkened every film by about one level of 255; an untouched clip now leaves with the level it came with (0.02 of a level on real footage).
+- **Colour tags survive new FFmpeg versions.** From FFmpeg 8 (Homebrew) finished files lost two of the three colour tags, and a player may then show other colours.
+- Evidence: all test suites pass with FFmpeg 6.1 and 9.0. Curves and colour spaces agree with the independent library colour-science to five digits; NASA footage encoded as S-Log3 and HLG with that library came back looking like the original. `NOT_RUN`: files straight from these cameras, a Mac, HDR delivery (the output stays SDR).
+
 ## 0.19.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop and the test on a raw interview both named the same gap: the voice had to be cleaned outside FrameCut.

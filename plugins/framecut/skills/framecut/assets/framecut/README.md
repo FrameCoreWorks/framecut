@@ -64,7 +64,7 @@ Deliverables contain id, sequence, width, height, fit, captions, optional lufs/s
 
 ## Revision operations
 
-`apply --ops operations.json --base-revision N --reason ...` accepts an array of closed typed operations (plus the native edit operations listed below): `add_sequence`, `set_sequence`, `replace_clip`, `set_captions` (a partial value changes those settings and keeps the rest), `set_audio`, `set_overlays`, `set_texts`, `set_brief`, `set_authorization`, `set_locks`, `set_deliverables`, `set_voice` ([a clean voice](#a-clean-voice)). Every operation has `op` and `value`; sequence-scoped edits include `sequence`, and replace_clip includes `id`. `set_sequence` preserves its ID. Changes create a new revision; stale base revision fails. No arbitrary JSON Patch, filtergraph, shell string or callback is accepted.
+`apply --ops operations.json --base-revision N --reason ...` accepts an array of closed typed operations (plus the native edit operations listed below): `add_sequence`, `set_sequence`, `replace_clip`, `set_captions` (a partial value changes those settings and keeps the rest), `set_audio`, `set_overlays`, `set_texts`, `set_brief`, `set_authorization`, `set_locks`, `set_deliverables`, `set_voice` ([a clean voice](#a-clean-voice)), `set_camera` ([HDR and log footage](#hdr-and-log-footage)). Every operation has `op` and `value`; sequence-scoped edits include `sequence`, and replace_clip includes `id`. `set_sequence` preserves its ID. Changes create a new revision; stale base revision fails. No arbitrary JSON Patch, filtergraph, shell string or callback is accepted.
 
 ```json
 [
@@ -229,6 +229,29 @@ python3 framecut.py plan-cameras project.json --sequence main --sync sync.json -
 `plan-cameras` replaces the asset and source time of the named clips, mutes the pictures of synced recordings and lays the `--sound` recording (default: the reference) under them as `voice-...` events anchored to the clips; sound that runs on under a change of camera stays one event. A crop, effect or keyframe made for the old camera is left out and named in `warnings`. It stops when a camera was not running at that moment. Captions follow the recording that is heard, so that one needs the transcript.
 
 `--by-speaker` looks at every synced camera during each clip and shows the one where the lips move clearly more than on the others; `speakers` lists the measured movement. A clip where nobody or more than one camera shows moving lips (a wide shot beside a close one) stays as it is, `--show` wins over the measurement, and nothing is split: cut the clips where the speaker changes first. Needs the face models.
+
+### A master for the archive, a colourist or a translation
+
+```bash
+python3 framecut.py render project.json --deliverable main --out renders/r5-master --mode master --max-disk-mb 20000
+```
+
+A master passes the gates of a final and holds its files, and adds `master.mov` (ProRes 422 HQ, 10-bit 4:2:2, 24-bit sound), `master-textless.mov` (the same film without captions and titles, only when there are any) and `stems/dialogue.wav`, `music.wav` and `sfx.wav` (48 kHz, 32-bit float, the length of the film). The parts carry the gain of the mix, with the music already lowered under speech, and no limiter: laid together they are the mix, except on peaks the limiter lowered (`master.peaks_over_db` in the receipt). A sound belongs to the part named by its `bus`; a clip's own sound is dialogue.
+
+Inside, clips are kept finer than for a final, but FrameCut works on the picture in 8 bits per channel: this is a clean copy of the finished film, not the camera's 10 bits. ProRes takes about 220 Mb/s at 1080p; the disk check counts it.
+
+### HDR and log footage
+
+HDR (HLG from phones, PQ) is recognised by its tags and shown in Rec.709 everywhere: sheets, stills, boards and renders. The compile warning `hdr_converted` names it. Log carries no tag, so name the profile:
+
+```bash
+python3 framecut.py camera-colour project.json --assets a7-1,a7-2 --profile slog3 [--exposure 0.5] --sheet checks/colour.jpg --out colour.json --ops-out colour-ops.json
+python3 framecut.py camera-colour project.json --assets drone --lut luts/maker-to-709.cube [--range full] --sheet checks/drone.jpg --out drone.json --ops-out drone-ops.json
+```
+
+Profiles: `slog3` (S-Gamut3.Cine), `slog3-sgamut3`, `vlog`, `logc3`, `logc4`, `clog2`, `clog3`, `flog`, `flog2`, `nlog`, `dlog` (D-Gamut; not the D-Log M of smaller drones: use DJI's .cube), `applelog`, `hlg`, `pq`, `none`. The sheet shows each recording as stored and as converted; open it before applying. `--exposure` moves the recorded light by stops, before the bright parts are bent, so a dark or bright take is corrected here and not with an effect.
+
+The operation is `{"op":"set_camera","id":"a7-1","value":{"profile":"slog3","exposure":0.5}}` or `{"lut":{"path":"...","sha256":"..."}}`; `null` returns to the automatic choice. The recording stays as it is. FFmpeg applies one 3D table in 16 bits while decoding, before crop, effects and 8-bit work. White of the scene lands near 85 to 90 % and brighter light is bent, not cut. A .cube from a maker usually expects the picture from black to white (`--range video`); if the sheet looks crushed or milky, try `full`. The output stays SDR Rec.709.
 
 ### A clean voice
 

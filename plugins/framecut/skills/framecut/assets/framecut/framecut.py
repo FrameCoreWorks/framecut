@@ -155,6 +155,7 @@ def analysis_summary(data, out):
 def analyze_all(root, project, out, max_seconds, thumbnails):
     """Every picture and sound source, each in its own folder, plus one overview; finished analyses are reused."""
     from fc_shots import available, overview
+    from fc_camera import camera_filters, camera_of
     from fc_media import ffmpeg
     folder = confined_output(root, out)
     folder.mkdir(parents=True, exist_ok=True)
@@ -164,14 +165,14 @@ def analyze_all(root, project, out, max_seconds, thumbnails):
             continue
         saved = folder / name / "analysis.json"
         data = read_json(saved) if saved.is_file() else None
-        if data and data["source_hash"] == asset["sha256"] and data["analyzed_seconds"] == min(asset["probe"]["duration"], max_seconds) and "silence_gate" in data:
+        if data and data["source_hash"] == asset["sha256"] and data["analyzed_seconds"] == min(asset["probe"]["duration"], max_seconds) and "silence_gate" in data and data.get("camera") == camera_of(asset):
             require(file_hash(confined(root, asset["path"], True)) == asset["sha256"], f"Source changed: {name}", "stale_source")
         else:
             data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails)
         summary = analysis_summary(data, f"{out}/{name}")
         assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences")}
         if data.get("shots"):
-            entries.append((name, confined(root, asset["path"], True), asset["probe"], data["shots"]))
+            entries.append((name, confined(root, asset["path"], True), asset["probe"], data["shots"], lambda size, asset=asset: camera_filters(root, asset, size)))
     require(assets, "The project has no video or audio to analyze")
     sheets, left_out = overview(entries, folder, ffmpeg) if available() else ([], 0)
     return {"out": out, "assets": assets, "overview": sheets, "limitations": [f"The overview leaves out {left_out} pictures; read those clips' own sheets."] if left_out else []}
@@ -188,7 +189,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -197,7 +198,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "check-legibility", "check-heard"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -219,7 +220,8 @@ def main(argv=None):
         if name == "undo": q.add_argument("--revision", type=int, required=True)
         if name in ("compile", "render", "motion-request", "preview-frame", "storyboard"): q.add_argument("--deliverable", required=True)
         if name == "render":
-            q.add_argument("--mode", choices=("preview", "final"), default="preview")
+            q.add_argument("--mode", choices=("preview", "final", "master"), default="preview",
+                           help="master: a final plus ProRes 422 HQ, a copy without words and separate sound parts")
             q.add_argument("--timeout", type=int, help="Seconds each render step may take (default: from the render time estimate)")
             q.add_argument("--max-disk-mb", type=int, default=2048)
             q.add_argument("--estimate", action="store_true", help="Report the time estimate and the step budget; render nothing")
@@ -254,6 +256,15 @@ def main(argv=None):
             q.add_argument("--by-speaker", action="store_true", help="Show each clip on the camera of the one whose lips move; --show wins, and unclear clips stay")
             q.add_argument("--python", help="Python with onnxruntime and numpy, for --by-speaker (default: the one running FrameCut)")
             q.add_argument("--sound", help="The recording that is heard throughout (default: the one the others were synced to)")
+            q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operations, ready for `apply --ops`")
+        if name == "camera-colour":
+            from fc_camera import PROFILES
+            q.add_argument("--assets", required=True, help="Recordings of the same camera and setting, separated by commas")
+            q.add_argument("--profile", choices=(*PROFILES, "none"), help="; ".join(f"{k}: {v[3]}" for k, v in PROFILES.items()) + "; none: leave the picture as recorded")
+            q.add_argument("--exposure", type=float, default=0, help="Stops brighter or darker, -3 to 3, worked out on the recorded light")
+            q.add_argument("--lut", help="Project-relative .cube file instead of a profile: a conversion to Rec.709 by the camera's maker or a colourist")
+            q.add_argument("--range", choices=("video", "full"), default="video", help="What the .cube expects: black to white (video, the usual) or the code values as stored (full)")
+            q.add_argument("--sheet", required=True, help="New project-relative .jpg: each recording as stored and as converted")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operations, ready for `apply --ops`")
         if name == "clean-voice":
             q.add_argument("--voice", required=True, help="New project-relative .wav: the cleaned voice, as long as the recording")
@@ -479,6 +490,14 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out}
+            elif cmd == "camera-colour":
+                from fc_camera import plan_colour
+                target = confined_output(root, args.sheet)
+                require(target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists(), "--sheet needs a new .jpg or .png path")
+                result = plan_colour(project, [s.strip() for s in args.assets.split(",") if s.strip()], root, target, args.profile, args.exposure, args.lut, args.range)
+                atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
+                atomic_json(confined_output(root, args.ops_out), result["operations"])
+                result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet}
             elif cmd == "clean-voice":
                 from fc_voice import clean_voice
                 result = clean_voice(project, args.asset, root, confined_output(root, args.voice), confined_output(root, args.sample) if args.sample else None,
