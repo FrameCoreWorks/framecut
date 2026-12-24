@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-24
 
+- FrameCut 0.23.0: takes back a timeline that an editor changed in DaVinci Resolve or Premiere and lists the changes in words, and remembers, if the user agrees, which ideas they liked and rejected.
 - FrameCut 0.22.0: hands the whole timeline to DaVinci Resolve or Premiere: dissolves, speed, framing, voice and music with their levels.
 - FrameCut 0.21.0: holds shaky shots calmer, or as still as on a tripod, without extra programs.
 - FrameCut 0.20.0: takes HDR footage from phones as it is and turns log footage from cameras and drones into a normal picture, writes a ProRes master with separate sound parts, and keeps the exact brightness and colour tags of the source.

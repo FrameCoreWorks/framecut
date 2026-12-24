@@ -2,7 +2,7 @@
 
 Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. FrameCut turns your own footage into a finished, reviewed film: it asks what the film is for, analyses the material, transcribes speech, shows the whole film as a storyboard, then cuts, captions, mixes and renders it. If you want to finish in another editing program, it hands over the list of cuts.
 
-**Current plugin version: 0.22.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
+**Current plugin version: 0.23.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
 
 **Install:** paste this repository's link into your assistant and ask it to install FrameCut; see [Installation](INSTALL.md) for each host.
 
@@ -27,7 +27,7 @@ One film from public NASA footage: the rocket's slow drive to the launch pad, wi
 - **One project, one memory**: the decisions about idea, look and exact words live in one small file (`framecore-passport.json`) that Creative Studio, FrameMotion and FrameCut all read.
 - **Team mode on request**: one agent does the work by default; ask for a team and several work at once, each with its own role. It uses several times the tokens, so FrameCut shows the crew and waits for your yes.
 - **Storyboard first**: the whole film as numbered contact sheets for your corrections before the final render.
-- **Handoff to DaVinci Resolve or Premiere**: the whole timeline, not only the cuts: dissolves, speed, framing and moves, voice, music and effects on their own tracks with their levels, notes as markers. Titles, grades and special effects are rebuilt there, and the export lists them. Opening these files in a named editor has not been tested yet.
+- **Handoff to DaVinci Resolve or Premiere**: the whole timeline, not only the cuts: dissolves, speed, framing and moves, voice, music and effects on their own tracks with their levels, notes as markers. Titles, grades and special effects are rebuilt there, and the export lists them. When the editor sends the timeline back, FrameCut lists what was changed and takes it over. Opening these files in a named editor has not been tested yet.
 
 ## Start here
 
