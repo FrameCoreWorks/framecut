@@ -51,6 +51,21 @@ CapCut does not import EDL or OTIO.
 
 Use the OTIO or EDL where the editor imports them; otherwise follow the CSV as in CapCut. Report which file the editor accepted.
 
+## When the editor sends it back
+
+Ask for the timeline, not only the film: File > Export > Final Cut Pro XML in Premiere, File > Export > Timeline as FCP 7 XML V5 (or OTIO) in Resolve. Put the file in the project folder.
+
+```bash
+python3 framecut.py read-edit job/project.json --sequence main --file back/edit-v2.xml --out back/changes.json --ops-out back/ops.json
+```
+
+1. Read `changes` to the user in their words: which shots were shortened, moved, removed or added, which sound or framing was set differently. `remarks` are the markers the editor wrote; answer each one.
+2. `missing_media` names files the project does not have, with their place and length. Get them, `ingest` them and run the command again.
+3. `not_taken` is what stays behind: titles and effects made in the editor's program, a wipe, a reversed clip. Rebuild what matters and say what you left.
+4. `apply` the operations. They add a new sequence (`main-editor`) and its formats; the first one stays, so `compare-edits` can put both side by side. Render a sheet and look at every changed join.
+
+Looks, steadying, captions, special transitions and automatic ducking stay as FrameCut had them, because no timeline file carries them. If the list says that most shots have new framing and the editor touched none, their program wrote it its own way: add `--only cuts`. The way back was tested on FrameCut's own files changed the way editors change them and on the documented forms of Resolve's and Premiere's exports, not on a file from a real Resolve or Premiere.
+
 ## After the edit
 
 Ask for the exported file, not a screen recording, and check it with the delivery QA: duration, frame rate and size by a media inspector, the cuts against the shot list, the captions against the approved text, loudness against the delivery spec.

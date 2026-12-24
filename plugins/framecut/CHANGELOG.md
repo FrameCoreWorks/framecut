@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.23.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop: a timeline changed in Resolve or Premiere could not come back, and FrameCut offered again what a user had already turned down.
+
+- **`read-edit` takes the editor's timeline back** (`.xml` or `.otio`): trims, new order, removed, split and added shots, dissolves, fades, speed, framing, levels and sound that runs under the next picture. It becomes a new sequence beside the old one; looks, steadying, captions and ducking stay.
+- **The changes come as a list in words**, with the editor's own markers as remarks, the media that is missing and everything that could not be taken over.
+- **Taste memory**: Creative Studio's `taste.py`, byte for byte, reads before the first direction what this user chose, rejected and already made. Nothing is kept before they agree; one file on their computer, no network.
+- Evidence: a real 21-clip interview and a film with every kind of clip come back unchanged from both formats; 270 random changes of cut, speed, framing and level came back at the same frames and framing. `NOT_RUN`: a file saved by Resolve or Premiere itself.
+
 ## 0.22.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop: one dissolve or change of speed stopped the whole export, and sound never left FrameCut.

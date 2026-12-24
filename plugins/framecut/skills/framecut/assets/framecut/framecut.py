@@ -192,7 +192,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "read-edit", "check-legibility", "check-heard"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -201,7 +201,7 @@ def main(argv=None):
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
-        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "check-legibility", "check-heard"):
+        if name in ("analyze", "compile", "render", "export", "motion-request", "preview-frame", "storyboard", "plan-cuts", "plan-assembly", "beats", "backtime-music", "qa-frames", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "read-edit", "check-legibility", "check-heard"):
             q.add_argument("--out", required=True, help="New project-relative output path")
         if name == "analyze":
             q.add_argument("--max-seconds", type=int, default=1800); q.add_argument("--thumbnails", type=int, default=8)
@@ -282,6 +282,13 @@ def main(argv=None):
             q.add_argument("--takes", help="Lines (s004 or s004-s006) or seconds (12.5-16), separated by commas, each optionally after ASSET: (default: every line read-speech found said twice)")
             q.add_argument("--python", help="Python with onnxruntime and numpy, for finding faces (default: the one running FrameCut)")
             q.add_argument("--sheet", required=True, help="New project-relative .jpg: a row of close-ups for each take")
+        if name == "read-edit":
+            q.add_argument("--sequence", required=True, help="The sequence that was sent out")
+            q.add_argument("--file", required=True, help="Project-relative .xml (Final Cut Pro 7 XML) or .otio saved by the editor's program")
+            q.add_argument("--as", dest="new_name", help="ID of the new sequence (default: the old one with -editor)")
+            q.add_argument("--deliverable", help="The format the timeline was exported for (default: the first of this sequence)")
+            q.add_argument("--only", choices=("cuts",), help="cuts: take the cut, dissolves, speed and order, and leave framing and levels as they were")
+            q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operations, ready for `apply --ops`")
         if name == "plan-steady":
             q.add_argument("--sequence", required=True)
             q.add_argument("--clips", help="Clip IDs separated by commas (default: every filmed clip that shakes)")
@@ -477,6 +484,13 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), result)
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet}
+            elif cmd == "read-edit":
+                from fc_readback import read_edit
+                target, operations = confined_output(root, args.out), confined_output(root, args.ops_out)
+                result = read_edit(project, root, args.sequence, args.file, args.new_name, args.deliverable, args.only)
+                atomic_json(target, result)
+                atomic_json(operations, result["operations"])
+                result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out}
             elif cmd == "plan-steady":
                 from fc_steady import plan_steady
                 result = plan_steady(project, args.sequence, root, confined_output(root, args.folder), [c.strip() for c in args.clips.split(",") if c.strip()] if args.clips else None,

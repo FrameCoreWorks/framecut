@@ -100,6 +100,14 @@ python3 framecut.py export job/project.json --sequence main --out handoff/r5 --d
 
 No library is needed; `--otio` additionally reads `timeline.otio` back with OpenTimelineIO when it is installed. Framing is laid out for one deliverable (`--deliverable`, by default the sequence's first). Media is not copied: the files point to the project folder, and `--media-root` names that folder as the editor's computer sees it when the job was made elsewhere. Positions are rounded to the sequence's frames. Import into a named program is `NOT_RUN`; check the first and last clip, a dissolve and one framed shot after importing.
 
+`read-edit` is the way back:
+
+```bash
+python3 framecut.py read-edit job/project.json --sequence main --file back/edit-v2.xml --out back/changes.json --ops-out back/ops.json
+```
+
+It takes the `.xml` (Final Cut Pro 7 XML) or `.otio` saved by the editor's program, at the sequence's frame rate. Each clip finds its own event by name, otherwise by file and the part of the recording it plays. Cuts, order, gaps, dissolves, constant speed, tracks, fades, framing with its keyframes and levels are laid into a new sequence (`--as` names it) with copies of its deliverables; a sound that no longer lies exactly under its picture becomes an audio event of its own. An untouched file gives `unchanged` and no operations. The new sequence is written out again and compared with the editor's file, and every remaining difference is in `not_taken`. `--only cuts` leaves framing and levels as they were, `--deliverable` names the format that was exported.
+
 ## Native development commands
 
 These are original FrameCut implementations. Concat was a functional research reference; no Concat code, binary, AGPL dependency or model is included. The native renderer uses Pillow for bounded RGBA transforms and FFmpeg for source decoding, composition, captions, audio and encoding. `capabilities` reports the Pillow requirement; install nothing implicitly. No GPU/MCP daemon or external service is needed.
