@@ -111,6 +111,9 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
 
 def transform(image, event, delivery, frame, alpha=False):
     event = effective_event(event, delivery)
+    if event.get('_steady'):
+        from fc_steady import hold
+        image = hold(image, event['_steady'][frame])
     v = parameters(event, frame)
     return finish(place(image, event, delivery, frame, v), v['opacity'], alpha)
 
@@ -248,6 +251,8 @@ def transfer(fd, data_or_size, deadline, writing=False):
 def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False):
     Image = pillow()
     from fc_media import run
+    from fc_steady import steadied
+    event = steadied(root, asset, event, fps)
     if os.name != 'posix':
         # File-backed fallback avoids unsupported select() on Windows pipes.
         return encode_files(root, asset, event, delivery, fps, output, timeout, alpha)
@@ -310,6 +315,8 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha):
 
 def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
     from fc_media import run
+    from fc_steady import steadied
+    event = steadied(root, asset, event, fps)
     Image = pillow()
     with tempfile.TemporaryDirectory(prefix='.framecut-still-', dir=root) as tmp:
         output = Path(tmp)/'source.png'

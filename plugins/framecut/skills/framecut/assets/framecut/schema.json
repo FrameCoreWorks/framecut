@@ -328,6 +328,23 @@
             }
           }
         },
+        "steady": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "description": "Measured camera path of a filmed clip, written by plan-steady; every frame is moved back to the calm path before crop and effects."
+        },
         "effects": {
           "type": "array",
           "maxItems": 16,

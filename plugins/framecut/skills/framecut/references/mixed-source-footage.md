@@ -50,7 +50,7 @@ ffmpeg -i talk.mp4 -vf "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920:flags=l
 
 ## Stabilise client footage
 
-Only when graphics must sit on the picture or the shake hurts the cut; otherwise shake is part of the material. Two passes with vid.stab, values and limits in FrameMotion's page (section 6). Stabilise before the edit's colour layer, because `optzoom` crops and that changes framing.
+Only when graphics must sit on the picture or the shake hurts the cut; otherwise shake is part of the material. Inside an edit use [`plan-steady`](../assets/framecut/README.md#a-shaky-shot-held-calmer) before you frame, grade or caption, because it comes a little closer. For a plate that leaves FrameCut, two passes with vid.stab (values and limits in FrameMotion's page, section 6).
 
 ## AI clips in the edit
 
