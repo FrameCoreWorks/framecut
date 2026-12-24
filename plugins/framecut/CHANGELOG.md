@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop: a song longer than the film could only lose its opening, and a shorter one could not be made longer.
+
+- **`fit-music` makes a song as long as the film** and keeps its real opening and ending: whole bars are left out or repeated where the song resembles itself, and the last bit is taken up by at most 2 percent of speed.
+- **Every join is graded** (`clean`, `listen`, `likely heard`) and can be written to a short file to listen to. When the song does not repeat well enough, the nearest lengths that work are named.
+- No join inside a sung word when the song has a transcript; a song without a steady beat is refused with the other way to do it.
+- Evidence: a 69 s piece at 140 BPM fitted to 34.5, 58.7 and 96.7 s ends on time and its beat stays even through the joins in the mixed sound (measured). `NOT_RUN`: a person listening to the joins, a commercial song with vocals.
+
 ## 0.23.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop: a timeline changed in Resolve or Premiere could not come back, and FrameCut offered again what a user had already turned down.

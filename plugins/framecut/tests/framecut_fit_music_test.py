@@ -1,0 +1,171 @@
+"""A song cut to a length: whole bars left out or repeated where it resembles itself, its own beginning and ending kept."""
+import array
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+import wave
+from fractions import Fraction
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ENGINE = HERE.parent / 'skills/framecut/assets/framecut'
+sys.path[:0] = [str(ENGINE), str(HERE)]
+from fc_media import ffmpeg, ingest  # noqa: E402
+from framecut import export_edit, project_init  # noqa: E402
+from fc_core import FrameCutError, apply_operations  # noqa: E402
+from fc_editor import audible_end  # noqa: E402
+from fc_fit import plan_fit  # noqa: E402
+from framecut_music_map_test import RATE, hits  # noqa: E402
+from music_map import music_map  # noqa: E402
+
+BEAT = .5          # 120 BPM, a bar is 2 s, the chord cycle of four bars 8 s
+
+
+def write_song(path, bars=20, start=.4):
+    """Drums and a four-bar chord cycle; two bars of chords alone at the front, and one last long low chord as the ending."""
+    sound = hits()
+    track = array.array('f', [0]) * int((start + bars * 4 * BEAT + 3) * RATE)
+
+    def put(at, notes, level=1):
+        first = int(at * RATE)
+        for i, v in enumerate(notes[:len(track) - first], first):
+            track[i] += v * level
+    for k in range(bars * 4):
+        bar, place = divmod(k, 4)
+        at = start + k * BEAT
+        if place == 0:
+            put(at, sound['chords'][bar % 4])
+        put(at, sound['kick' if place in (0, 2) else 'snare'], 1 if bar >= 2 else .3)
+        put(at + BEAT / 2, sound['hat'])
+    put(start + bars * 4 * BEAT, [.5 * math.exp(-2.5 * i / RATE) * math.sin(2 * math.pi * 110 * i / RATE) for i in range(int(2.5 * RATE))])
+    peak = max(map(abs, track))
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+        w.writeframes(array.array('h', (int(26000 * v / peak) for v in track)).tobytes())
+    return [start + k * BEAT for k in range(bars * 4 + 1)]
+
+
+def cli(*args):
+    done = subprocess.run([sys.executable, str(ENGINE / 'framecut.py'), *map(str, args)], text=True, capture_output=True)
+    return done.returncode, json.loads(done.stdout or done.stderr)
+
+
+class FitMusic(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.folder.name)
+        cls.beats = write_song(cls.root / 'song.wav')
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=64x64:r=30:d=70', '-c:v', 'libx264', str(cls.root / 'grey.mp4')], check=True)
+        cls.project = project_init(cls.root / 'project.json', 'fit')
+        for name, file in (('grey', 'grey.mp4'), ('song', 'song.wav')):
+            cls.project['assets'][name] = ingest(cls.root, file, name)
+        cls.project['sequences'] = [{'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 1800,
+                                     'clips': [{'id': 'g', 'asset': 'grey', 'start': 0, 'duration': 1800, 'source_in': 0}], 'audio': []}]
+        cls.project['deliverables'] = [{'id': 'wide', 'sequence': 'main', 'width': 64, 'height': 64}]
+        (cls.root / 'project.json').write_text(json.dumps(cls.project))
+        cls.ending = audible_end(cls.root / 'song.wav')
+        cls.grid = music_map(cls.root / 'song.wav')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def plan(self, seconds, project=None, grid=None, **more):
+        return plan_fit(project or self.project, 'main', 'song', self.root / 'song.wav', self.ending, grid or self.grid, 0, round(seconds * 30), **more)
+
+    def pieces(self, plan):
+        """(timeline start, timeline end, song start, song end) in seconds."""
+        rows = []
+        for e in plan['operations'][0]['value']:
+            tick = Fraction(self.project['assets']['song']['probe']['time_base'])
+            rest = e.get('source_remainder', {'num': 0, 'den': 1})
+            begin = float(e['source_in'] * tick + Fraction(rest['num'], rest['den']))
+            speed = plan['speed_percent'] / 100
+            rows.append((e['start'] / 30, (e['start'] + e['duration']) / 30, begin, begin + e['duration'] / 30 * speed))
+        return rows
+
+    def test_a_shorter_song_keeps_its_beginning_and_its_real_ending(self):
+        plan = self.plan(26)
+        rows = self.pieces(plan)
+        self.assertGreaterEqual(len(plan['joins']), 1)
+        self.assertEqual(rows[0][2], 0)
+        self.assertAlmostEqual(rows[-1][3], self.ending, delta=.06)
+        self.assertAlmostEqual(rows[-1][1], 26, delta=.75)
+
+    def test_joins_leave_out_whole_cycles_of_the_chords(self):
+        for join in self.plan(26)['joins']:
+            self.assertEqual(join['bars'] % 4, 0, join)
+            self.assertEqual(join['verdict'], 'clean')
+
+    def test_a_longer_song_repeats_bars_and_still_ends_itself(self):
+        plan = self.plan(58)
+        self.assertTrue(plan['joins'] and all(j['bars'] < 0 for j in plan['joins']))
+        self.assertAlmostEqual(self.pieces(plan)[-1][3], self.ending, delta=.06)
+
+    def test_the_beat_goes_on_evenly_through_every_join(self):
+        for seconds in (26, 58):
+            plan = self.plan(seconds)
+            speed, heard = plan['speed_percent'] / 100, []
+            for begin, end, at, stop in self.pieces(plan):
+                heard += [begin + (b - at) / speed for b in self.beats[:-1] if at <= b < stop - .01]
+            heard.sort()
+            for a, b in zip(heard, heard[1:]):
+                self.assertAlmostEqual(b - a, BEAT / speed, delta=.012)
+
+    def test_an_almost_right_length_only_changes_the_speed(self):
+        plan = self.plan(self.ending / 1.01)
+        self.assertEqual(plan['joins'], [])
+        self.assertAlmostEqual(plan['speed_percent'], 101, delta=.1)
+
+    def test_no_speed_change_when_the_editor_forbids_it(self):
+        plan = self.plan(26, stretch=0)
+        self.assertEqual(plan['speed_percent'], 100)
+        self.assertNotIn('speed_curve', plan['operations'][0]['value'][0])
+
+    def test_a_join_does_not_cut_a_sung_word(self):
+        free = self.plan(26)['joins'][0]
+        project = json.loads(json.dumps(self.project))
+        words = [{'id': f'w{round(t * 100)}', 'text': 'la', 'start': t - .2, 'end': t + .2} for t in (free['leaves'], free['enters'])]
+        project['analyses']['song'] = {'source_hash': project['assets']['song']['sha256'], 'words': words}
+        for join in self.plan(26, project)['joins']:
+            for word in words:
+                self.assertFalse(word['start'] + .03 < join['leaves'] < word['end'] - .03 or word['start'] + .03 < join['enters'] < word['end'] - .03, join)
+
+    def test_a_song_without_a_beat_is_refused_with_the_other_way(self):
+        with self.assertRaisesRegex(FrameCutError, 'backtime-music'):
+            self.plan(26, grid={**self.grid, 'beats': []})
+
+    def test_a_length_the_song_cannot_give_is_said_with_the_nearest_it_can(self):
+        plan = self.plan(39)
+        self.assertIn('weak_join', plan['warnings'][0])
+        self.assertTrue(any(abs(s - (self.ending - 8)) < .1 for s in plan['clean_lengths_seconds']), plan['clean_lengths_seconds'])
+        self.assertNotIn('clean_lengths_seconds', self.plan(26))
+
+    def test_a_second_run_replaces_the_first(self):
+        project = apply_operations(self.project, self.plan(26)['operations'])
+        project = project[0] if isinstance(project, tuple) else project
+        plan = self.plan(self.ending, project)
+        self.assertEqual([e['id'] for e in plan['operations'][0]['value']], ['music'])
+        self.assertEqual(plan['warnings'], [])
+
+    def test_from_the_command_line_with_the_joins_to_listen_to(self):
+        self.assertEqual(cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'beats.json')[0], 0)
+        code, told = cli('fit-music', self.root / 'project.json', '--sequence', 'main', '--asset', 'song', '--beats', 'beats.json', '--end-frame', 780,
+                         '--out', 'fit.json', '--ops-out', 'fit-ops.json', '--joins-out', 'joins.wav')
+        self.assertEqual(code, 0, told)
+        with wave.open(str(self.root / 'joins.wav')) as w:
+            sound = array.array('h' if w.getsampwidth() == 2 else 'i')
+            raw = w.readframes(w.getnframes())
+            seconds = w.getnframes() / w.getframerate()
+        self.assertAlmostEqual(seconds, sum(8.5 for _ in told['joins']), delta=2.5)
+        self.assertTrue(any(raw))
+        code, made = cli('apply', self.root / 'project.json', '--ops', self.root / 'fit-ops.json', '--base-revision', self.project['revision'], '--reason', 'music')
+        self.assertEqual(code, 0, made)
+
+
+if __name__ == '__main__':
+    unittest.main()
