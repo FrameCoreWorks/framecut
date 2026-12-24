@@ -1,6 +1,6 @@
-"""Takes of one line compared by what the camera saw: is the face there, sharp, turned away, restless, and how does it look up close.
+"""Takes of one line compared by what the camera saw: is the face there, sharp, turned away, restless, are its eyes open where the take starts and ends, how much does it smile, and how does it look up close.
 
-Numbers count; the close-ups on the sheet show what no number here knows: closed eyes, a smile that came too late, a glance at the notes."""
+Numbers count; the close-ups on the sheet show what no number here knows: a smile that is not meant, a glance at the notes, energy."""
 from __future__ import annotations
 
 import math
@@ -64,12 +64,14 @@ def _measure(looks):
     measured = [_detail(p, f['box']) for _, p, f in main]
     steps = [math.dist(a[2]['eyes'], b[2]['eyes']) / b[2]['box'][2] for a, b in zip(main, main[1:])]
     row.update(detail=median(d for d, _ in measured), light=round(median(light for _, light in measured)), turned=[f['turned'] for _, _, f in main],
+               smile=round(median(f['smile'] for _, _, f in main), 2), shut=[f['shut'] if faces else None for (_, _, faces), f in ((looks[0], main[0][2]), (looks[-1], main[-1][2]))],
                moves=round(sum(steps) / len(steps), 3) if steps else 0.0,
                cut_off=sum(f['box'][0] < .004 or f['box'][1] < .004 or f['box'][0] + f['box'][2] > .996 or f['box'][1] + f['box'][3] > .996 for _, _, f in main) / len(main) > .2)
     return row, main
 
 
 def compare_takes(project, asset_id, root, chosen=None, sheet=None, timeout=600, python=None):
+    from fc_expression import look_closer
     from fc_faces import find_faces, source_pictures
     from fc_speech import read_speech
     if chosen:
@@ -87,7 +89,12 @@ def compare_takes(project, asset_id, root, chosen=None, sheet=None, timeout=600,
     with ThreadPoolExecutor(3) as pool:
         seen = list(pool.map(look, rows))
     require(all(seen), 'A take lies outside its recording')
-    faces = iter(find_faces([p for pictures in seen for _, p in pictures], python, timeout))
+    flat = [p for pictures in seen for _, p in pictures]
+    found = find_faces(flat, python, timeout)
+    for in_picture, read in zip(found, look_closer(flat, found, python, timeout)):
+        for one, more in zip(in_picture, read):
+            one.update(more)
+    faces = iter(found)
     kept = {}
     for row, pictures in zip(rows, seen):
         measured, main = _measure([(at, p, next(faces)) for at, p in pictures])
@@ -112,14 +119,16 @@ def compare_takes(project, asset_id, root, chosen=None, sheet=None, timeout=600,
             if r['face_seen'] < .9: notes.append(f"face missing in {round(100 * (1 - r['face_seen']))}% of the pictures")
             if r['sharpness'] < SOFTER: notes.append('the face is softer than in the sharpest take')
             if r['looks_away'] >= .2: notes.append(f"looks elsewhere in {round(100 * r['looks_away'])}% of the pictures")
+            for end, shut in zip(('first', 'last'), r.pop('shut')):
+                if shut: notes.append(f'the eyes are closed on the {end} picture')
             if len(with_face) > 1 and r['moves'] > max(.08, RESTLESS * calmest): notes.append('the head moves much more than in the calmest take')
             if abs(r['light'] - light) > DARKER: notes.append('the face is ' + ('darker' if r['light'] < light else 'brighter') + ' than in the others')
             if r.pop('cut_off'): notes.append('the face touches the edge of the frame')
     if sheet:
         draw(groups, kept, sheet)
     return {'schema': 'framecut-takes/1', 'groups': groups,
-            'reading': 'Counted on pictures, compared only inside one group. An empty `notes` means nothing was found, not that the take is good. Open the sheet: closed eyes on the first or last picture, '
-                       'expression and energy are only visible there. Then listen; a warm take with a flaw usually beats a clean flat one.'}
+            'reading': 'Counted on pictures, compared only inside one group. An empty `notes` means nothing was found, not that the take is good. `smile` (0 to 1) is a shape of the mouth, not a mood. '
+                       'Open the sheet: whether the expression fits the line, and its energy, are only visible there. Then listen; a warm take with a flaw usually beats a clean flat one.'}
 
 
 def draw(groups, kept, path):

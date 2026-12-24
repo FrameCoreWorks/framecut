@@ -215,16 +215,20 @@ For every base clip without its own framing the command writes a crop into that 
 
 A thin black line along an edge of the recording (at most 4 % of it, black in every picture looked at, ending at once) is kept outside a resting crop, and the shot says so in `black_edge_cut`. A travelling crop still shows it and says `look`.
 
+With several people who do not fit together, the lips are read ten times a second in the middle five seconds of the shot: the crop holds the one who talks (`look` says so), and the largest face only when nobody or everybody seems to.
+
 ### Several cameras and a sound recorder
 
 ```bash
 python3 framecut.py sync-recordings project.json --to camera-a --assets camera-b,recorder --out sync.json
-python3 framecut.py plan-cameras project.json --sequence main --sync sync.json --show c4=camera-b [--sound recorder] --out cameras.json --ops-out cameras-ops.json
+python3 framecut.py plan-cameras project.json --sequence main --sync sync.json --show c4=camera-b [--by-speaker] [--sound recorder] --out cameras.json --ops-out cameras-ops.json
 ```
 
 `sync-recordings` compares the rises of the voice for a first estimate and then seven stretches of four seconds in full detail. `offset` and `drift` give the time in the other recording: `t * (1 + drift) + offset`; `agreement` counts the points on one line within 4 ms and `spread_ms` their distance from it. Fewer than three clear points: `found` is false. It needs only FFmpeg, and up to three hours a file.
 
 `plan-cameras` replaces the asset and source time of the named clips, mutes the pictures of synced recordings and lays the `--sound` recording (default: the reference) under them as `voice-...` events anchored to the clips; sound that runs on under a change of camera stays one event. A crop, effect or keyframe made for the old camera is left out and named in `warnings`. It stops when a camera was not running at that moment. Captions follow the recording that is heard, so that one needs the transcript.
+
+`--by-speaker` looks at every synced camera during each clip and shows the one where the lips move clearly more than on the others; `speakers` lists the measured movement. A clip where nobody or more than one camera shows moving lips (a wide shot beside a close one) stays as it is, `--show` wins over the measurement, and nothing is split: cut the clips where the speaker changes first. Needs the face models.
 
 ### Takes side by side
 
@@ -232,7 +236,7 @@ python3 framecut.py plan-cameras project.json --sequence main --sync sync.json -
 python3 framecut.py compare-takes project.json --asset camera --out takes.json --sheet takes.jpg [--takes s004,s011,camera2:12.5-16] [--python /absolute/isolated/bin/python]
 ```
 
-Up to four pictures a second of each take (at most 24) go through the face model. `face_seen` and `looks_away` are shares of those pictures, `sharpness` is the detail of the face against the sharpest take, `moves` the travel of the eyes between two pictures in face widths, `light` the brightness of the face. `notes` compares only takes of one group. Without `--takes` the groups are the lines `read-speech` found said twice; with it, the named lines or seconds are one group and may come from several recordings. The sheet shows eight close-ups a take. Closed eyes and expression are not measured: they are what the sheet is for. Without onnxruntime the command stops with `missing_capability`.
+Up to four pictures a second of each take (at most 24) go through the face model. `face_seen` and `looks_away` are shares of those pictures, `sharpness` is the detail of the face against the sharpest take, `moves` the travel of the eyes between two pictures in face widths, `light` the brightness of the face, `smile` (0 to 1) how far the corners of the mouth are raised (the median). Closed or lowered eyes on the first or last of those pictures are a note. `notes` compares only takes of one group. Without `--takes` the groups are the lines `read-speech` found said twice; with it, the named lines or seconds are one group and may come from several recordings. The sheet shows eight close-ups a take. Whether an expression fits the line is not measured: that is what the sheet is for. Without onnxruntime the command stops with `missing_capability`.
 
 ### Closer on a jump cut
 
@@ -282,7 +286,7 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 `sound-cues --sequence main --out checks/sound-cues.json` lists what sound can answer in a locked cut: `moments` (`cut`, `transition`, `freeze`, `title`, `overlay`, `move`) with second and frame, `speech` and `free_of_speech` in seconds (from word times; a dialogue clip without them counts as speech and is named), and `strongest`, at most six moments as `[second, label]` for a tempo. It judges nothing: which moment gets a sound is a decision.
 
-`check-edit --sequence main --out checks/edit.json --sheet checks/joins.jpg` measures how a finished sequence reads, whatever it was cut from. It reports cuts per minute, shot lengths, the first change, how many cuts have a sound running across them and the unused assets. `findings` are places to look at:
+`check-edit --sequence main --out checks/edit.json --sheet checks/joins.jpg` measures how a finished sequence reads, whatever it was cut from. It reports cuts per minute, shot lengths, the first change, how many cuts have a sound running across them and the unused assets. With onnxruntime (here or in the Python named with `--python`) it also looks at the eyes on the first and last picture of every shot: `eyes_closed_at_cut` gives the `edge` and `open_after_frames`, how many frames further in they are open again; faces from the side or under 60 pixels wide are left out. `findings` are places to look at:
 
 | Finding | Measured as |
 | --- | --- |

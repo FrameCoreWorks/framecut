@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-24
+
+- FrameCut 0.18.0: names cuts on closed eyes, measures the smile of a take, and lets the vertical crop and the camera follow the person who talks, with two of Google's MediaPipe models run locally.
+
 ## 2026-12-23
 
 - FrameCut 0.17.3: the final loudness step raises the whole mix by one amount, so quiet music between the lines stays quiet.

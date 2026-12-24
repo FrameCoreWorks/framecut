@@ -256,6 +256,47 @@ def look_at_joins(project, root, seq, shots):
     return joins, findings, [(shown[n]["out"].picture, shown[n + 1]["in"].picture, joins[n]) for n in range(len(joins))]
 
 
+BURST = 12                      # frames in which a blink is over
+
+
+def closed_eyes(project, root, seq, shots, python=None, timeout=600):
+    """Shots that begin or end on closed eyes, with how many frames further in they are open again."""
+    from fc_expression import OPEN, look_closer
+    from fc_faces import find_faces, source_pictures
+    from fc_punch import _covered
+    fps, edges = ratio(seq["fps"]), []
+    for n, shot in enumerate(shots):
+        head, tail = shot["clips"][0], shot["clips"][-1]
+        after = shots[n + 1]["clips"][0] if n + 1 < len(shots) else {}
+        for edge, clip, frame, soft in (("first", head, 0, head.get("transition")), ("last", tail, tail["duration"] - 1, after.get("transition"))):
+            if not soft and project["assets"][clip["asset"]]["kind"] == "video" and not clip.get("freeze") and not clip.get("speed_curve") and not _covered(seq, clip["start"] + frame):
+                edges.append((edge, clip))
+
+    def frames(edge, clip, count):
+        """The first `count` frames of a clip, or its last ones, from the edge inwards."""
+        start, length = map(float, span_seconds(project["assets"][clip["asset"]], clip, fps))
+        one = length / clip["duration"]
+        count = min(count, clip["duration"])
+        seen = source_pictures(root, project["assets"][clip["asset"]], start if edge == "first" else start + length - count * one, count * one, 1 / one, 960, timeout)
+        return [p for _, p in (seen if edge == "first" else reversed(seen))]
+
+    def eyes(pictures):
+        found = find_faces(pictures, python, timeout)
+        return [row[0] if row else {"shut": None} for row in look_closer(pictures, [f[:1] for f in found], python, timeout)]
+
+    with ThreadPoolExecutor(3) as pool:
+        looked = [(e, p[0]) for e, p in zip(edges, pool.map(lambda e: frames(*e, 1), edges)) if p]
+    findings = []
+    for (edge, clip), seen in zip([e for e, _ in looked], eyes([p for _, p in looked])):
+        if not seen["shut"]:
+            continue
+        later = next((n for n, seen in enumerate(eyes(frames(edge, clip, BURST + 1))) if seen["shut"] is False and seen["lids"] < OPEN), None)
+        way = f"{'start' if edge == 'first' else 'end'} it {later} frame{'s' if later > 1 else ''} {'later' if edge == 'first' else 'earlier'}, if no word is lost" if later else "choose another moment, or lay a picture over it"
+        findings.append({"code": "eyes_closed_at_cut", "clips": [clip["id"]], "edge": edge, "open_after_frames": later,
+                         "message": f"{clip['id']} {'begins' if edge == 'first' else 'ends'} on closed or lowered eyes: {way}"})
+    return findings
+
+
 def draw_joins(pairs, output):
     """Contact sheets of the joins: the last picture before each cut beside the first one after it, with where the movement is."""
     from PIL import Image, ImageDraw, ImageFont
@@ -294,7 +335,7 @@ def draw_joins(pairs, output):
     return made
 
 
-def check_edit(project, sequence_id, kind=None, root=None, sheet=None):
+def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=None):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     kind = kind or ("short" if seq["duration"] / ratio(seq["fps"]) <= SHORT_FILM else "long")
@@ -317,6 +358,13 @@ def check_edit(project, sequence_id, kind=None, root=None, sheet=None):
             limitations.append("The joins were not looked at: Pillow is missing.")
     elif root is None:
         limitations.append("The joins were not looked at.")
+    if root is not None:
+        try:
+            result["findings"] += closed_eyes(project, root, seq, shots[:MAX_JOINS], python)
+        except FrameCutError as error:
+            if error.code != "missing_capability":
+                raise
+            limitations.append(f"Closed eyes at the cuts were not looked for. {error}")
     return {"status": "review_findings" if result["findings"] else "no_findings", "sequence": sequence_id, **result, "sheets": [str(p.relative_to(root)) for p in sheets], "limitations": limitations,
             "review": "Lengths and pictures measured, meaning not. Look at the joins sheet and settle each finding: fix it or say why it stays. Then judge what no number shows: "
                       "whether the first seconds make you stay, whether every shot earns its place, and whether the ending lands."}

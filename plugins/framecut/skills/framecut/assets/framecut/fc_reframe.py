@@ -5,6 +5,7 @@ know what a product is or who matters: the sheet is there to be looked at, and `
 from __future__ import annotations
 
 from array import array
+import math
 from concurrent.futures import ThreadPoolExecutor
 
 from fc_core import number, ratio, require
@@ -128,7 +129,7 @@ def around_faces(crowd, share, sideways):
             if max(b for _, b in both) - min(a for a, _ in both) <= share:
                 held.append(other)
         if len(held) < len(crowd):
-            notes.append(f'{len(crowd)} people do not fit into this shape together: the crop holds {"the one whose face is largest" if len(held) == 1 else str(len(held)) + " of them"}. '
+            notes.append(f'{len(crowd)} people do not fit into this shape together: the crop holds {("the one who talks" if crowd[0].get("talks") else "the one whose face is largest") if len(held) == 1 else str(len(held)) + " of them"}. '
                          'Choose who matters here with --fix, cut the shot where the other one speaks, or keep it whole with `contain`.')
         if len(held) > 1:
             low, high = min(extent(p)[0] for p in held), max(extent(p)[1] for p in held)
@@ -160,6 +161,7 @@ def around_faces(crowd, share, sideways):
 
 def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=600, python=None):
     from fc_core import FrameCutError, span_seconds
+    from fc_expression import lips, speaker
     from fc_faces import find_faces, people, source_pictures
     from fc_picture import clip_frame, geometry, pillow
     Image = pillow()
@@ -205,7 +207,16 @@ def plan_reframe(project, deliverable_id, root, fixed=None, sheet=None, timeout=
     try:
         faces = iter(find_faces([p for clip in looked for _, p in clip], python, timeout))
         for clip, pictures in zip((c for c in todo if c['id'] not in fixed), looked):
-            crowds[clip['id']] = people([(at, next(faces)) for at, _ in pictures])
+            crowd = crowds[clip['id']] = people([(at, next(faces)) for at, _ in pictures])
+            asset = project['assets'][clip['asset']]
+            if len(crowd) > 1 and asset['kind'] == 'video' and not clip.get('freeze'):
+                start, length = map(float, span_seconds(asset, clip, fps))
+                heard = lips(root, asset, start, length, python, timeout)
+                one = speaker([p['moves'] for p in heard])
+                if one is not None:             # the one who talks comes first, whoever is larger
+                    eyes = heard[one]['at'][0][1]['eyes']
+                    crowd.sort(key=lambda p: math.dist(p['at'][0][1]['eyes'], eyes))
+                    crowd[0]['talks'] = True
     except FrameCutError as error:
         if error.code != 'missing_capability':
             raise

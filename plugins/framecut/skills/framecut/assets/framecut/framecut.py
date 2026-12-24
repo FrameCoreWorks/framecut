@@ -229,6 +229,7 @@ def main(argv=None):
         if name == "check-edit":
             q.add_argument("--format", choices=("short", "long"), help="What the lengths are measured against (default: short up to 90 seconds)")
             q.add_argument("--sheet", help="New project-relative .jpg: both sides of every join side by side")
+            q.add_argument("--python", help="Python with onnxruntime and numpy, for closed eyes at a cut (default: the one running FrameCut)")
         if name == "check-heard":
             q.add_argument("--bundle", required=True, help="A finished render of the current revision")
             q.add_argument("--python", required=True, help="Python with PyWhisperCpp"); q.add_argument("--model", required=True, help="Local ggml model file")
@@ -250,6 +251,8 @@ def main(argv=None):
             q.add_argument("--sequence", required=True)
             q.add_argument("--sync", required=True, help="Project-relative result of sync-recordings")
             q.add_argument("--show", action="append", default=[], help="CLIP=CAMERA; repeat for each clip another camera shows")
+            q.add_argument("--by-speaker", action="store_true", help="Show each clip on the camera of the one whose lips move; --show wins, and unclear clips stay")
+            q.add_argument("--python", help="Python with onnxruntime and numpy, for --by-speaker (default: the one running FrameCut)")
             q.add_argument("--sound", help="The recording that is heard throughout (default: the one the others were synced to)")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operations, ready for `apply --ops`")
         if name == "compare-takes":
@@ -423,7 +426,7 @@ def main(argv=None):
                 from fc_craft import check_edit
                 target = confined_output(root, args.sheet) if args.sheet else None
                 require(target is None or (target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists()), "--sheet needs a new .jpg or .png path")
-                result = check_edit(project, args.sequence, args.format, root, target)
+                result = check_edit(project, args.sequence, args.format, root, target, args.python)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**{k: v for k, v in result.items() if k not in ("joins", "shot_seconds")}, "path": args.out}
             elif cmd == "plan-reframe":
@@ -456,9 +459,13 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), result)
                 result["path"] = args.out
             elif cmd == "plan-cameras":
-                from fc_sync import plan_cameras
-                require(all(s.count("=") == 1 for s in args.show) and (args.show or args.sound), "Use --show CLIP=CAMERA, --sound RECORDING, or both")
-                result = plan_cameras(project, args.sequence, read_json(confined(root, args.sync, True)), dict(s.split("=") for s in args.show), args.sound)
+                from fc_sync import by_speaker, plan_cameras
+                require(all(s.count("=") == 1 for s in args.show) and (args.show or args.sound or args.by_speaker), "Use --show CLIP=CAMERA, --by-speaker, --sound RECORDING, or several of them")
+                synced = read_json(confined(root, args.sync, True))
+                found, report = by_speaker(project, args.sequence, synced, root, args.python) if args.by_speaker else ({}, None)
+                result = plan_cameras(project, args.sequence, synced, {**found, **dict(s.split("=") for s in args.show)}, args.sound)
+                if report is not None:
+                    result["speakers"] = report
                 require(result["operations"], "Nothing would change")
                 atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
                 atomic_json(confined_output(root, args.ops_out), result["operations"])
