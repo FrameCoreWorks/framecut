@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop and the test on a raw interview both named the same gap: the voice had to be cleaned outside FrameCut.
+
+- **New command `clean-voice`.** One pass over a recording takes out room noise, boom and sharp s, brings quiet and loud lines together and sets the voice to one level. It also finds the side of a stereo recording that holds the voice. The recording stays untouched; the clean voice is laid under every cut of it, also cuts made later, and comes off with one operation (`set_voice`).
+- **The noise model ships with FrameCut** (`assets/voice`, 5.5 MB, DPDFNet by Ceva, Apache-2.0) and runs in the onnxruntime already used for faces: nothing new to install, and no sound leaves the machine.
+- Some of the room stays on purpose, and `--sample` writes ten seconds before and after at one loudness for a person to compare.
+- It says when nothing should be done or trusted: no voice found, music or a crowd in the recording, clipping, two people on two sides.
+- Evidence: a raw classroom interview (15 minutes in about 70 seconds on four cores; spread of the lines from 15 to 6.5 dB, the same transcript before and after in a 45-second check, no delay; in the first interview the voice stands 34 dB above the room instead of 22) and three public NASA recordings (in the noisiest 32 dB instead of 9). `NOT_RUN`: a listener's judgement, a Mac, a client's film, strong echo.
+
 ## 0.18.1 (2026-12-24)
 
 Trigger: a full test on a raw classroom interview, 6.5 minutes cut to 65 seconds.

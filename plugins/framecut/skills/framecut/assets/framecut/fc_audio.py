@@ -26,10 +26,10 @@ def gain_expression(event, fps):
 
 
 def varispeed(root, asset, event, fps, cache):
-    from fc_core import confined
+    from fc_voice import sound_of
     from fc_media import ffmpeg
     from fc_render import decimal
-    settings = {'source': asset['sha256'], 'probe': asset['probe'], 'event': {k:event[k] for k in ('source_in','source_remainder','duration','speed_curve') if k in event}, 'fps':str(fps), 'audio_policy':'continuous-varispeed-pitch-follows-speed'}
+    settings = {'source': asset['sha256'], 'probe': asset['probe'], **({'voice': asset['voice']['sha256']} if asset.get('voice') else {}), 'event': {k:event[k] for k in ('source_in','source_remainder','duration','speed_curve') if k in event}, 'fps':str(fps), 'audio_policy':'continuous-varispeed-pitch-follows-speed'}
     def build(out):
         relative, length = span_seconds(asset,event,fps)
         _,origin = source_clock(asset)
@@ -39,12 +39,13 @@ def varispeed(root, asset, event, fps, cache):
         samples = round_boundary(Fraction(event['duration'])/fps*48000)
         source = out.with_name('source.pcm')
         n_source = math.ceil(length*48000)+2
-        filters = [f'atrim=start={decimal(start)}:duration={decimal(length)}','asetpts=PTS-STARTPTS','aresample=48000','aformat=channel_layouts=stereo']
+        sound, stream, onto_clock = sound_of(root, asset)
+        filters = [*onto_clock, f'atrim=start={decimal(start)}:duration={decimal(length)}','asetpts=PTS-STARTPTS','aresample=48000','aformat=channel_layouts=stereo']
         if delay:
             filters.append(f'adelay={round_boundary(delay*48000)}S:all=1')
         filters += [f'apad=whole_len={n_source}',f'atrim=end_sample={n_source}']
-        ffmpeg(['-copyts','-protocol_whitelist','file,pipe','-i',str(confined(root,asset['path'],True)),
-                '-map',f'0:{asset["probe"]["audio_index"]}','-af',','.join(filters),'-c:a','pcm_s32le','-f','s32le',str(source)],cache.timeout)
+        ffmpeg(['-copyts','-protocol_whitelist','file,pipe','-i',str(sound),
+                '-map',f'0:{stream}','-af',','.join(filters),'-c:a','pcm_s32le','-f','s32le',str(source)],cache.timeout)
         points = speed_points(event)
         spans = [(a['frame'],b['frame'],float(source_offset(event,a['frame'],fps)*48000),float(ratio(a['speed'])),float(ratio(b['speed'])-ratio(a['speed']))/(2*(b['frame']-a['frame']))) for a,b in zip(points,points[1:])]
         factor = float(fps)/48000

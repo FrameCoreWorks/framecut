@@ -224,7 +224,7 @@ def validate(project, root=None, verify_sources=False):
     require(isinstance(project["assets"], dict) and len(project["assets"]) <= 1000, "Invalid asset collection")
     for aid, a in project["assets"].items():
         identifier(aid)
-        keys(a, ("path", "sha256", "kind", "probe", "provenance", "rights", "motion_contract"), ("path", "sha256", "kind", "probe"))
+        keys(a, ("path", "sha256", "kind", "probe", "provenance", "rights", "motion_contract", "voice"), ("path", "sha256", "kind", "probe"))
         require(a["kind"] in ("video", "image", "audio"), "Unsupported asset kind")
         require(isinstance(a["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", a["sha256"]), "Invalid asset hash")
         p = a["probe"]
@@ -232,6 +232,15 @@ def validate(project, root=None, verify_sources=False):
         integer(p["start_pts"], "source start PTS", -MAX_INTEGER)
         require(Fraction(str(p["duration"])) > 0, "Invalid source duration")
         probe_fields(aid, p)
+        voice = a.get("voice")
+        if voice is not None:
+            require(isinstance(voice, dict) and p.get("has_audio"), f"Invalid voice for {aid}")
+            keys(voice, ("path", "sha256"), ("path", "sha256"))
+            require(isinstance(voice["path"], str) and isinstance(voice["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", voice["sha256"]), f"Invalid voice for {aid}")
+            if root is not None:
+                path = confined(root, voice["path"], True)
+                if verify_sources:
+                    require(file_hash(path) == voice["sha256"], f"The cleaned voice changed: {aid}", "stale_source")
         if root is not None:
             path = confined(root, a["path"], True)
             if verify_sources:
@@ -451,6 +460,12 @@ def apply_operations(project, operations):
             apply_edit(result, op)
         elif kind in ("set_brief", "set_authorization", "set_locks", "set_deliverables"):
             result[kind[4:]] = op["value"]
+        elif kind == "set_voice":
+            require(op.get("id") in result["assets"], "set_voice names an unknown asset")
+            asset = result["assets"][op["id"]]
+            asset.pop("voice", None)
+            if op["value"] is not None:
+                asset["voice"] = op["value"]
         elif kind == "add_sequence":
             result["sequences"].append(op["value"])
         else:

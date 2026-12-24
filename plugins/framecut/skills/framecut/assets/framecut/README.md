@@ -64,7 +64,7 @@ Deliverables contain id, sequence, width, height, fit, captions, optional lufs/s
 
 ## Revision operations
 
-`apply --ops operations.json --base-revision N --reason ...` accepts an array of closed typed operations (plus the native edit operations listed below): `add_sequence`, `set_sequence`, `replace_clip`, `set_captions` (a partial value changes those settings and keeps the rest), `set_audio`, `set_overlays`, `set_texts`, `set_brief`, `set_authorization`, `set_locks`, `set_deliverables`. Every operation has `op` and `value`; sequence-scoped edits include `sequence`, and replace_clip includes `id`. `set_sequence` preserves its ID. Changes create a new revision; stale base revision fails. No arbitrary JSON Patch, filtergraph, shell string or callback is accepted.
+`apply --ops operations.json --base-revision N --reason ...` accepts an array of closed typed operations (plus the native edit operations listed below): `add_sequence`, `set_sequence`, `replace_clip`, `set_captions` (a partial value changes those settings and keeps the rest), `set_audio`, `set_overlays`, `set_texts`, `set_brief`, `set_authorization`, `set_locks`, `set_deliverables`, `set_voice` ([a clean voice](#a-clean-voice)). Every operation has `op` and `value`; sequence-scoped edits include `sequence`, and replace_clip includes `id`. `set_sequence` preserves its ID. Changes create a new revision; stale base revision fails. No arbitrary JSON Patch, filtergraph, shell string or callback is accepted.
 
 ```json
 [
@@ -229,6 +229,19 @@ python3 framecut.py plan-cameras project.json --sequence main --sync sync.json -
 `plan-cameras` replaces the asset and source time of the named clips, mutes the pictures of synced recordings and lays the `--sound` recording (default: the reference) under them as `voice-...` events anchored to the clips; sound that runs on under a change of camera stays one event. A crop, effect or keyframe made for the old camera is left out and named in `warnings`. It stops when a camera was not running at that moment. Captions follow the recording that is heard, so that one needs the transcript.
 
 `--by-speaker` looks at every synced camera during each clip and shows the one where the lips move clearly more than on the others; `speakers` lists the measured movement. A clip where nobody or more than one camera shows moving lips (a wide shot beside a close one) stays as it is, `--show` wins over the measurement, and nothing is split: cut the clips where the speaker changes first. Needs the face models.
+
+### A clean voice
+
+```bash
+python3 framecut.py clean-voice project.json --asset camera --voice media/camera-voice.wav --sample checks/voice.wav --out voice.json --ops-out voice-ops.json [--strength 18] [--level 6] [--keep-tone] [--channel auto|mix|left|right] [--python /absolute/isolated/bin/python]
+python3 framecut.py apply project.json --ops voice-ops.json --base-revision N --reason "Clean voice"
+```
+
+It works on the whole recording once, in the order of a dialogue edit: the side of a stereo recording that holds the voice, a cut below 80 Hz, the noise of the room (the bundled [voice model](../voice/README.md)), broad tone (boom and dullness beyond the usual spread of voices, half way back, at most 5 dB), sharp s, the level of each line (at most `--level` dB), and the voice at -20 dB with peaks under -2 dB, so two recordings match. `--strength` says how many decibels lower the room gets: some of it stays on purpose, since digital silence between words sounds broken. The model hears one voice; it does not remove echo, and music or a crowd in the recording go with the noise.
+
+The result is a mono sound file on the recording's own clock. `set_voice` (`{"op":"set_voice","id":"camera","value":{"path":"...","sha256":"..."}}`) lays it under every clip and audio event of that recording, also ones cut later; the recording, its transcript and all cuts stay as they are, and `"value":null` takes it off. Existing `gain_db` values were set for the old level: read the mix again.
+
+`before` and `after` give the voice, the room between the words and how far the lines lie apart; `taken_from_speech_db` above 3 warns that more than noise went. `--sample` holds ten seconds before and the same ten after at one loudness: let a person listen before it is applied. Needs onnxruntime and numpy (without them `missing_capability`); `--strength 0` needs numpy only. About a minute for fifteen minutes of sound on four cores, up to three hours a file. The result can differ in the last bits between machines.
 
 ### Takes side by side
 
