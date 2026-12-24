@@ -7,7 +7,9 @@ import shutil
 import subprocess
 import textwrap
 import unicodedata
+from bisect import bisect_left, bisect_right
 from fractions import Fraction
+from itertools import accumulate
 from pathlib import Path
 
 from fc_time import timeline_offset, parameters
@@ -26,6 +28,24 @@ def caption_language(project):
     return str((project.get("brief") or {}).get("language", "en")).lower().replace("_", "-").split("-")[0]
 
 
+class WordTimes:
+    """The timed units of one transcript, each time read once, and the ones near a stretch found without walking the whole talk."""
+
+    def __init__(self, units):
+        self.units = units
+        self.spans = [None if u["start"] is None else (Fraction(str(u["start"])), Fraction(str(u["end"]))) for u in units]
+        self.untimed = [i for i, span in enumerate(self.spans) if span is None]
+        self.order = sorted((i for i, span in enumerate(self.spans) if span), key=lambda i: self.spans[i][0])
+        self.starts = [float(self.spans[i][0]) for i in self.order]
+        self.reach = list(accumulate((float(self.spans[i][1]) for i in self.order), max))    # the latest end so far
+
+    def near(self, start, end):
+        """(unit, its span or None) in the transcript's own order; a little too many, never too few."""
+        low = bisect_left(self.reach, float(start) - .01)
+        high = bisect_right(self.starts, float(end) + .01)
+        return [(self.units[i], self.spans[i]) for i in sorted([*self.untimed, *self.order[low:high]])]
+
+
 def project_captions(project, seq):
     fps = ratio(seq["fps"])
     style = seq.get("captions", {})
@@ -33,6 +53,7 @@ def project_captions(project, seq):
     events = seq["clips"]
     if "sources" in style:
         events = [e for e in [*seq["clips"], *seq.get("audio", [])] if e["id"] in style["sources"]]
+    times = {}
     for clip in events:
         if clip.get("freeze"):
             continue
@@ -44,11 +65,13 @@ def project_captions(project, seq):
         timeline_start = event_start(clip, seq)
         end = source_in + length
         speed = ratio(clip.get("speed", {"num": 1, "den": 1}))
-        for word in units:
-            if word["start"] is None:
+        if clip["asset"] not in times:
+            times[clip["asset"]] = WordTimes(units)
+        for word, span in times[clip["asset"]].near(source_in, end):
+            if span is None:
                 warnings.append({"code": "unknown_timing", "word": word["id"], "clip": clip["id"]})
                 continue
-            a, b = Fraction(str(word["start"])), Fraction(str(word["end"]))
+            a, b = span
             if b <= source_in + epsilon or a >= end - epsilon:
                 continue
             clipped = a < source_in - epsilon or b > end + epsilon

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.26.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop asked for very long films and for finding a shot by its description. Measured on 0.25.0: a film with 600 cuts stopped at the sound mix ("Argument list too long"), its joins took 5.4 GB of memory at 320x180, and every command needed minutes for the captions of an hour of speech.
+
+- **Long shots are made in sections** of 1500 frames, side by side. A stopped render keeps the finished ones. The pictures are the same, frame for frame.
+- **Joins, sounds and overlays are taken in groups** of at most 32. Stretches with only hard cuts are copied instead of encoded again.
+- **A sound deep inside a recording is read from just before the cut**, not from the start of the file each time (MP4, MOV, M4A, WAV).
+- **Captions of a long talk are placed at once**: only words near each clip are looked at. The result is identical.
+- The cache budget follows the size of the film unless `--max-disk-mb` is given; the fixed 2 GB stopped a long render after its pictures had been made. A step may take up to 12 hours; a hung one is still stopped after 300 s.
+- `analyze` says plainly when it looked at only a part of a recording, and lists picture times without decoding the file again.
+- **A sharp hit no longer fails a finished film.** At 192k the AAC encoder can lift one hit by 3 dB, over the ceiling; the sound is tried first and gets 320k when that happens. Found by the 66-minute trial film, which the last check refused after all its work.
+- **`log-shots` and `find-shots`**: the agent describes each shot once from the contact sheets; after that a shot is found by what is seen or said in it, in any language and word ending, with `--unused` for shots the film does not have yet and a sheet to look at. No image recognition, nothing sent anywhere.
+- Evidence: a film of 66 min 18 s (854x480, one uncut shot of 20 minutes, then 600 cuts, 24 dissolves, 40 overlays, captions for 10,000 words) came out whole in 65 minutes on four cores without a graphics card: all 119,332 frames, sound to the end, -14.3 LUFS, peak -1.0 dB. 600 cuts at 320x180 are joined in 1.7 s and 65 MB (before: 15.5 s and 5.4 GB). 15 shots described and found again by Polish questions. `NOT_RUN`: an hour in 1080p or 4K, a client's film, a Mac.
+
 ## 0.25.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop: every effect covered the whole picture, so a face or a number plate could not be hidden.

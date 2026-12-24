@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-24
 
+- FrameCut 0.26.0: films of an hour and more: long shots, hundreds of cuts, sounds and overlays are worked on in parts, with level memory and no failure at the sound mix; finds a shot again by its description or its words.
 - FrameCut 0.25.0: an effect in one part of the picture that follows a face or a marked thing: hide a face or a number plate, or put the light on one person.
 - FrameCut 0.24.0: makes a song exactly as long as the film by leaving out or repeating whole bars, with its own opening and ending, and grades every join.
 - FrameCut 0.23.0: takes back a timeline that an editor changed in DaVinci Resolve or Premiere and lists the changes in words, and remembers, if the user agrees, which ideas they liked and rejected.
