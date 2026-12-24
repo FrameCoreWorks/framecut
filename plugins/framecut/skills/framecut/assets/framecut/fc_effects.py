@@ -42,7 +42,7 @@ def catalogue():
 
 
 def resolve(applied, domain=None):
-    keys(applied, ('id', 'version', 'params', 'enabled'), ('id', 'version'))
+    keys(applied, ('id', 'version', 'params', 'enabled', 'mask'), ('id', 'version'))
     integer(applied['version'], 'effect version', 1)
     spec = catalogue().get((applied['id'], applied['version']))
     require(spec is not None, 'Unknown effect ID/version', 'unsupported_operation')
@@ -58,6 +58,10 @@ def validate_effects(effects, domain):
     require(isinstance(effects, list) and len(effects) <= 16, 'At most 16 effects per event')
     for effect in effects:
         resolve(effect, domain)
+        if 'mask' in effect:
+            from fc_mask import validate_mask
+            require(domain == 'picture', 'Only a picture effect can have a mask')
+            validate_mask(effect['mask'])
 
 
 def catalogue_info():
@@ -84,11 +88,15 @@ def moves(effects):
     return any(step['op'] == 'grain' for effect in effects if effect.get('enabled', True) for step in resolve(effect, 'picture')[1])
 
 
-def picture(image, effects, frame=0):
+def picture(image, effects, frame=0, area=None):
+    """`area` gives the mask of an effect in this picture; without it (a frame looked at for its colour) masked effects are left out."""
     from PIL import Image, ImageEnhance, ImageFilter
     for effect in effects:
         spec, steps = resolve(effect, 'picture')
         if not effect.get('enabled', True):
+            continue
+        before = image
+        if effect.get('mask') and area is None:
             continue
         from fc_colour import CURVES, apply_curves, grain
         curves = []
@@ -133,6 +141,8 @@ def picture(image, effects, frame=0):
                     image = Image.merge('RGB', [c.point(table) for c in channels]).convert('RGBA')
             image.putalpha(alpha)
         image = apply_curves(image, curves)
+        if effect.get('mask'):
+            image = Image.composite(image, before, area(effect['mask']))
     return image
 
 

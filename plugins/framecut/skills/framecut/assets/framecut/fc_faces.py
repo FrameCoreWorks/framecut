@@ -20,8 +20,9 @@ MODEL = Path(__file__).resolve().parents[1] / 'face/face_detection_yunet_2023mar
 PLAN = 'Finding faces needs onnxruntime (about 25 MB with numpy): after the user agrees, `pip install onnxruntime==1.29.0 numpy` in a virtual environment and pass its Python with --python'
 
 
-def find_faces(pictures, python=None, timeout=600):
-    """For each picture the faces in it, largest first; every position is a share of the picture's width or height."""
+def find_faces(pictures, python=None, timeout=600, small=None):
+    """For each picture the faces in it, largest first; every position is a share of the picture's width or height.
+    Faces under `small` of the largest one are left out as people in the background."""
     from PIL import Image
     from fc_core import FrameCutError, require
     from fc_media import run
@@ -57,7 +58,7 @@ def find_faces(pictures, python=None, timeout=600):
             if all(overlap(one['box'], other['box']) < SAME for other in kept):
                 kept.append(one)
         kept.sort(key=lambda f: -f['box'][3])
-        result.append([f for f in kept if f['box'][3] > SMALL * kept[0]['box'][3]])
+        result.append([f for f in kept if f['box'][3] > (SMALL if small is None else small) * kept[0]['box'][3]])
     return result
 
 

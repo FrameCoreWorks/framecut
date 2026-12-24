@@ -368,6 +368,54 @@
               },
               "enabled": {
                 "type": "boolean"
+              },
+              "mask": {
+                "type": "object",
+                "description": "The part of the picture this effect works in, in shares of the recording; `path` is written by plan-mask and follows a moving thing.",
+                "required": [
+                  "shape"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "shape": {
+                    "enum": [
+                      "ellipse",
+                      "box"
+                    ]
+                  },
+                  "rect": {
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "path": {
+                    "type": "object",
+                    "required": [
+                      "path",
+                      "sha256"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "feather": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "outside": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }

@@ -190,8 +190,20 @@ def place(image, event, delivery, frame, v):
                 canvas = part
             else:
                 canvas.paste(part, region[:2])
-    image = canvas
-    return picture(image, event.get('effects', []), frame)
+    def area(mask):
+        """A mask drawn where this frame shows its part of the recording."""
+        from fc_mask import area as drawn_area, back, shapes
+        angle = math.radians(v['rotation'])
+        cos, sin = math.cos(angle), math.sin(angle)
+        held = back(event['_steady'][frame], iw, ih) if event.get('_steady') else None
+        def put(px, py):
+            px, py = px*iw, py*ih
+            if held:
+                px, py = held(px, py)
+            px, py = (px-middle_x)*scale, (py-middle_y)*scale
+            return center_x + px*cos - py*sin, center_y + px*sin + py*cos
+        return drawn_area(mask, shapes(mask, event, frame), (width, height), put, (iw*scale, ih*scale))
+    return picture(canvas, event.get('effects', []), frame, area)
 
 
 def trimmed(image, box):
@@ -251,8 +263,9 @@ def transfer(fd, data_or_size, deadline, writing=False):
 def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False):
     Image = pillow()
     from fc_media import run
+    from fc_mask import masked
     from fc_steady import steadied
-    event = steadied(root, asset, event, fps)
+    event = masked(root, asset, steadied(root, asset, event, fps), fps)
     if os.name != 'posix':
         # File-backed fallback avoids unsupported select() on Windows pipes.
         return encode_files(root, asset, event, delivery, fps, output, timeout, alpha)
@@ -315,8 +328,9 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha):
 
 def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
     from fc_media import run
+    from fc_mask import masked
     from fc_steady import steadied
-    event = steadied(root, asset, event, fps)
+    event = masked(root, asset, steadied(root, asset, event, fps), fps)
     Image = pillow()
     with tempfile.TemporaryDirectory(prefix='.framecut-still-', dir=root) as tmp:
         output = Path(tmp)/'source.png'

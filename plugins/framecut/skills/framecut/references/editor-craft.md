@@ -20,6 +20,7 @@ The user directs; FrameCut proposes like a good editor in the room: a clear reco
 - [Delivery and QC](#delivery-and-qc)
 - [Beginner habits and pro habits](#beginner-habits-and-pro-habits)
 - [Another shape of the same film](#another-shape-of-the-same-film)
+- [An effect in one place](#an-effect-in-one-place)
 - [What FrameCut cannot do here](#what-framecut-cannot-do-here)
 - [Sources](#sources)
 
@@ -276,14 +277,22 @@ A second deliverable (9:16 beside 16:9) shares the edit; only the framing differ
 3. Leave room where a person looks or a thing moves. Keep faces in the upper middle, away from the interface and the captions.
 4. Apply the operations, then judge the joins of this version on the storyboard: eye-trace changes with the crop, so a cut that worked wide may now jump.
 
+## An effect in one place
+
+What an editor calls a window or a tracked mask: `plan-mask` puts one effect in an ellipse or a box that goes with a face or a marked thing.
+
+- **Somebody who must not be recognised, a number plate, a screen, an address:** `--effect blur` or `pixelate`. The strength comes from the size of the thing. `--on faces` finds the people; everything else you mark with `--on x,y,width,height` on a frame you looked at.
+- **Lead the eye:** `--effect grade --param exposure=-0.7 --outside` darkens what is around the speaker. Under one stop it reads as light; more reads as an effect. The reverse, `--param exposure=0.4` on a face, lifts a face that is too dark.
+- **Hiding is a promise, so check it.** Open the sheet, read `lost` and watch the whole clip: one clear frame gives the person away, and so can a voice, a name badge, a tattoo, a reflection or the caption. Hide more than the face when in doubt, and tell the user what you looked at. The original file still shows everything: do not hand it over with the film.
+
 ## What FrameCut cannot do here
 
 Say so plainly and offer the route that exists, instead of approximating silently:
 
-- **Tracking a subject through a shot** (a moving mask, Magic Mask, object tracking) and rotoscoping: not available. With several cameras you name who is seen; FrameCut does not pick the speaker. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
+- **Cutting a person or thing out along its outline** (Magic Mask, rotoscoping): not available. An ellipse or a box that follows a face or a marked thing is ([an effect in one place](#an-effect-in-one-place)). With several cameras you name who is seen; FrameCut does not pick the speaker. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
-- **Colour by region and log** (LUTs, wheels, qualifiers, windows, scopes, log transforms): not available; grading and shot matching for Rec.709 are ([colour](#colour-for-editors)).
-- **Voice isolation, dialogue levelling, compression and de-essing:** use the high-pass, low-pass and denoise effects, or Earshot through Toolbox for analysis.
+- **Colour wheels, qualifiers (one colour picked out) and scopes:** not available. A grade inside or outside a shape, log and .cube files, grading and shot matching are ([colour](#colour-for-editors)).
+- **Taking the echo of a room out of a voice:** not available. Noise, boom, sharp s and uneven lines are `clean-voice`.
 - **Certain bars and song parts:** `beats` finds bars of 3 or 4 and parts that sound alike, with its doubt stated; odd metres, rubato and the names of the parts (verse, chorus) come from a person or the lyrics.
 - **Adjustment layers and nesting:** per-clip effects, or render a section and ingest it.
 
