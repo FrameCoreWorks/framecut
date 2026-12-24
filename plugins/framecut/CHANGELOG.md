@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.26.1 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop asked about 10-bit work. Measured: a smooth sky from a 10-bit camera was up to half a level off after the step to 8 bits, which draws faint bands.
+
+- **10-bit footage keeps its smooth tones.** The step to 8 bits is spread over a fine, still pattern below one level, so a small area keeps the tone in between. 8-bit footage is untouched.
+- Evidence: a clean 10-bit gradient with more contrast, encoded twice as in a render, was 0.46 of a level off before and 0.24 after; with camera grain 0.42 and 0.32. Decoding a 1080p frame takes 35 ms instead of 18. The picture is still worked on in 8 bits per channel; a grade from the camera's own 10 bits belongs in Resolve (`export`). `NOT_RUN`: a file straight from a 10-bit camera.
+
 ## 0.26.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop asked for very long films and for finding a shot by its description. Measured on 0.25.0: a film with 600 cuts stopped at the sound mix ("Argument list too long"), its joins took 5.4 GB of memory at 320x180, and every command needed minutes for the captions of an hour of speech.

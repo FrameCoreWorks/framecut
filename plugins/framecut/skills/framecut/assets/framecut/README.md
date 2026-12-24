@@ -288,7 +288,7 @@ python3 framecut.py render project.json --deliverable main --out renders/r5-mast
 
 A master passes the gates of a final and holds its files, and adds `master.mov` (ProRes 422 HQ, 10-bit 4:2:2, 24-bit sound), `master-textless.mov` (the same film without captions and titles, only when there are any) and `stems/dialogue.wav`, `music.wav` and `sfx.wav` (48 kHz, 32-bit float, the length of the film). The parts carry the gain of the mix, with the music already lowered under speech, and no limiter: laid together they are the mix, except on peaks the limiter lowered (`master.peaks_over_db` in the receipt). A sound belongs to the part named by its `bus`; a clip's own sound is dialogue.
 
-Inside, clips are kept finer than for a final, but FrameCut works on the picture in 8 bits per channel: this is a clean copy of the finished film, not the camera's 10 bits. ProRes takes about 220 Mb/s at 1080p; the disk check counts it.
+Inside, clips are kept finer than for a final, but FrameCut works on the picture in 8 bits per channel (10-bit footage is stepped down with a fine pattern, so smooth tones do not band): this is a clean copy of the finished film, not the camera's 10 bits. ProRes takes about 220 Mb/s at 1080p; the disk check counts it.
 
 ### HDR and log footage
 

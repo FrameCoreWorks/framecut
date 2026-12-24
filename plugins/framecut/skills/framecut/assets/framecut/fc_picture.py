@@ -2,6 +2,7 @@
 import copy
 import math
 import os
+import re
 import select
 import signal
 import subprocess
@@ -23,6 +24,23 @@ SEEKABLE = ('.mp4', '.mov', '.m4v', '.mkv', '.webm')    # these keep an index of
 # FFmpeg's quick conversion to RGB darkens the whole picture by about one level of 255 and repeats colour in blocks of two
 # pixels; these flags take the exact one (measured 2026-12-24 with FFmpeg 6.1).
 TO_RGB = 'scale=flags=bicubic+full_chroma_int+full_chroma_inp+accurate_rnd'
+
+
+
+def spread():
+    """Filters that add a fixed 8x8 pattern of less than one 8-bit step to a picture of 16 bits per channel. Rounded to 8 bits after that,
+    the mean of a small area keeps the tones in between: a smooth sky from a 10-bit camera no longer falls into bands (measured
+    2026-12-24: 0.26 of a level off before, 0.01 after; scale's own sws_dither does nothing on this path)."""
+    place = '+'.join(f'{part}*mod(floor(X/{bit})+floor(Y/{bit}),2)+{part//2}*mod(floor(Y/{bit}),2)' for bit, part in ((1, 32), (2, 8), (4, 2)))
+    value = f'32640+4*({place})+2'          # 32768 is no change, 256 is one step
+    return ['format=gbrp16le', f"split[deep][one];[one]trim=end_frame=1,geq=r='{value}':g='{value}':b='{value}'[pattern];"
+            '[deep][pattern]blend=all_mode=grainmerge:repeatlast=1']
+
+
+def deep(asset):
+    """More than 8 bits per channel in the recording. Pictures with transparency keep the direct way."""
+    return bool(re.search(r'(p0?1[0246]|1[0246])(le|be)$', asset['probe'].get('pix_fmt', ''))) and not asset['probe'].get('has_alpha')
+
 
 # From FFmpeg 8 the frames decide the colour tags of a file and `-color_trc` alone leaves them unknown, so frames are marked too.
 TAGGED = 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709'
@@ -103,7 +121,8 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
     filters += [f'fps=fps={fps}:start_time={decimal(Fraction(first)/fps) if first else 0}', *camera_filters(root, asset, (width, height)), 'setsar=1',
-                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={count}', TO_RGB, 'format=rgba']
+                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={count}', TO_RGB,
+                *([*spread(), TO_RGB] if deep(asset) else []), 'format=rgba']
     if frame is not None:
         # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.
         filters += [f"select='eq(n,{0 if asset['kind'] == 'image' else frame})'"]
