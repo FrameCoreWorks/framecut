@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop: every effect covered the whole picture, so a face or a number plate could not be hidden.
+
+- **`plan-mask` puts an effect in one place and lets it follow**: all faces, the largest face, or a thing you mark once. Blur and pixelate choose their strength from its size; `--outside` works on the surroundings.
+- **It says when it did not see the thing** (a hand in front of it, a turned head) and draws a sheet with those frames. A clip that shows frames the mask does not know is refused instead of rendered.
+- Effects accept a `mask`; `blur` goes to 200 and `pixelate` to 256 so a large face can be hidden.
+- The list of what FrameCut cannot do is up to date again: log footage, steadying and voice cleaning have been possible since 0.19.0 to 0.21.0.
+- Evidence: two faces in a 6 s NASA clip rendered and looked at; a badge on a shirt followed for 12 s, found again after a hand had covered it. `NOT_RUN`: a crowd, a moving car on a street, a client's film.
+
 ## 0.24.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop: a song longer than the film could only lose its opening, and a shorter one could not be made longer.

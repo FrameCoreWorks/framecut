@@ -290,6 +290,20 @@ Without `--clips` it measures every filmed clip and plans only those that really
 
 `set_steady` stores the measured path with the clip (`null` takes it off) and the recording stays as it is. Splitting and trimming keep it; after a change of speed, or a trim that shows new frames, the compile stops and asks for a new `plan-steady`. Do it before crops, grading and captions. It needs numpy and about 30 ms per frame.
 
+### An effect in one part of the picture
+
+```bash
+python3 framecut.py plan-mask project.json --sequence main --clip street-2 --on faces --effect blur --sheet mask.jpg --out mask.json --ops-out mask-ops.json
+python3 framecut.py plan-mask project.json --sequence main --clip car --on 0.42,0.61,0.12,0.06 --at 1.5 --shape box --effect pixelate --sheet plate.jpg --out plate.json --ops-out plate-ops.json
+python3 framecut.py plan-mask project.json --sequence main --clip interview --on face --effect grade --param exposure=-0.7 --outside --sheet light.jpg --out light.json --ops-out light-ops.json
+```
+
+`--on faces` takes every face, `face` the largest one (onnxruntime), and four numbers a place you marked: x, y, width and height in shares of the recording's own picture, before crop and zoom, as seen `--at` seconds into the clip. A marked thing is followed from there both ways (numpy, about 40 ms per frame); `--stay` keeps the shape where it is. It is followed by its pattern, so mark something with detail in it. A cut inside the clip ends it: split there first.
+
+`lost` lists the seconds in which the thing was not seen (a hand in front of it, a turned head, out of the picture). There the shape goes the straight way between the two sightings, a little larger. Small, covered and turned-away heads can be missed altogether. The sheet shows twelve frames with the effect on, the lost ones among them.
+
+An effect carries its `mask`: `shape` (`ellipse`, `box`), `rect` or the followed `path`, `feather` (how far the edge fades outside the shape, a share of its smaller side) and `outside`. A fixed one can be written by hand into `set_effects`. It goes with the picture through crop, zoom, turning, steadying and every format. Splitting and trimming keep it; a clip that shows frames the path does not know stops the compile, so nothing hidden comes to light. Running the plan again for the same effect replaces the earlier try. `blur` and `pixelate` without `--param` take their strength from the size of the thing in the largest delivery. The outline is an ellipse or a box, never the exact outline of a person.
+
 ### A clean voice
 
 ```bash

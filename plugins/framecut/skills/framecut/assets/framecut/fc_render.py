@@ -54,6 +54,9 @@ def compile_project(project, root, deliverable_id):
         if event.get("steady"):
             from fc_steady import load
             load(root, asset, event, fps)
+        if event.get("effects") and asset["kind"] != "audio":
+            from fc_mask import masked
+            masked(root, asset, event, fps)
         if "motion_contract" in asset:
             ref = asset["motion_contract"]
             contract_path = confined(root, ref["path"], True)

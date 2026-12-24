@@ -443,6 +443,8 @@ class Return:
         if new.get("steady") and (begin < 0 or begin + length > old["duration"] or not same_speed):
             new.pop("steady")
             self.lose(f"{old['id']} now shows frames that were not steadied: run plan-steady for it again.")
+        if any("path" in e.get("mask", {}) for e in new.get("effects", [])) and (begin < 0 or begin + length > old["duration"] or not same_speed):
+            self.lose(f"{old['id']} now shows frames its followed mask does not know: run plan-mask for it again before rendering.")
         if new.get("fade"):
             new["fade"] = min(new["fade"], float(Fraction(length, 2) / self.fps))
         new["start"] = clip.start
