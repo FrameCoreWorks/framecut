@@ -88,7 +88,7 @@ When the user uses an editor's word, answer in that word and do the matching ope
 | LUFS, true peak | Loudness and inter-sample peak | deliverable `lufs`; `verify` measures integrated loudness and true peak |
 | Safe zones | Areas clear of platform interface | deliverable `safe_top`, `safe_bottom`; captions and supers stay inside |
 | Reframe | Re-crop for another aspect ratio | one sequence, several deliverables, `framing` per deliverable |
-| EDL / XML / OTIO | Interchange of the edit | `export` (CSV, EDL for plain cuts, `--otio`) |
+| EDL / XML / OTIO | Interchange of the edit | `export` (`timeline.xml`, `timeline.otio`, CSV, EDL for plain cuts) |
 | Picture lock | Timing frozen | storyboard acceptance; afterwards only sound, colour and text change |
 
 ## Cutting dialogue and talking heads
@@ -239,7 +239,7 @@ How to do it in FrameCut, after picture lock:
 4. One look over the whole film: the same `grade` as the last colour effect of **every** clip, then the same `grain` (8 to 20) last on every clip. Grain is new in every frame and ties camera, stock and generated shots together; different amounts per shot make it jump at the cuts. Designed pieces from FrameMotion and overlays get the same look, or they float above the film.
 5. Compare before and after on the same frames, small, beside each other. If you cannot say what became better, take it off.
 
-It has no LUTs, colour wheels, qualifiers, windows or scopes and no log transform: for log footage or a grade by region, say so and offer the colour pass in Resolve or Premiere through `export --otio`, or ask for Rec.709 material.
+Log and HDR footage is converted by `camera-colour`, also with the user's .cube file. There are no colour wheels, qualifiers, windows or scopes: for a grade by region, say so and offer the colour pass in Resolve or Premiere through `export`.
 
 ## Delivery and QC
 

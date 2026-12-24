@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.0 (2026-12-24)
+
+Trigger: the comparison with a professional editor's workshop: one dissolve or change of speed stopped the whole export, and sound never left FrameCut.
+
+- **`export` hands over the whole timeline.** `timeline.xml` opens in Premiere Pro and DaVinci Resolve with cuts, dissolves, speed and ramps, framing and its moves, picture in picture, every sound on its track with fades and the music stepping back under speech, and notes and titles as markers.
+- **`timeline.otio` is written without any library**, now with dissolves, speed, sound tracks and markers. It replaces `picture.otio`.
+- Held frames go along as stills, camera conversions as .cube files, captions as SRT, and the cleaned voice instead of the noisy one.
+- `--deliverable` picks the format to lay out, `--media-root` names the footage folder on the editor's computer, and the report lists what has to be rebuilt.
+- Evidence: a point in the picture lands where FrameCut's own frame shows it, within about a pixel, also zoomed, panned and turned; OpenTimelineIO 0.18.1 and its Final Cut Pro adapter read a real 21-clip interview with the same positions from both files. `NOT_RUN`: import into Resolve or Premiere.
+
 ## 0.21.0 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop named stabilisation as missing, and FFmpeg's own tool for it is absent from common builds (Homebrew).
