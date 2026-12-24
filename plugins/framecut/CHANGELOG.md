@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.18.1 (2026-12-24)
+
+Trigger: a full test on a raw classroom interview, 6.5 minutes cut to 65 seconds.
+
+- **A caption no longer breaks where a pause was cut out of a sentence.** Every cut used to start a new cue, so "I want to be / someone they refer to" flashed by in pieces. A cue now runs over a cut inside one speaker's unfinished sentence (same recording, at most 20 seconds further on). Another recording, a finished sentence, a pause or a step back still start a new one.
+- **"Mr." and other short titles do not end a cue**, so a name stays together.
+- **Burned captions break into two balanced lines**, as the SRT already did; one word used to be left alone on the second line.
+- **`align-words` no longer fails with "Unordered transcript interval"** after minutes of work: a word the aligner did not hear takes the place left for it when its neighbour moved.
+- First setup names Whisper `small` as an option: on this recording `base` changed the meaning of a sentence.
+
 ## 0.18.0 (2026-12-24)
 
 Trigger: a comparison with a professional editor's workshop named eyes, expression and the speaking person as gaps; the owner asked for Google's MediaPipe.
