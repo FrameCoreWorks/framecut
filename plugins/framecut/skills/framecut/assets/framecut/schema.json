@@ -57,6 +57,43 @@
           "probe": {
             "type": "object"
           },
+          "camera": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "profile": {
+                "type": "string"
+              },
+              "exposure": {
+                "type": "number",
+                "minimum": -3,
+                "maximum": 3
+              },
+              "range": {
+                "enum": [
+                  "video",
+                  "full"
+                ]
+              },
+              "lut": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          },
           "voice": {
             "type": "object",
             "additionalProperties": false,

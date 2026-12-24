@@ -64,6 +64,7 @@ def find_faces(pictures, python=None, timeout=600):
 def source_pictures(root, asset, start, length, rate=2.0, side=SIDE, timeout=600):
     """[(seconds into the stretch, picture)] of a source, `rate` a second, decoded in one go; a still gives one picture."""
     from PIL import Image
+    from fc_camera import camera_filters
     from fc_core import confined, source_clock
     from fc_media import run
     from fc_picture import geometry
@@ -79,7 +80,7 @@ def source_pictures(root, asset, start, length, rate=2.0, side=SIDE, timeout=600
     with tempfile.TemporaryDirectory(prefix='framecut-look-') as temp:
         raw = Path(temp) / 'pictures.rgb'
         run(['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-ss', f'{max(0.0, float(start) + ahead):.4f}', '-t', f'{max(.05, float(length)):.4f}', '-protocol_whitelist', 'file,pipe',
-             '-i', str(path), '-map', f"0:{asset['probe']['video_index']}", '-an', '-vf', f'fps={rate:.4f}:round=up:start_time=0,scale={size[0]}:{size[1]},format=rgb24', '-frames:v', str(max(1, math.ceil(float(length) * rate - .01))), '-f', 'rawvideo', str(raw)], timeout)
+             '-i', str(path), '-map', f"0:{asset['probe']['video_index']}", '-an', '-vf', f'fps={rate:.4f}:round=up:start_time=0,{",".join(camera_filters(root, asset, size))},format=rgb24', '-frames:v', str(max(1, math.ceil(float(length) * rate - .01))), '-f', 'rawvideo', str(raw)], timeout)
         data = raw.read_bytes()
     one = size[0] * size[1] * 3
     return [(i / rate, Image.frombytes('RGB', size, data[i * one:(i + 1) * one])) for i in range(len(data) // one)]

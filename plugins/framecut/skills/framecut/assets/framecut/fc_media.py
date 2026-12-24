@@ -216,7 +216,7 @@ def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8):
     # Built beside the target and renamed at the end, so a failure leaves nothing that blocks a retry.
     folder = Path(tempfile.mkdtemp(prefix=".framecut-analysis-", dir=final.parent))
     try:
-        result = _inspect(source, asset, folder, max_seconds, thumbnails)
+        result = _inspect(root, source, asset, folder, max_seconds, thumbnails)
         os.rename(folder, final)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
@@ -224,18 +224,22 @@ def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8):
     return result
 
 
-def _inspect(source, asset, folder, max_seconds, thumbnails):
+def _inspect(root, source, asset, folder, max_seconds, thumbnails):
+    from fc_camera import camera_filters, camera_of
+    onto = lambda size: camera_filters(root, asset, size)
     length = min(asset["probe"]["duration"], max_seconds)
     result = {"source_hash": asset["sha256"], "engine": f"FrameCut {VERSION} / FFmpeg", "analyzed_seconds": length,
               "partial": length < asset["probe"]["duration"], "scenes": [], "silences": [], "thumbnails": [],
               "limitations": ["Shots, pauses and card values are measurements, not edit decisions; what a shot shows is read from the sheets.", "Sheets and thumbnails prove sampled frames only."]}
+    if camera_of(asset):
+        result["camera"] = camera_of(asset)
     if asset["kind"] == "image":
         length = 1
     if asset["kind"] != "audio":
         if asset["kind"] == "video" and fc_shots.available():
             listed, times = fc_shots.shot_list(source, asset["probe"], length, folder, run)
             result.update(listed, scenes=[c["end"] for c in listed["changes"]])
-            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg)
+            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg, onto)
             if omitted:
                 result["limitations"].append(f"The contact sheets leave out the last {omitted} shots; analyze a shorter stretch to see them.")
         elif asset["kind"] == "video":
@@ -247,7 +251,7 @@ def _inspect(source, asset, folder, max_seconds, thumbnails):
             # The last picture of a short clip can end before the nominal grid point, so stay inside the clip.
             t = 0 if asset["kind"] == "image" else min(max(0, (i + 0.5) * length / thumbnails), max(0, length - 0.15))
             name = f"frame-{i:03d}.jpg"
-            ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", "scale=640:-2", str(folder / name)], 45)
+            ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", ",".join([*onto((640, -2)), "format=rgb24"]), str(folder / name)], 45)
             result["thumbnails"].append({"file": name, "source_seconds": t, "sha256": file_hash(folder / name)})
         # Actual decoded PTS, bounded to the analyzed interval, not frame / nominal FPS.
         pts_raw = json.loads(run(["ffprobe", "-v", "error", "-read_intervals", f"%+{length}", "-select_streams", "v:0",

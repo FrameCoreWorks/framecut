@@ -64,6 +64,7 @@ def working_size(asset, event, delivery):
 
 
 def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
+    from fc_camera import camera_filters
     from fc_render import decimal
     source = confined(root, asset['path'], True)
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1', '-copyts']
@@ -86,7 +87,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
-    filters += [f'fps=fps={fps}:start_time=0', f'scale={width}:{height}', 'setsar=1',
+    filters += [f'fps=fps={fps}:start_time=0', *camera_filters(root, asset, (width, height)), 'setsar=1',
                 f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={event["duration"]}', 'format=rgba']
     if frame is not None:
         # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.

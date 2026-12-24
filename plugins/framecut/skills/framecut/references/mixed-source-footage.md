@@ -17,10 +17,10 @@ ffprobe -v error -select_streams v:0 \
 | Field | Problem when | Fix |
 | --- | --- | --- |
 | `r_frame_rate` vs `avg_frame_rate` | They differ: variable frame rate. Phone cameras vary the rate by default and may drop to 24 fps in low light ([Dolby on iPhone capture](https://professionalsupport.dolby.com/s/article/Using-an-Apple-iPhone-12-captured-Dolby-Vision-content-as-a-source-in-a-Dolby-Vision-production?language=en_US)) | Conform to a constant rate before editing |
-| `color_transfer` | `arib-std-b67` (HLG) or `smpte2084` (PQ): HDR. iPhone HDR is 10-bit HEVC with an HLG base layer and BT.2020 primaries (same source) | Tone-map to Rec.709 SDR before any graphics |
+| `color_transfer` | `arib-std-b67` (HLG) or `smpte2084` (PQ): HDR. iPhone HDR is 10-bit HEVC with an HLG base layer and BT.2020 primaries (same source) | FrameCut converts it to Rec.709 by itself; look at faces and skies on the sheets |
 | `color_transfer` empty or `unknown` | Untagged: players guess and colours shift between sources | Tag Rec.709 on the conformed file |
 | Frame rate differs between sources | 24 fps AI clips in a 25 or 30 fps edit judder | Choose the timeline rate (below) |
-| Flat, grey, low-contrast picture | Often a log recording (S-Log, C-Log, D-Log), and the file may not say so; the tags can still read Rec.709 | Ask which camera and profile it was. Convert with the maker's own transform for that profile before `ingest`; do not guess by raising contrast |
+| Flat, grey, low-contrast picture | Often a log recording (S-Log, C-Log, D-Log), and the file may not say so; the tags can still read Rec.709 | Ask which camera and profile it was. `camera-colour --profile slog3` (or `vlog`, `clog3`, `dlog`, `applelog` and others, or the maker's .cube with `--lut`) before you choose shots; do not guess by raising contrast |
 | Picture lies on its side though no rotation is reported | The camera was held sideways without its sensor noticing | Look at one frame of every source; turn it with `transpose` in the conform |
 | Rotation side data, odd `sample_aspect_ratio` | Picture turns or stretches on export | Bake rotation and `setsar=1` in the conform |
 | Audio sample rate not 48 kHz | Drift and resampling at mix | Resample to 48 kHz in the conform |
@@ -38,13 +38,7 @@ ffmpeg -i phone.mov -vf "fps=30,scale=1920:1080:flags=lanczos,setsar=1" \
   -c:a aac -ar 48000 phone_cfr.mp4
 ```
 
-**HDR (HLG or PQ) to SDR Rec.709.** This conform runs outside the FrameCut engine, on the source file before `ingest`: the engine has no tone mapping and refuses an HLG or PQ asset at render (`unsupported_operation`); ingest the converted file. Linearise, map primaries, tone-map, then apply the 709 curve; re-tagging alone gives a washed-out picture. Hable keeps shadow and highlight detail at the cost of slightly darker overall ([ffmpeg tonemap](https://ffmpeg.org/ffmpeg-filters.html#tonemap-1)). Needs a build with `zscale` (Linux builds usually have it; check `ffmpeg -filters | grep zscale`):
-
-```bash
-ffmpeg -i hdr.mov -vf "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
-tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p" \
-  -c:v libx264 -crf 18 -c:a copy sdr.mp4
-```
+**HDR and log to Rec.709** happen inside FrameCut, without a new file: HDR by its tags, log with [`camera-colour`](../assets/framecut/README.md#hdr-and-log-footage). Do it right after `ingest` and before `analyze`, so that every sheet shows the real picture. Correct a dark or bright take with `--exposure` there. For a file that leaves FrameCut, `zscale` with `tonemap=hable` in FFmpeg does the same job for HDR; re-tagging alone gives a washed-out picture.
 
 Grade colour only after this; FrameCut's colour rules apply ([editor craft](editor-craft.md#colour-for-editors)). A display shows sRGB and phone-viewed Rec.709 near gamma 2.2 while Rec.709 masters target 2.4 (BT.1886) ([The Post Flow](https://thepostflow.com/post-production/why-do-your-exports-look-different-on-your-iphone/)); judge looks on the device class the film is for.
 
@@ -90,7 +84,7 @@ Only when graphics must sit on the picture or the shake hurts the cut; otherwise
 
 | Editing layer ([layered work](layered-work.md)) | Mixed-source work in it |
 | --- | --- |
-| 1 Assembly | Ingest check, conform (CFR, HDR to SDR, tags, 48 kHz), stabilise where needed, AI clean ranges marked |
+| 1 Assembly | Ingest check, conform (CFR, tags, 48 kHz), `camera-colour` for log, stabilise where needed, AI clean ranges marked |
 | 2 Rough cut | Order of real and generated shots; where motion pieces will go, as plain placeholders |
 | 3 Fine cut | Cuts at AI drift points, J and L cuts on the talking head, FrameMotion pieces attached |
 | 4 Picture lock | Timing frozen; FrameMotion builds final pieces to these durations |
@@ -107,7 +101,7 @@ Only when graphics must sit on the picture or the shake hurts the cut; otherwise
 - Keeping an AI clip past its drift point, or dissolving across it.
 - Slowing an AI clip down to fill time.
 - Leaving the generator's own audio under the edit by accident.
-- Colour-matching before the HDR conform, or grading each source with its own look.
+- Colour-matching before the HDR or log conversion, or grading each source with its own look.
 - Captions and lower thirds stacked in the same corner.
 - Attaching motion pieces before picture lock and not rebuilding them after a timing change.
 

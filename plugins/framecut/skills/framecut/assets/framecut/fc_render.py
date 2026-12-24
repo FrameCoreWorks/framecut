@@ -37,6 +37,7 @@ def tempo_filters(speed):
 
 
 def compile_project(project, root, deliverable_id):
+    from fc_camera import camera_of
     validate(project, root, True)
     d = next((x for x in project["deliverables"] if x["id"] == deliverable_id), None)
     require(d is not None, "Unknown deliverable")
@@ -45,9 +46,10 @@ def compile_project(project, root, deliverable_id):
     warnings = []
     for event in [*seq["clips"], *seq.get("overlays", []), *seq.get("audio", [])]:
         asset = project["assets"][event["asset"]]
-        require(asset["probe"].get("color_transfer") not in ("smpte2084", "arib-std-b67"),
-                "HDR input needs an explicit tested SDR conform before editing; no silent tone mapping", "unsupported_operation")
-        if asset["probe"].get("color_transfer", "unknown") == "unknown" and asset["kind"] != "audio":
+        look = camera_of(asset)
+        if look and not asset.get("camera"):
+            warnings.append({"code": "hdr_converted", "asset": event["asset"], "handling": f"HDR ({look['profile']}) is shown in Rec.709; look at faces and bright skies, and correct the exposure with set_camera"})
+        elif asset["probe"].get("color_transfer", "unknown") == "unknown" and asset["kind"] != "audio" and not look:
             warnings.append({"code": "unlabelled_color", "asset": event["asset"], "handling": "treated as SDR; inspect the output"})
         if "motion_contract" in asset:
             ref = asset["motion_contract"]
@@ -191,7 +193,7 @@ class Cache:
 def video_clip(root, asset, event, d, fps, cache, alpha=False):
     w, h = d["width"], d["height"]
     settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "transition", "bus")},
-                "width": w, "height": h, "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha}
+                "width": w, "height": h, "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha, "camera": asset.get("camera")}
     from fc_picture import encode_clip
     settings["framing"] = d.get("framing", {}).get(event["id"], {})
     return cache.stage("visual", settings, ".mov" if alpha else ".mp4",

@@ -224,7 +224,7 @@ def validate(project, root=None, verify_sources=False):
     require(isinstance(project["assets"], dict) and len(project["assets"]) <= 1000, "Invalid asset collection")
     for aid, a in project["assets"].items():
         identifier(aid)
-        keys(a, ("path", "sha256", "kind", "probe", "provenance", "rights", "motion_contract", "voice"), ("path", "sha256", "kind", "probe"))
+        keys(a, ("path", "sha256", "kind", "probe", "provenance", "rights", "motion_contract", "voice", "camera"), ("path", "sha256", "kind", "probe"))
         require(a["kind"] in ("video", "image", "audio"), "Unsupported asset kind")
         require(isinstance(a["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", a["sha256"]), "Invalid asset hash")
         p = a["probe"]
@@ -232,6 +232,10 @@ def validate(project, root=None, verify_sources=False):
         integer(p["start_pts"], "source start PTS", -MAX_INTEGER)
         require(Fraction(str(p["duration"])) > 0, "Invalid source duration")
         probe_fields(aid, p)
+        if a.get("camera") is not None:
+            from fc_camera import check_camera
+            require(a["kind"] != "audio", f"{aid} has no picture")
+            check_camera(aid, a["camera"], root, verify_sources)
         voice = a.get("voice")
         if voice is not None:
             require(isinstance(voice, dict) and p.get("has_audio"), f"Invalid voice for {aid}")
@@ -460,12 +464,12 @@ def apply_operations(project, operations):
             apply_edit(result, op)
         elif kind in ("set_brief", "set_authorization", "set_locks", "set_deliverables"):
             result[kind[4:]] = op["value"]
-        elif kind == "set_voice":
-            require(op.get("id") in result["assets"], "set_voice names an unknown asset")
+        elif kind in ("set_voice", "set_camera"):
+            require(op.get("id") in result["assets"], f"{kind} names an unknown asset")
             asset = result["assets"][op["id"]]
-            asset.pop("voice", None)
+            asset.pop(kind[4:], None)
             if op["value"] is not None:
-                asset["voice"] = op["value"]
+                asset[kind[4:]] = op["value"]
         elif kind == "add_sequence":
             result["sequences"].append(op["value"])
         else:
