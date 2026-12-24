@@ -170,12 +170,24 @@ class Cache:
             info = path.stat()
             require((info.st_size, info.st_mtime_ns) == seen, f"Source changed during the render: {path.name}", "stale_source")
 
+    def files(self, label, settings, suffix):
+        key = fingerprint({"engine": VERSION, "stage": label, "settings": settings, "environment": self.environment})
+        return key, self.root / (key + suffix), self.root / (key + ".json")
+
+    def holds(self, label, settings, suffix):
+        """Whether a finished stage is there; `stage` still checks its hash before using it."""
+        _, path, receipt = self.files(label, settings, suffix)
+        return path.is_file() and receipt.is_file()
+
+    def drop(self, path):
+        """Forget a part that now lives inside a joined file."""
+        path.unlink(missing_ok=True)
+        path.with_suffix(".json").unlink(missing_ok=True)
+
     def stage(self, label, settings, suffix, build):
         from fc_jobs import checkpoint
         checkpoint("cache:"+label)
-        key = fingerprint({"engine": VERSION, "stage": label, "settings": settings, "environment": self.environment})
-        path = self.root / (key + suffix)
-        receipt = self.root / (key + ".json")
+        key, path, receipt = self.files(label, settings, suffix)
         if path.is_file() and receipt.is_file() and not path.is_symlink() and not receipt.is_symlink():
             meta = read_json(receipt)
             if meta.get("sha256") == file_hash(path):
@@ -196,16 +208,49 @@ class Cache:
         return path
 
 
-def video_clip(root, asset, event, d, fps, cache, alpha=False):
-    w, h = d["width"], d["height"]
+# A long film is worked on in parts, so its length does not decide whether it can be made (2026-12-24: 600 cuts took 5.4 GB of
+# memory for the joins of a 320x180 film and overran the command line of the mix).
+SECTION_FRAMES = 1500    # a longer shot is made in sections of this many frames, side by side
+MOST_INPUTS = 32         # files one FFmpeg call opens for joins, sounds or overlays
+MOST_GRAPH = 60_000      # characters of sound filters in one call; Linux refuses an argument of 128 KiB
+
+
+def join(parts, frames, fps, out, timeout):
+    """Finished pictures of the same kind, one after another, copied without encoding them again. `frames` counts each part."""
+    with tempfile.TemporaryDirectory(prefix="join-", dir=Path(out).parent) as tmp:
+        listing = Path(tmp) / "parts.txt"
+        listing.write_text("".join("file '{}'\nduration {}\n".format(str(Path(p).resolve()).replace("'", "'\\''"), decimal(Fraction(n) / fps))
+                                   for p, n in zip(parts, frames)), encoding="utf-8")
+        ffmpeg(["-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe", "-i", str(listing), "-map", "0:v:0", "-c", "copy", str(out)], timeout)
+    counted = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(out)], timeout)[0]
+    require(int(counted.strip().strip(",") or 0) == sum(frames), "Joined parts do not hold every frame", "render_failed")
+
+
+def clip_settings(asset, event, d, fps, alpha=False):
     settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "transition", "bus")},
-                "width": w, "height": h, "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha, "camera": asset.get("camera")}
-    from fc_picture import encode_clip
+                "width": d["width"], "height": d["height"], "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha, "camera": asset.get("camera")}
     if d.get("master"):
         settings["master"] = True
     settings["framing"] = d.get("framing", {}).get(event["id"], {})
-    return cache.stage("visual", settings, ".mov" if alpha else ".mp4",
-                       lambda out: encode_clip(root, asset, event, d, fps, out, cache.timeout, alpha))
+    return settings
+
+
+def sections(asset, event):
+    """The (first frame, frames) sections a long moving shot is made in; one entry for everything else."""
+    total = event.get("duration", 0)
+    if asset.get("kind") == "image" or event.get("freeze") or total <= SECTION_FRAMES:
+        return [(0, total)]
+    return [(first, min(SECTION_FRAMES, total - first)) for first in range(0, total, SECTION_FRAMES)]
+
+
+def video_clip(root, asset, event, d, fps, cache, alpha=False, span=None):
+    """A finished picture of a clip, or with `span` of one section of it."""
+    from fc_picture import encode_clip
+    settings = clip_settings(asset, event, d, fps, alpha)
+    if span:
+        settings["span"] = list(span)
+    return cache.stage("section" if span else "visual", settings, ".mov" if alpha else ".mp4",
+                       lambda out: encode_clip(root, asset, event, d, fps, out, cache.timeout, alpha, span))
 
 
 def picture_workers():
@@ -223,8 +268,25 @@ def pictures(root, project, seq, d, cache):
         work[e["id"]] = (root, project["assets"][e["asset"]], e, {**d, **size}, fps, cache, e.get("alpha") == "straight")
     pool = ThreadPoolExecutor(picture_workers())
     try:
-        running = {name: pool.submit(video_clip, *args) for name, args in work.items()}
-        return {name: job.result() for name, job in running.items()}
+        running, ready = {}, {}
+        for name, args in work.items():
+            _, asset, event, size, _, _, *alpha = args
+            spans = sections(asset, event)
+            if len(spans) > 1 and not cache.holds("visual", clip_settings(asset, event, size, fps, *alpha), ".mov" if alpha and alpha[0] else ".mp4"):
+                running[name] = [pool.submit(video_clip, *args, span=span) for span in spans]
+            else:
+                running[name] = pool.submit(video_clip, *args)
+        for name, job in running.items():
+            if not isinstance(job, list):
+                ready[name] = job.result()
+                continue
+            _, asset, event, size, _, _, *alpha = work[name]
+            parts = [part.result() for part in job]
+            ready[name] = cache.stage("visual", clip_settings(asset, event, size, fps, *alpha), parts[0].suffix,
+                                      lambda out: join(parts, [n for _, n in sections(asset, event)], fps, out, cache.timeout))
+            for part in parts:
+                cache.drop(part)
+        return ready
     finally:
         pool.shutdown(cancel_futures=True)       # after a failure or a cancel nothing new starts
 
@@ -264,27 +326,73 @@ def base_picture(root, project, seq, d, cache, ready):
             pieces.append([p, start + overlap, length - overlap, 0, "fade", trims[i]])
         else:
             pieces.append([p, start, length, overlap, style, trims[i]])
-    def build(out):
-        args, graph = [], []
-        for i, (p, _, _, _, _, trim) in enumerate(pieces):
-            args += ["-i", str(p)]
-            cut = f"trim=start_frame={trim[0]}:end_frame={trim[1]}," if len(pieces) != len(items) and trim else ""
-            graph.append(f"[{i}:v]{cut}settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
-        last = "v0"
-        for i, (_, start, _, overlap, style, _) in enumerate(pieces[1:], 1):
-            label = f"join{i}"
-            if overlap:
-                # setpts/concat may clear frame-rate metadata in FFmpeg 7. Normalize
-                # both already-timed streams, including a preceding cut, for xfade.
-                graph.append(f"[{last}]fps={fps},settb=AVTB[fadeleft{i}]")
-                graph.append(f"[v{i}]fps={fps},settb=AVTB[faderight{i}]")
-                graph.append(f"[fadeleft{i}][faderight{i}]xfade=transition={style}:duration={decimal(Fraction(overlap)/fps)}:offset={decimal(Fraction(start)/fps)}[{label}]")
+    if len(pieces) > MOST_INPUTS:
+        return join_many(pieces, d, fps, cache, settings)
+    return cache.stage("assembly", settings, ".mp4", lambda out: assemble(pieces, len(pieces) != len(items), seq["duration"], d, fps, out, cache.timeout))
+
+
+def join_many(pieces, d, fps, cache, settings):
+    """More pieces than one FFmpeg call should open: groups of them, joined by copying. A group ends at a hard cut, or inside a
+    piece once its own dissolve is over, so no transition is ever cut in two."""
+    groups = [[]]
+    for piece in pieces:
+        p, start, length, overlap, style, trim = piece
+        trim = trim or [0, length]
+        length = trim[1] - trim[0]
+        if len(groups[-1]) >= MOST_INPUTS - 1:
+            if not overlap:
+                groups.append([])
             else:
-                graph.append(f"[{last}][v{i}]concat=n=2:v=1:a=0[{label}]")
-            last = label
-        ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", f"[{last}]", "-an", "-r", str(fps), "-frames:v", str(seq["duration"]),
-                *stage_codec(d), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], cache.timeout)
-    return cache.stage("assembly", settings, ".mp4", build)
+                file, at, long, own, look, kept = groups[-1][-1]
+                free = long - own - overlap       # frames of the piece before that neither dissolve uses
+                if free >= 2:
+                    cut = own + free // 2
+                    groups[-1][-1] = [file, at, cut, own, look, [kept[0], kept[0] + cut]]
+                    groups.append([[file, at + cut, long - cut, 0, "fade", [kept[0] + cut, kept[1]]]])
+        groups[-1].append([p, start, length, overlap, style, trim])
+    parts, frames = [], []
+    for group in groups:
+        whole = all(not g[3] and g[5][0] == 0 and g[5][1] == g[2] for g in group)
+        if whole and all(probe_frames(g[0], fps) == g[2] for g in group):
+            parts += [g[0] for g in group]    # only hard cuts between untouched pieces: nothing to encode
+            frames += [g[2] for g in group]
+            continue
+        origin = group[0][1]
+        length = group[-1][1] + group[-1][2] - origin
+        moved = [[p, start - origin, n, overlap if i else 0, style, trim] for i, (p, start, n, overlap, style, trim) in enumerate(group)]
+        parts.append(cache.stage("joins", {"pieces": [[file_hash(g[0]), *g[1:]] for g in moved], "fps": str(fps), "master": bool(d.get("master"))}, ".mp4",
+                                 lambda out: assemble(moved, True, length, d, fps, out, cache.timeout)))
+        frames.append(length)
+    path = cache.stage("assembly", {**settings, "parts": len(parts)}, ".mp4", lambda out: join(parts, frames, fps, out, cache.timeout))
+    return path
+
+
+def probe_frames(path, fps):
+    """Frames of a finished stage, from the receipt beside it."""
+    info = read_json(Path(path).with_suffix(".json"))["probe"]
+    return round(Fraction(str(info["duration"])) * fps)
+
+
+def assemble(pieces, trimmed, frames, d, fps, out, timeout):
+    args, graph = [], []
+    for i, (p, _, _, _, _, trim) in enumerate(pieces):
+        args += ["-i", str(p)]
+        cut = f"trim=start_frame={trim[0]}:end_frame={trim[1]}," if trimmed and trim else ""
+        graph.append(f"[{i}:v]{cut}settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
+    last = "v0"
+    for i, (_, start, _, overlap, style, _) in enumerate(pieces[1:], 1):
+        label = f"join{i}"
+        if overlap:
+            # setpts/concat may clear frame-rate metadata in FFmpeg 7. Normalize
+            # both already-timed streams, including a preceding cut, for xfade.
+            graph.append(f"[{last}]fps={fps},settb=AVTB[fadeleft{i}]")
+            graph.append(f"[v{i}]fps={fps},settb=AVTB[faderight{i}]")
+            graph.append(f"[fadeleft{i}][faderight{i}]xfade=transition={style}:duration={decimal(Fraction(overlap)/fps)}:offset={decimal(Fraction(start)/fps)}[{label}]")
+        else:
+            graph.append(f"[{last}][v{i}]concat=n=2:v=1:a=0[{label}]")
+        last = label
+    ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", f"[{last}]", "-an", "-r", str(fps), "-frames:v", str(frames),
+            *stage_codec(d), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], timeout)
 
 
 EDGE_FADE_SECONDS = 0.006  # a hard audio cut mid-waveform clicks; a few milliseconds of fade hides it
@@ -383,6 +491,45 @@ def duck_gain(intervals, amplitude, offset):
     return f"volume='1-(1-{amplitude})*({'+'.join(terms)})':eval=frame"
 
 
+def lay(layers, first, args, graph, last, seq, d, origin=0):
+    """Overlays on the picture `last`, in timeline order of the list; `origin` is the frame the picture starts at."""
+    fps = ratio(seq["fps"])
+    for i, (event, layer) in enumerate(layers, first):
+        args += ["-i", str(layer)]
+        begin, frames = event_start(event, seq) - origin, event["duration"]
+        cut = f"trim=start_frame={-begin}," if begin < 0 else ""
+        frames, begin = frames + min(0, begin), max(0, begin)
+        start, duration = Fraction(begin) / fps, Fraction(frames) / fps
+        graph.append(f"[{i}:v]{cut}setpts=PTS-STARTPTS+{decimal(start)}/TB[o{i}]")
+        x, y = round(d["width"]*event["rect"][0]), round(d["height"]*event["rect"][1])
+        graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0:enable='gte(t,{decimal(start)})*lt(t,{decimal(start+duration)})'[v{i}]")
+        last = f"v{i}"
+    return last
+
+
+def lay_many(picture, layers, seq, d, cache):
+    """More overlays than one call should open: the film is laid stretch by stretch and joined by copying."""
+    from fc_picture import TAGGED, TO_RGB
+    fps, total = ratio(seq["fps"]), seq["duration"]
+    at = lambda e: event_start(e, seq)
+    starts = sorted(at(e) for e, _ in layers)
+    cuts = sorted({0, total, *(n for n in starts[MOST_INPUTS // 2::MOST_INPUTS // 2] if 0 < n < total)})
+    base, parts = file_hash(picture), []
+    for a, b in zip(cuts, cuts[1:]):
+        here = [(e, p) for e, p in layers if at(e) < b and at(e) + e["duration"] > a]
+        def build(out):
+            args = [*(["-ss", decimal((Fraction(a) - Fraction(1, 2)) / fps)] if a else []), "-i", str(picture)]
+            graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
+            last = lay(here, 1, args, graph, "v0", seq, d, a)
+            graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,{TAGGED}[laid]")
+            ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[laid]", "-an", "-r", str(fps), "-frames:v", str(b - a), *stage_codec(d),
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], cache.timeout)
+        parts.append(cache.stage("overlays", {"picture": base, "from": a, "to": b, "fps": str(fps), "master": bool(d.get("master")),
+                                              "layers": [[file_hash(p), at(e), e["duration"], e["rect"]] for e, p in here]}, ".mp4", build))
+    frames = [b - a for a, b in zip(cuts, cuts[1:])]
+    return cache.stage("overlaid", {"parts": [file_hash(p) for p in parts], "frames": frames}, ".mp4", lambda out: join(parts, frames, fps, out, cache.timeout))
+
+
 def loudnorm_mode(log):
     """normalization_type from the last loudnorm JSON block: "linear" or "dynamic" (silent compression), else None."""
     blocks = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", log, re.S)
@@ -412,7 +559,7 @@ def master(source, out, target, samples, timeout):
         over = max(0.0, peak + gain + 1.5)
         # Oversampled, so the ceiling holds between samples as well.
         limiter = "aresample=192000,alimiter=limit=0.82:attack=3:release=80:level=0:latency=1," if over else ""
-        ffmpeg(["-y", "-i", str(source), "-af", f"volume={gain:.2f}dB,{limiter}{tail}", "-c:a", "pcm_s24le", str(out)], timeout)
+        ffmpeg(["-y", "-i", str(source), "-af", f"volume={gain:.2f}dB,{limiter}{tail}", "-c:a", "pcm_s24le", *LARGE_WAV, str(out)], timeout)
         short = target - float(measure_loudness(out, timeout, target)["input_i"])
         if abs(short) <= .3:
             break
@@ -422,12 +569,33 @@ def master(source, out, target, samples, timeout):
     params = (f"loudnorm=I={target}:TP=-1.5:LRA=11:linear=true:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:"
               f"measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:print_format=json")
     # Default log level: loudnorm prints its JSON at info level; normalization_type says whether it stayed linear.
-    _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", str(source), "-af", f"{params},{tail}", "-c:a", "pcm_s24le", str(out)], timeout)
+    _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", str(source), "-af", f"{params},{tail}", "-c:a", "pcm_s24le", *LARGE_WAV, str(out)], timeout)
     moved = float(measure_loudness(out, timeout, target)["input_i"]) - float(measured["input_i"])
     return {"normalization_type": loudnorm_mode(log), "gain_db": round(moved, 2), "peaks_over_db": round(max(0.0, peak + moved + 1.5), 2)}
 
 
+def true_peak(path, timeout):
+    """The highest peak in dB, between samples as well; a quarter of the time a full loudness measurement takes."""
+    _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-i", str(path), "-vn", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"], timeout)
+    found = re.findall(r"Peak:\s*(\S+) dBFS", log)
+    require(found, "Peak measurement unavailable", "qa_failed")
+    return float(found[-1])
+
+
+def sound_rate(audio, work, timeout):
+    """192k, or 320k when the AAC encoder would lift a sharp hit over the ceiling, which at 192k can be by 3 dB."""
+    trial = Path(work) / "sound-trial.m4a"
+    ffmpeg(["-y", "-i", str(audio), "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(trial)], timeout)
+    peak = true_peak(trial, timeout)
+    trial.unlink()
+    return "192k" if peak <= -.6 else "320k"
+
+
 STEMS = {"dialogue": "voices and the clips' own sound", "music": "music, already lowered under speech", "sfx": "effects"}
+
+
+SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the place of every sample; the rest is decoded from its start
+LARGE_WAV = ("-rf64", "auto")    # a plain WAV ends at 4 GB: about three hours of a part in floating point
 
 
 def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
@@ -443,12 +611,14 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
     if bus:
         settings.update(bus=bus, gain_db=gain_db)
     from fc_voice import sound_of
+    from fc_picture import SEEK_AFTER, SEEK_LEAD
     def build(out):
-        args = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
-        graph, outputs = [f"[0:a]atrim=end_sample={samples},asetpts=PTS-STARTPTS[silence]"], ["[silence]"]
+        def bed(length):
+            return ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"], [f"[0:a]atrim=end_sample={length},asetpts=PTS-STARTPTS[silence]"]
+        sounds = []       # (input arguments, stream, filters, first sample on the timeline, samples)
         dialogue = dialogue_spans(project, seq, events, settings["speech"])
         heard = [e for e in events if not bus or e.get("bus", "dialogue") == bus]
-        for i, e in enumerate(heard, 1):
+        for e in heard:
             asset = project["assets"][e["asset"]]
             if e.get("speed_curve"):
                 from fc_audio import varispeed
@@ -458,10 +628,14 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
                 e.pop("speed_curve", None); e.pop("source_remainder", None)
                 e["source_in"] = asset["probe"]["start_pts"]
             sound, stream, onto_clock = sound_of(root, asset)
-            args += ["-copyts", "-protocol_whitelist", "file,pipe", "-i", str(sound)]
             relative, length = span_seconds(asset, e, fps)
             _, origin = source_clock(asset)
             start_seconds = origin + relative
+            late = float(next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"]).get("start_time") or 0)
+            seek = float(relative) - SEEK_LEAD - max(0.0, late - float(origin))
+            # As for pictures: decode from shortly before the sound, not from the start of a long recording for every cut.
+            early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and sound.suffix.lower() in SOUND_SEEKABLE else []
+            opened = ["-copyts", *early, "-protocol_whitelist", "file,pipe", "-i", str(sound)]
             speed = ratio(e.get("speed", {"num": 1, "den": 1}))
             duration = Fraction(e["duration"]) / fps
             n = round_boundary(duration * 48000)
@@ -489,19 +663,44 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
             if e.get("bus") == "music" and duck < 0 and dialogue:
                 # Smooth ramps follow the speech, not the whole clip; duck_db 0 keeps the music level.
                 filters.append(duck_gain(dialogue, round(10 ** (duck / 20), 4), float(Fraction(event_start(e, seq)) / fps)))
-            filters.append(f"adelay={start_samples}S:all=1")
-            graph.append(f"[{i}:{stream}]" + ",".join(filters) + f"[a{i}]")
-            outputs.append(f"[a{i}]")
-        graph.append("".join(outputs) + f"amix=inputs={len(outputs)}:normalize=0:dropout_transition=0,atrim=end_sample={samples}" +
-                     (f",volume={gain_db}dB[mix]" if bus else ",alimiter=limit=0.95:level=0:latency=1[mix]"))
-        filters = ";".join(graph)
+            sounds.append((opened, stream, filters, start_samples, n))
+        groups, size = [[]], 0
+        for one in sorted(sounds, key=lambda x: x[3]) if len(sounds) > MOST_INPUTS else sounds:
+            weight = sum(len(f) + 1 for f in one[2]) + 80
+            if groups[-1] and (len(groups[-1]) >= MOST_INPUTS or size + weight > MOST_GRAPH):
+                groups.append([])
+                size = 0
+            groups[-1].append(one)
+            size += weight
+
+        def mixed(group, length, origin, tail, codec, target):
+            args, graph = bed(length)
+            labels = ["[silence]"]
+            for i, (opened, stream, filters, at, _) in enumerate(group, 1):
+                args += opened
+                graph.append(f"[{i}:{stream}]" + ",".join([*filters, f"adelay={at - origin}S:all=1"]) + f"[a{i}]")
+                labels.append(f"[a{i}]")
+            graph.append("".join(labels) + f"amix=inputs={len(labels)}:normalize=0:dropout_transition=0,atrim=end_sample={length}{tail}[mix]")
+            ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[mix]", "-c:a", codec, *LARGE_WAV, str(target)], cache.timeout)
+
+        level = 0
+        while len(groups) > 1:
+            # Each part is written in floating point over its own stretch only, so the sum below is the sum of all the sounds.
+            parts = []
+            for i, group in enumerate(groups):
+                first, last = min(x[3] for x in group), min(samples, max(x[3] + x[4] for x in group))
+                part = out.with_name(f"part{level}-{i}.wav")
+                mixed(group, max(1, last - first), first, "", "pcm_f32le", part)
+                parts.append((["-i", str(part)], "a:0", ["aresample=48000"], first, last - first))
+            groups, level = [parts[i:i + MOST_INPUTS] for i in range(0, len(parts), MOST_INPUTS)], level + 1
+        tail = f",volume={gain_db}dB" if bus else ",alimiter=limit=0.95:level=0:latency=1"
         target = d.get("lufs")
         if bus:
             # Floating point: a part may pass full scale where the limiter of the mix would have caught it.
-            ffmpeg([*args, "-filter_complex", filters, "-map", "[mix]", "-c:a", "pcm_f32le", str(out)], cache.timeout)
+            mixed(groups[0], samples, 0, tail, "pcm_f32le", out)
             return
         intermediate = out.with_name("unmastered.wav")
-        ffmpeg([*args, "-filter_complex", filters, "-map", "[mix]", "-c:a", "pcm_s24le", str(intermediate)], cache.timeout)
+        mixed(groups[0], samples, 0, tail, "pcm_s24le", intermediate)
         if target is None:
             os.replace(intermediate, out)
         else:
@@ -667,11 +866,19 @@ def estimate_render_bytes(seq, d, assets=None, mode="final"):
     return int((bits / 8 + audio + FIXED_OVERHEAD_BYTES) * SAFETY_FACTOR)
 
 
+DISK_BUDGET_MB = 2048
+
+
 def disk_preflight(root, seq, d, max_disk_mb, assets=None, mode="final"):
     """Stop only when the render cannot fit; a free-space figure below the cache budget is reported, not fatal."""
     need = estimate_render_bytes(seq, d, assets, mode)
     free = shutil.disk_usage(Path(root)).free
     mb = lambda n: max(1, round(n / 1024**2))
+    if max_disk_mb is None:
+        # The film decides: a fixed budget stopped a long render only after all its pictures had been made.
+        cache = Path(root) / ".framecut"
+        held = sum(p.stat().st_size for p in cache.rglob("*") if p.is_file()) if cache.is_dir() else 0
+        max_disk_mb = max(DISK_BUDGET_MB, mb(need + held))
     require(free >= need, f"Not enough free disk for this render: it needs about {mb(need)} MB (estimate with margin) "
             f"and {mb(free)} MB are free. Free some space, clear unused .framecut cache, or render a shorter or smaller preview.",
             "resource_limit")
@@ -689,7 +896,7 @@ def disk_preflight(root, seq, d, max_disk_mb, assets=None, mode="final"):
 # stopped by the stall watchdog (fc_media.STALL_SECONDS) long before its budget ends.
 SECONDS_PER_MEGAPIXEL_FRAME = {"clip_stage": 0.056, "still_stage": 0.012, "assembly": 0.008, "preview": 0.006, "final": 0.012, "master": 0.03, "verify": 0.004, "stills": 0.003}
 BUDGET_FACTOR = 8
-MIN_STEP_SECONDS, MAX_STEP_SECONDS = 600, 7200
+MIN_STEP_SECONDS, MAX_STEP_SECONDS = 600, 43200
 JOB_THRESHOLD_SECONDS = 300  # longer renders start as a background job: host shells often stop a command after ten minutes
 
 
@@ -710,7 +917,9 @@ def estimate_render_time(seq, d, mode="preview", assets=None):
         return k["still_stage" if still and not moves(event.get("effects") or []) else "clip_stage"]
     steps = []
     for event in seq.get("clips", []):
-        steps.append((f"picture:{event['id']}", event["duration"] * (source_mp(event) + out_mp) * rate(event)))
+        total = event["duration"] * (source_mp(event) + out_mp) * rate(event)
+        parts = len(sections(assets.get(event.get("asset")) or {"kind": "video"}, event))
+        steps += [(f"picture:{event['id']}", total / parts)] * parts
     for event in seq.get("overlays", []):
         area = out_mp * event["rect"][2] * event["rect"][3]
         steps.append((f"overlay:{event['id']}", event["duration"] * (source_mp(event) + area) * rate(event)))
@@ -732,7 +941,7 @@ def estimate_render_time(seq, d, mode="preview", assets=None):
                      "stopped after stall_seconds without progress."}
 
 
-def render_preflight(project, root, deliverable_id, out_relative, mode="preview", max_disk_mb=2048):
+def render_preflight(project, root, deliverable_id, out_relative, mode="preview", max_disk_mb=None):
     """The refusals a render makes before any work, so a background job is not started only to fail."""
     plan = compile_project(project, root, deliverable_id)
     seq, d = plan["sequence"], plan["deliverable"]
@@ -743,11 +952,11 @@ def render_preflight(project, root, deliverable_id, out_relative, mode="preview"
     output = confined_output(root, out_relative)
     require(not output.exists(), "Output directory already exists; use a new revision path")
     require(output != Path(root).resolve(), "Cannot overwrite project root")
-    require(max_disk_mb >= 64, "Render disk budget must be at least 64 MB", "resource_limit")
+    require(max_disk_mb is None or max_disk_mb >= 64, "Render disk budget must be at least 64 MB", "resource_limit")
     return plan, seq, d, output
 
 
-def render(project, root, deliverable_id, out_relative, mode="preview", timeout=None, max_disk_mb=2048):
+def render(project, root, deliverable_id, out_relative, mode="preview", timeout=None, max_disk_mb=None):
     """Render a deliverable; mode `master` is a final with a ProRes file, a copy without words and the sound in parts. `timeout` is each step's budget in seconds; None takes it from the time estimate."""
     plan, seq, d, output = render_preflight(project, root, deliverable_id, out_relative, mode, max_disk_mb)
     estimate = estimate_render_time(seq, d, mode, project["assets"])
@@ -793,24 +1002,21 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         stems = {bus: soundtrack(root, project, seq, d, cache, bus, mastered.get("gain_db", 0.0)) for bus in STEMS} if mode == "master" else {}
         mark = timed("audio", mark)
         layers = [(e, ready[e["id"]]) for e in seq.get("overlays", [])]
-        require(sum(p.stat().st_size for p in cache.root.rglob('*') if p.is_file()) <= max_disk_mb * 1024**2,
+        if len(layers) > MOST_INPUTS:
+            picture, layers = lay_many(picture, layers, seq, work_d, cache), []
+        require(sum(p.stat().st_size for p in cache.root.rglob('*') if p.is_file()) <= disk["budget_mb"] * 1024**2,
                 "Cache exceeds render disk budget; retain accepted artifacts and explicitly clear unused cache", "resource_limit")
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".framecut-render-", dir=output.parent) as tmp:
             work = Path(tmp)
             (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
+            rate = sound_rate(audio, work, timeout) if d.get("lufs") is not None else "192k"
             args = ["-i", str(picture), "-i", str(audio)]
             from fc_picture import TAGGED, TO_RGB
             graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
             last = "v0"
             fps = ratio(seq["fps"])
-            for i, (event, layer) in enumerate(layers, 2):
-                args += ["-i", str(layer)]
-                start, duration = Fraction(event_start(event, seq)) / fps, Fraction(event["duration"]) / fps
-                graph.append(f"[{i}:v]setpts=PTS-STARTPTS+{decimal(start)}/TB[o{i}]")
-                x, y = round(d["width"]*event["rect"][0]), round(d["height"]*event["rect"][1])
-                graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0:enable='gte(t,{decimal(start)})*lt(t,{decimal(start+duration)})'[v{i}]")
-                last = f"v{i}"
+            last = lay(layers, 2, args, graph, last, seq, d)
             text_pass = "ass=filename=captions.ass," if burn_text else ""
             films = {}
             if mode == "master":
@@ -826,7 +1032,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                 "-vendor", "apl0", "-c:a", "pcm_s24le", "-ar", "48000", *tags, name)]
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
+                    "-c:a", "aac", "-b:a", rate, "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
             mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
             checkpoint("verification")

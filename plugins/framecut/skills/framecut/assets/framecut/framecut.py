@@ -192,7 +192,7 @@ def main(argv=None):
     q.add_argument("--check", action="store_true")
     q = sub.add_parser("init", help="Create a project; its parent is the explicit allowed media/output root")
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
-    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "fit-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "plan-mask", "read-edit", "check-legibility", "check-heard"):
+    for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "fit-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "plan-mask", "read-edit", "check-legibility", "check-heard", "log-shots", "find-shots"):
         q = sub.add_parser(name); q.add_argument("project")
         if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "fit-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
@@ -226,7 +226,7 @@ def main(argv=None):
             q.add_argument("--mode", choices=("preview", "final", "master"), default="preview",
                            help="master: a final plus ProRes 422 HQ, a copy without words and separate sound parts")
             q.add_argument("--timeout", type=int, help="Seconds each render step may take (default: from the render time estimate)")
-            q.add_argument("--max-disk-mb", type=int, default=2048)
+            q.add_argument("--max-disk-mb", type=int, help="cache budget; left out, it follows the size of the film")
             q.add_argument("--estimate", action="store_true", help="Report the time estimate and the step budget; render nothing")
             q.add_argument("--foreground", action="store_true", help="Render here even when the estimate says to use a background job")
         if name in ("verify", "review"): q.add_argument("--bundle", required=True)
@@ -239,6 +239,17 @@ def main(argv=None):
             q.add_argument("--bundle", required=True, help="A finished render of the current revision")
             q.add_argument("--python", required=True, help="Python with PyWhisperCpp"); q.add_argument("--model", required=True, help="Local ggml model file")
             q.add_argument("--language", help="Default: the language of the project's transcripts")
+        if name in ("log-shots", "find-shots"):
+            q.add_argument("--log", default="shot-log.json", help="Project-relative file that keeps the notes")
+        if name == "log-shots":
+            q.add_argument("--analysis", required=True, help="Folder written by `analyze --asset all`")
+            q.add_argument("--notes", help='Project-relative JSON: {"cam": {"7": "close: she laughs, looks left *", "0:41.2-0:44": "a long pause"}}; a star marks a best take')
+        if name == "find-shots":
+            q.add_argument("--query", action="append", required=True, help="What to look for, in the language of the notes; repeat it with other wordings")
+            q.add_argument("--asset", help="Only this recording")
+            q.add_argument("--unused", action="store_true", help="Only shots no sequence shows yet")
+            q.add_argument("--limit", type=int, default=12)
+            q.add_argument("--sheet", help="New project-relative .jpg with a picture of the first 24 shots found")
         if name == "check-legibility":
             q.add_argument("--deliverable", required=True)
             q.add_argument("--sheet", help="New project-relative .jpg: every weak place with the picture around it")
@@ -597,6 +608,37 @@ def main(argv=None):
                 result = compare_takes(project, args.asset, root, [s.strip() for s in args.takes.split(",") if s.strip()] if args.takes else None, target, python=args.python)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**result, "path": args.out, "sheet": args.sheet}
+            elif cmd == "log-shots":
+                from fc_shotlog import to_describe, write_notes
+                analyses = {}
+                for name, asset in project["assets"].items():
+                    saved = confined(root, f"{args.analysis}/{name}/analysis.json")
+                    if asset["kind"] == "video" and saved.is_file():
+                        data = read_json(saved)
+                        if data["source_hash"] == asset["sha256"]:
+                            analyses[name] = {**data, "out": f"{args.analysis}/{name}"}
+                require(analyses, f"No analysis of these recordings in {args.analysis}; run `analyze --asset all --out {args.analysis}` first")
+                target = confined(root, args.log)
+                log = read_json(target) if target.is_file() else None
+                if args.notes:
+                    log = write_notes(project, analyses, read_json(confined(root, args.notes, True)), log)
+                    atomic_json(target, log, overwrite=True)
+                todo = to_describe(project, analyses, log)
+                result = {"log": args.log, "written": bool(args.notes), "notes": sum(len(a["notes"]) for a in (log or {}).get("assets", {}).values()),
+                          "to_describe": todo[:200], "left": len(todo)}
+            elif cmd == "find-shots":
+                from fc_shotlog import find_shots
+                require(1 <= args.limit <= 200, "--limit is 1 to 200")
+                require(args.asset is None or args.asset in project["assets"], f"Unknown asset: {args.asset}")
+                target = confined(root, args.log)
+                require(target.is_file(), f"No shot log at {args.log}; write one with log-shots")
+                sheet = confined_output(root, args.sheet) if args.sheet else None
+                require(sheet is None or sheet.suffix.lower() in (".jpg", ".jpeg") and not sheet.exists(), "--sheet needs a new .jpg path")
+                result = find_shots(project, read_json(target), args.query, args.limit, args.asset, args.unused)
+                if sheet and result["shots"]:
+                    from fc_shots import found_sheet
+                    found_sheet(project, root, result["shots"], sheet)
+                    result["sheet"] = args.sheet
             elif cmd == "check-legibility":
                 from fc_legibility import check_legibility
                 target = confined_output(root, args.sheet) if args.sheet else None
@@ -748,7 +790,7 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), plan)
                 result = {"status": "compiled", "path": args.out, "warnings": plan["warnings"]}
             elif cmd == "render":
-                require((args.timeout is None or 1 <= args.timeout <= 7200) and 64 <= args.max_disk_mb <= 102400, "Render resource limits invalid")
+                require((args.timeout is None or 1 <= args.timeout <= 43200) and (args.max_disk_mb is None or 64 <= args.max_disk_mb <= 1048576), "Render resource limits invalid")
                 from fc_render import estimate_render_time, render_preflight
                 deliverable = next((d for d in project["deliverables"] if d["id"] == args.deliverable), None)
                 require(deliverable is not None, "Unknown deliverable")
@@ -759,7 +801,7 @@ def main(argv=None):
                 elif estimate["background_job_recommended"] and not args.foreground:
                     # A long render runs as a durable job, so a host's command time limit cannot kill it half-way.
                     render_preflight(project, root, args.deliverable, args.out, args.mode, args.max_disk_mb)
-                    request = {"kind": "render", "deliverable": args.deliverable, "out": args.out, "mode": args.mode, "max_disk_mb": args.max_disk_mb}
+                    request = {"kind": "render", "deliverable": args.deliverable, "out": args.out, "mode": args.mode, **({"max_disk_mb": args.max_disk_mb} if args.max_disk_mb is not None else {})}
                     if args.timeout:
                         request["timeout"] = args.timeout
                     from fc_jobs import start as start_job

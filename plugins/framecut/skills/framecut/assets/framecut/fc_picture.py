@@ -10,7 +10,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 from fc_core import FrameCutError, confined, ratio, require, source_clock, span_seconds
-from fc_time import parameters, retime_expression
+from fc_time import parameters, retime_expression, source_offset
 from fc_jobs import checkpoint
 
 
@@ -75,7 +75,8 @@ def working_size(asset, event, delivery):
     return max(2, round(width*scale/2)*2), max(2, round(height*scale/2)*2)
 
 
-def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
+def decode_command(root, asset, event, fps, frame=None, output=None, size=None, span=None):
+    """FFmpeg's command for a clip's source pictures; `span` (first frame, frames) takes only a section of a long shot."""
     from fc_camera import camera_filters
     from fc_render import decimal
     source = confined(root, asset['path'], True)
@@ -84,11 +85,13 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
         args += ['-loop', '1', '-framerate', str(fps)]
     relative, length = span_seconds(asset, event, fps)
     _, origin = source_clock(asset)
-    if asset['kind'] != 'image' and relative > SEEK_AFTER and source.suffix.lower() in SEEKABLE:
+    first, count = span or (0, event['duration'])
+    reached = relative + (source_offset(event, first, fps) if first else 0)
+    if asset['kind'] != 'image' and reached > SEEK_AFTER and source.suffix.lower() in SEEKABLE:
         # Decode from a keyframe shortly before the clip, not from the start of a long recording. With -copyts the timestamps stay
         # the source's own, so the filters below pick exactly the same frames. FFmpeg counts -ss from the file's first stream, which is
         # never later than the picture's own start, so the seek can only be earlier.
-        args += ['-ss', decimal(relative - SEEK_LEAD)]
+        args += ['-ss', decimal(reached - SEEK_LEAD)]
     args += ['-protocol_whitelist', 'file,pipe', '-i', str(source)]
     filters = []
     if asset['kind'] != 'image':
@@ -99,13 +102,13 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None):
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
-    filters += [f'fps=fps={fps}:start_time=0', *camera_filters(root, asset, (width, height)), 'setsar=1',
-                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={event["duration"]}', TO_RGB, 'format=rgba']
+    filters += [f'fps=fps={fps}:start_time={decimal(Fraction(first)/fps) if first else 0}', *camera_filters(root, asset, (width, height)), 'setsar=1',
+                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={count}', TO_RGB, 'format=rgba']
     if frame is not None:
         # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.
         filters += [f"select='eq(n,{0 if asset['kind'] == 'image' else frame})'"]
     args += ['-map', f'0:{asset["probe"]["video_index"]}', '-an', '-vf', ','.join(filters), '-fps_mode', 'passthrough',
-             '-frames:v', str(event['duration'] if frame is None else 1)]
+             '-frames:v', str(count if frame is None else 1)]
     return args + (['-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'] if output is None else ['-threads', '1', str(output)])
 
 
@@ -260,7 +263,8 @@ def transfer(fd, data_or_size, deadline, writing=False):
     return offset if writing else bytes(data)
 
 
-def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False):
+def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False, span=None):
+    """A clip as a finished picture file; with `span` (first frame, frames) only that section of it."""
     Image = pillow()
     from fc_media import run
     from fc_mask import masked
@@ -268,9 +272,10 @@ def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False)
     event = masked(root, asset, steadied(root, asset, event, fps), fps)
     if os.name != 'posix':
         # File-backed fallback avoids unsupported select() on Windows pipes.
-        return encode_files(root, asset, event, delivery, fps, output, timeout, alpha)
+        return encode_files(root, asset, event, delivery, fps, output, timeout, alpha, span)
     width,height = size = working_size(asset, event, delivery)
     still = asset['kind'] == 'image' or event.get('freeze')
+    first, count = span or (0, event['duration'])
     deadline = time.monotonic()+timeout
     encoder_args = ['ffmpeg','-hide_banner','-nostdin','-v','error','-threads','2','-filter_threads','1',
                     '-f','rawvideo','-pix_fmt','rgba','-s',f'{delivery["width"]}x{delivery["height"]}', '-r',str(fps),'-i','pipe:0','-an']
@@ -278,20 +283,20 @@ def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False)
     processes = []
     with tempfile.TemporaryFile() as decoder_log, tempfile.TemporaryFile() as encoder_log:
         try:
-            decoder = subprocess.Popen(decode_command(root,asset,event,fps,0 if still else None,size=size), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=decoder_log, start_new_session=True)
+            decoder = subprocess.Popen(decode_command(root,asset,event,fps,0 if still else None,size=size,span=None if still else span), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=decoder_log, start_new_session=True)
             processes.append(decoder)
             encoder = subprocess.Popen([*encoder_args,str(output)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encoder_log, start_new_session=True)
             processes.append(encoder)
             os.set_blocking(decoder.stdout.fileno(), False)
             os.set_blocking(encoder.stdin.fileno(), False)
-            checkpoint('picture:'+event['id'], frame=0, total=event['duration'])
+            checkpoint('picture:'+event['id'], frame=first, total=event['duration'])
             def read():
                 raw = transfer(decoder.stdout.fileno(), width*height*4, deadline)
                 require(len(raw) == width*height*4, 'Source decoder returned an incomplete frame', 'render_failed')
                 return raw
             frames = still_frames(read(), size, event, delivery, alpha) if still else (
-                transform(Image.frombytes('RGBA', size, read()), event, delivery, frame, alpha).tobytes() for frame in range(event['duration']))
-            for frame, data in enumerate(frames):
+                transform(Image.frombytes('RGBA', size, read()), event, delivery, frame, alpha).tobytes() for frame in range(first, first+count))
+            for frame, data in enumerate(frames, first):
                 transfer(encoder.stdin.fileno(), data, deadline, True)
                 checkpoint(frame=frame+1, total=event['duration'])
             encoder.stdin.close()
@@ -308,22 +313,23 @@ def encode_clip(root, asset, event, delivery, fps, output, timeout, alpha=False)
                 kill(process)
 
 
-def encode_files(root, asset, event, delivery, fps, output, timeout, alpha):
+def encode_files(root, asset, event, delivery, fps, output, timeout, alpha, span=None):
     from fc_media import run, ffmpeg
     Image = pillow()
     with tempfile.TemporaryDirectory(prefix='frames-', dir=Path(output).parent) as tmp:
         directory = Path(tmp)
         size = working_size(asset, event, delivery)
-        require(event['duration']*(delivery['width']*delivery['height']+math.prod(size))*4 < 512*1024**2,
+        first, count = span or (0, event['duration'])
+        require(count*(delivery['width']*delivery['height']+math.prod(size))*4 < 512*1024**2,
                 'File-backed transform exceeds 512 MiB; split the requested interval', 'resource_limit')
-        run(decode_command(root, asset, event, fps, output=directory/'source-%08d.png', size=size), timeout)
-        for frame in range(event['duration']):
+        run(decode_command(root, asset, event, fps, output=directory/'source-%08d.png', size=size, span=span), timeout)
+        for frame in range(first, first+count):
             checkpoint('picture:'+event['id'], frame=frame, total=event['duration'])
-            with Image.open(directory/f'source-{frame+1:08d}.png') as image:
+            with Image.open(directory/f'source-{frame-first+1:08d}.png') as image:
                 transformed = transform(image, event, delivery, frame, alpha)
-            transformed.save(directory/f'render-{frame+1:08d}.png')
+            transformed.save(directory/f'render-{frame-first+1:08d}.png')
         encoding = ['-c:v','qtrle','-pix_fmt','argb'] if alpha else ['-vf','scale=out_color_matrix=bt709:out_range=tv,'+TAGGED,*(MASTER_STAGE if delivery.get('master') else STAGE),'-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709']
-        ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(event['duration']),*encoding,str(output)], timeout)
+        ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(count),*encoding,str(output)], timeout)
 
 
 def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
@@ -334,7 +340,8 @@ def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
     Image = pillow()
     with tempfile.TemporaryDirectory(prefix='.framecut-still-', dir=root) as tmp:
         output = Path(tmp)/'source.png'
-        run(decode_command(root,asset,event,fps,frame,output,working_size(asset, event, delivery)), timeout)
+        still = asset['kind'] == 'image' or event.get('freeze')
+        run(decode_command(root,asset,event,fps,frame if still else None,output,working_size(asset, event, delivery),None if still else (frame, 1)), timeout)
         require(output.is_file(), 'Requested frame could not be decoded', 'render_failed')
         with Image.open(output) as image:
             return transform(image, event, delivery, frame, alpha)

@@ -12,6 +12,7 @@ Everything here is measured. What a shot shows, and whether it is good, is for w
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
 from array import array
@@ -355,6 +356,23 @@ def overview(entries, folder, ffmpeg):
     cells = [{"source": source, "probe": probe, "onto": onto, "asset": name, "shot": shot["shot"], "source_seconds": round(shot["start"] + share * shot["seconds"], 3)}
              for name, source, probe, shots, onto in entries for shot in shots for share in ((.25, .75) if shot["seconds"] >= 2 and total <= MAX_CELLS / 2 else (.5,))]
     return draw_sheets(cells[:MAX_CELLS], folder, "overview", ffmpeg)[0], max(0, len(cells) - MAX_CELLS)
+
+
+def found_sheet(project, root, shots, target):
+    """The middle picture of the first 24 shots found, on one sheet, in the order found."""
+    import tempfile
+    from fc_camera import camera_filters
+    from fc_core import confined
+    from fc_media import ffmpeg
+    cells = []
+    for shot in shots[:24]:
+        asset = project["assets"][shot["asset"]]
+        cells.append({"source": confined(root, asset["path"], True), "probe": asset["probe"], "onto": lambda size, asset=asset: camera_filters(root, asset, size),
+                      "asset": shot["asset"], "shot": shot["shot"], "source_seconds": round((shot["start"] + shot["end"]) / 2, 3)})
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".framecut-found-", dir=target.parent) as tmp:
+        sheets, _ = draw_sheets(cells, Path(tmp), "found", ffmpeg)
+        os.replace(Path(tmp) / sheets[0]["file"], target)
 
 
 def draw_sheets(cells, folder, prefix, ffmpeg):

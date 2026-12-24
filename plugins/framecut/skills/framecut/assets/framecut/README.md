@@ -167,13 +167,39 @@ python3 framecut.py job-cancel job/project.json --job job-ID
 python3 framecut.py job-resume job/project.json --job job-ID
 ```
 
-The request is `{ "kind":"render", "deliverable":"vertical", "out":"renders/r5", "mode":"final", "max_disk_mb":2048 }` (an optional `"timeout"` fixes each step's budget; without it the budget comes from the time estimate below); `kind:"storyboard"` accepts an optional inline `panels` array. `max_disk_mb` is the cache budget, not a free-space floor: before a render FrameCut estimates what it will write (frame size, length, each source's bit rate, audio stages, with a 1.5 x margin) and stops with `resource_limit` only when free space is below that estimate; free space under the budget gives `disk.status: "low_headroom"` in the result and receipt. Preserve the real storyboard acceptance before starting a final. Each job stores an immutable project snapshot, request, worker log and atomic state under `.framecut/<project>/jobs/<job-id>/`. State survives CLI/session restarts. `queued`, `running`, `completed`, `failed`, `cancelled` and `interrupted` are distinct; progress names its stage and, where measured, processed frames/samples/panels. Never interpret one stage's counter as overall percent.
+The request is `{ "kind":"render", "deliverable":"vertical", "out":"renders/r5", "mode":"final" }` (an optional `"timeout"` fixes each step's budget; without it the budget comes from the time estimate below); `kind:"storyboard"` accepts an optional inline `panels` array. `max_disk_mb` (optional) is the cache budget, not a free-space floor; left out, it follows the size of the film. Before a render FrameCut estimates what it will write (frame size, length, each source's bit rate, audio stages, with a 1.5 x margin) and stops with `resource_limit` only when free space is below that estimate; free space under the budget gives `disk.status: "low_headroom"` in the result and receipt. Preserve the real storyboard acceptance before starting a final. Each job stores an immutable project snapshot, request, worker log and atomic state under `.framecut/<project>/jobs/<job-id>/`. State survives CLI/session restarts. `queued`, `running`, `completed`, `failed`, `cancelled` and `interrupted` are distinct; progress names its stage and, where measured, processed frames/samples/panels. Never interpret one stage's counter as overall percent.
 
 Cancellation is cooperative and targets only this worker's work. Wait for a terminal state before resuming. Resume creates a linked attempt only when the project hash and source hashes still match; finished cache stages are verified and reused. A proven dead job may recover only its own render lock. A changed project needs a new job/output. Hosts may terminate background processes; the API does not promise a persistent server. There is no automatic retry of invalid input, a changed source, failed QA or an unknown effect, and no paid calls. A completed technical render still needs the existing picture/audio review and delivery gate.
 
+### Finding a shot again
+
+FrameCut does not recognise pictures; you do, once, when you read the contact sheets. `log-shots` keeps what you saw and `find-shots` searches it together with the words spoken in each shot. Nothing is downloaded or sent anywhere.
+
+```bash
+python3 framecut.py analyze project.json --asset all --out analysis/all
+python3 framecut.py log-shots project.json --analysis analysis/all                        # shots without a note, and the sheet that shows each
+python3 framecut.py log-shots project.json --analysis analysis/all --notes notes.json
+python3 framecut.py find-shots project.json --query "someone laughs" --query "smile, joy" --unused --sheet found.jpg
+```
+
+Notes are `{"cam": {"7": "close: an old man laughs, looks left, warm light *", "0:41.2-0:44": "a long pause, wipes a tear"}}`: a shot number, or a stretch of a long shot; a star at the end marks a best take. Write a whole line: size, who, action, direction, place, light. Describe a shot of more than a minute by its moments. Later notes are added; the same shot or stretch is replaced. The file (`shot-log.json`, or `--log`) belongs to the recordings by their hash, so another project with the same recordings can use a copy.
+
+Write notes and questions in one language. Other endings and missing accents still match; synonyms do not, so repeat `--query` with other wordings. Each answer gives the recording, shot, start and end in source seconds (ready for `plan-assembly`), the words that matched, what is said there and where the edits already use it. A score tells how much of the question was answered, not how good the shot is: look at the sheet before choosing.
+
+### Films of an hour and more
+
+Length does not change how a film is ordered; the render works in parts by itself (limit: 6 hours, 2000 clips, 2000 sounds):
+
+- A shot above 1500 frames is made in sections side by side. A stopped render keeps the finished sections and goes on from them.
+- More than 32 joins, sounds or overlays are taken in groups, so memory stays level. Parts that meet at hard cuts are copied, not encoded again; no transition is cut in two.
+- The sound of a cut far into an MP4, MOV, M4A or WAV recording is read from just before the cut. Other containers are read from their start, which is slower with many cuts: convert those first.
+- The cache budget follows the film; the render stops before it starts only when the disk is too small.
+
+`analyze` looks at the first 30 minutes of a recording unless `--max-seconds` says more (at most 21600), and says so in `limitations`.
+
 ### Render time budget and long renders
 
-`render --estimate` reports, without rendering, the typical seconds of an uncached render, its longest step and the time budget each step gets. The model was measured in the Claude cloud sandbox (2026-12-14, and again on 2026-12-23: a clip stage 0.056 s per frame per megapixel of source plus delivery, a still about a fifth of that, pictures made side by side on half the cores, at most four; the rest of a final about 0.03 s per delivery megapixel-frame). Each step's budget is 8 times its own typical time, at least 600 s and at most 7200 s, so a slower computer or heavier footage still finishes. A hang is caught separately: every FFmpeg step writes `-progress`, and a step whose frame, output time and size stop moving for 300 s is stopped as `stalled`, long before its budget ends. `--timeout N` sets every step's budget by hand.
+`render --estimate` reports, without rendering, the typical seconds of an uncached render, its longest step and the time budget each step gets. The model was measured in the Claude cloud sandbox (2026-12-14, and again on 2026-12-23: a clip stage 0.056 s per frame per megapixel of source plus delivery, a still about a fifth of that, pictures made side by side on half the cores, at most four; the rest of a final about 0.03 s per delivery megapixel-frame). Each step's budget is 8 times its own typical time, at least 600 s and at most 12 hours, so a slower computer or heavier footage still finishes. A hang is caught separately: every FFmpeg step writes `-progress`, and a step whose frame, output time and size stop moving for 300 s is stopped as `stalled`, long before its budget ends. `--timeout N` sets every step's budget by hand.
 
 When the typical time is above 300 s, `render` starts the same render as a background job (above) instead of running it in the foreground, after the same refusals (authorization, blocking warnings, existing output), and returns `status: "job_started"` with the job ID: follow it with `job-status`. A host's limit on one command's run time therefore cannot kill a long final half-way. `--foreground` renders in the foreground anyway.
 
@@ -257,7 +283,7 @@ python3 framecut.py plan-cameras project.json --sequence main --sync sync.json -
 ### A master for the archive, a colourist or a translation
 
 ```bash
-python3 framecut.py render project.json --deliverable main --out renders/r5-master --mode master --max-disk-mb 20000
+python3 framecut.py render project.json --deliverable main --out renders/r5-master --mode master
 ```
 
 A master passes the gates of a final and holds its files, and adds `master.mov` (ProRes 422 HQ, 10-bit 4:2:2, 24-bit sound), `master-textless.mov` (the same film without captions and titles, only when there are any) and `stems/dialogue.wav`, `music.wav` and `sfx.wav` (48 kHz, 32-bit float, the length of the film). The parts carry the gain of the mix, with the music already lowered under speech, and no limiter: laid together they are the mix, except on peaks the limiter lowered (`master.peaks_over_db` in the receipt). A sound belongs to the part named by its `bus`; a clip's own sound is dialogue.

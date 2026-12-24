@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -231,6 +232,10 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
     result = {"source_hash": asset["sha256"], "engine": f"FrameCut {VERSION} / FFmpeg", "analyzed_seconds": length,
               "partial": length < asset["probe"]["duration"], "scenes": [], "silences": [], "thumbnails": [],
               "limitations": ["Shots, pauses and card values are measurements, not edit decisions; what a shot shows is read from the sheets.", "Sheets and thumbnails prove sampled frames only."]}
+    if result["partial"]:
+        whole = math.ceil(asset["probe"]["duration"])
+        result["limitations"].insert(0, f"Only the first {round(length / 60, 1)} of {round(whole / 60, 1)} minutes were looked at. For the whole recording analyze again "
+                                        f"into a new folder with --max-seconds {min(whole, 21600)}.")
     if camera_of(asset):
         result["camera"] = camera_of(asset)
     if asset["kind"] == "image":
@@ -253,10 +258,12 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
             name = f"frame-{i:03d}.jpg"
             ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", ",".join([*onto((640, -2)), "format=rgb24"]), str(folder / name)], 45)
             result["thumbnails"].append({"file": name, "source_seconds": t, "sha256": file_hash(folder / name)})
-        # Actual decoded PTS, bounded to the analyzed interval, not frame / nominal FPS.
-        pts_raw = json.loads(run(["ffprobe", "-v", "error", "-read_intervals", f"%+{length}", "-select_streams", "v:0",
-                                 "-show_frames", "-show_entries", "frame=best_effort_timestamp,best_effort_timestamp_time", "-of", "json", str(source)], max(60, int(length * 2)))[0])
-        atomic_json(folder / "source-pts.json", pts_raw)
+        # The picture times the file itself carries, up to the analyzed end: read from its packets, so nothing is decoded again.
+        listed = run(["ffprobe", "-v", "error", "-read_intervals", f"%+{length}", "-select_streams", "v:0",
+                      "-show_entries", "packet=pts,flags", "-of", "csv=p=0", str(source)], max(60, int(length * 2)))[0]
+        rows = [line.split(",") for line in listed.splitlines()]
+        atomic_json(folder / "source-pts.json", {"time_base": asset["probe"].get("time_base"),
+                                                 "pts": sorted(int(r[0]) for r in rows if r[0].lstrip("-").isdigit() and "D" not in r[1])})
         result["decoded_pts_file"] = "source-pts.json"
     result["silence_gate"] = None
     if asset["probe"].get("has_audio"):
