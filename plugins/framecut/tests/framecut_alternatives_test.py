@@ -60,6 +60,12 @@ class Compare(unittest.TestCase):
         second["audio"][0].update(asset="song", mute=True)
         self.assertFalse(same())
 
+    def test_music_can_play_from_a_base_clip(self):
+        clip = {"duration": 50, "source_in": 0, "bus": "music"}
+        for change, shared in (({}, True), ({"mute": True}, False), ({"freeze": True}, False), ({"bus": "sfx"}, False)):
+            p = films(one=[clip], two=[{**clip, **change}])
+            self.assertEqual(compare_edits(p, ["one", "two"])["pairs"][0]["same_music"], shared)
+
     def test_needs_two_known_sequences(self):
         for names in (["one"], ["one", "nope"], ["one", "one"]):
             with self.assertRaises(FrameCutError):

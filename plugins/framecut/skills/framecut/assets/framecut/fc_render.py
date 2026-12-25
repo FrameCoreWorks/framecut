@@ -750,7 +750,12 @@ def verify_video(path, seq, d, timeout=300):
     require(p["has_audio"], "Expected mixed audio track missing", "qa_failed")
     audio = next(s for s in p["streams"] if s["codec_type"] == "audio")
     expected = float(Fraction(seq["duration"]) / fps)
-    require(abs(float(audio.get("duration", expected))-expected) <= max(1024/48000, 1/float(fps)) + .002,
+    tolerance = max(1024/48000, 1/float(fps)) + .002
+    # The cadence check is relative to frame zero. An edit list can delay the whole picture.
+    if audio.get("start_time") is not None:
+        skew = first * Fraction(p["time_base"]) - Fraction(audio["start_time"])
+        require(abs(skew) <= tolerance, "Picture and sound start times differ", "qa_failed")
+    require(abs(float(audio.get("duration", expected))-expected) <= tolerance,
             "Audio duration differs from picture", "qa_failed")
     _, loud = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-af", "loudnorm=print_format=json", "-f", "null", "-"], timeout)
     measurements = re.findall(r"\{\s*\"input_i\".*?\}", loud, re.S)

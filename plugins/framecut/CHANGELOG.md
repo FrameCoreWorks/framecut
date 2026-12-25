@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.3 (2026-12-25)
+
+Trigger: hostile post-release review of 0.26.2.
+
+- The project passport keeps locked copy lines when the whole list is replaced (now identical to Creative Studio).
+- The final check fails when picture and sound do not start together.
+- Only a render job writes a render receipt, and comparing edits reads the same music events as the mixer.
+
 ## 0.26.2 (2026-12-25)
 
 Trigger: the owner's full review of the plugins (Codex GPT-6.3 Astra analysis, reviewed patch by patch).

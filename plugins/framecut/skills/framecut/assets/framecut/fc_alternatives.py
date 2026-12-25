@@ -37,8 +37,9 @@ def compare_edits(project, names):
     require(len(names) >= 2 and len(set(names)) == len(names), "Name two or more different sequences")
     require(all(n in known for n in names), "Unknown sequence")
     cuts = {n: _shots(project, known[n]) for n in names}
-    music = {n: {project["assets"][e["asset"]]["sha256"] for e in known[n].get("audio", [])
-                 if e.get("bus") == "music" and not e.get("mute")} for n in names}
+    from fc_render import audio_events
+    music = {n: {project["assets"][e["asset"]]["sha256"] for e in audio_events(project, known[n])
+                 if e.get("bus") == "music"} for n in names}
     films, pairs = [], []
     for n in names:
         seq, shots = known[n], cuts[n]
