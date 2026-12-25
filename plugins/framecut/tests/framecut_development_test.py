@@ -82,6 +82,20 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(FrameCutError):
                 apply_operations(p,[{'op':'move_clip','sequence':'main','id':id_,'value':{'start':65}}])
 
+    def test_caption_sources_affect_every_format_of_just_that_sequence(self):
+        before = project()
+        before['sequences'].append({**before['sequences'][0], 'id': 'other'})
+        wide = before['deliverables'][0]
+        before['deliverables'] += [{**wide, 'id': 'tall', 'width': 90, 'height': 160},
+                                   {**wide, 'id': 'unrelated', 'sequence': 'other'}]
+        after, _ = apply_operations(before, [{'op': 'set_captions', 'sequence': 'main', 'value': {'sources': ['one']}}])
+        impact = change_impact(before, after)
+        self.assertEqual(impact['events'], [])
+        self.assertEqual(impact['deliverables'], ['tall', 'wide'])
+        self.assertEqual(impact['caption_sequences'], ['main'])
+        self.assertEqual(change_impact(after, after)['deliverables'], [])
+        self.assertEqual(change_impact(after, before)['deliverables'], ['tall', 'wide'])
+
     def test_remove_anchor_policy_and_caption_sources(self):
         p=project();s=p['sequences'][0];s['texts']=[{'id':'caption','anchor':{'clip':'one','offset':0},'duration':20,'text':'x'}]
         s['captions']={'sources':['one','two']}

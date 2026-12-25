@@ -30,8 +30,12 @@ def change_impact(before, after):
             changes.append({'sequence': key[0], 'lane': key[1], 'id': key[2],
                             'change': 'added' if key not in a else 'removed' if key not in b else 'changed',
                             'before_start': a[key][1] if key in a else None, 'after_start': b[key][1] if key in b else None})
-    deliveries = sorted({d['id'] for d in before['deliverables']+after['deliverables'] if next((x for x in before['deliverables'] if x['id']==d['id']),None) != next((x for x in after['deliverables'] if x['id']==d['id']),None)})
-    return {'events': changes, 'deliverables': deliveries, 'storyboard_review': 'Check affected panels against the accepted board',
+    old, new = ({s['id']: s.get('captions', {}) for s in p['sequences']} for p in (before, after))
+    captions = {key for key in old.keys() | new.keys() if old.get(key, {}) != new.get(key, {})}
+    first, last = ({d['id']: d for d in p['deliverables']} for p in (before, after))
+    deliveries = sorted(key for key in first.keys() | last.keys()
+                        if first.get(key) != last.get(key) or last[key]['sequence'] in captions)
+    return {'events': changes, 'caption_sequences': sorted(captions), 'deliverables': deliveries, 'storyboard_review': 'Check affected panels against the accepted board',
             'before_hash': fingerprint(before), 'after_hash': fingerprint(after)}
 
 
