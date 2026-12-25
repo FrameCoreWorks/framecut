@@ -144,7 +144,8 @@ def bind_motion(project, root, asset_id, contract_relative, fps, request):
     require(int(json.loads(counted)["streams"][0]["nb_read_frames"]) == frames and
             abs(Fraction(str(p["duration"])) * fps - frames) < Fraction(1, 2), "Motion media duration differs from request", "qa_failed")
     contract = confined(root, contract_relative, True)
-    require(isinstance(read_json(contract), dict), "Motion authoring contract must be a JSON object")
+    authoring = read_json(contract)
+    require(isinstance(authoring, dict) and authoring, "Motion authoring contract must be a non-empty JSON object")
     return {"path": contract_relative, "sha256": file_hash(contract), "fps": request["fps"], "request": copy.deepcopy(request)}
 
 
