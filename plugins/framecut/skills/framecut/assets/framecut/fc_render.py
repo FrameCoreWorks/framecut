@@ -963,6 +963,29 @@ def estimate_render_time(seq, d, mode="preview", assets=None):
                      "stopped after stall_seconds without progress."}
 
 
+def review_stills(seq):
+    """Keep short reviews complete. On a long edit spread whole boundary pairs across the film."""
+    events = [*seq["clips"], *seq.get("overlays", []), *seq.get("texts", [])]
+    starts = sorted({event_start(e, seq) for e in events})
+    frames = {0, seq["duration"] - 1}
+    middles = {event_start(e, seq) + e["duration"] // 2 for e in events}
+    all_frames = frames.union(starts, (max(0, t - 1) for t in starts), middles)
+    if len(all_frames) <= 100:
+        return sorted(all_frames)
+    # Reserve two places for the ends, then take up to 49 pairs, including the latest entry.
+    if len(starts) > 49:
+        starts = [starts[round(i * (len(starts) - 1) / 48)] for i in range(49)]
+    for start in starts:
+        frames.update((max(0, start - 1), start))
+    middles = sorted(middles - frames)
+    room = 100 - len(frames)
+    if not room:
+        return sorted(frames)
+    if len(middles) > room:
+        middles = [middles[(2 * i + 1) * len(middles) // (2 * room)] for i in range(room)]
+    return sorted(frames.union(middles))
+
+
 def render_preflight(project, root, deliverable_id, out_relative, mode="preview", max_disk_mb=None):
     """The refusals a render makes before any work, so a background job is not started only to fail."""
     plan = compile_project(project, root, deliverable_id)
@@ -1077,15 +1100,10 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             atomic_json(work / "source-map.json", plan["source_map"])
             atomic_json(work / "project.json", project)
             atomic_json(work / "projection.json", {k: v for k, v in plan.items() if k != "ass"})
-            # Visual review samples include both sides of each editorial boundary and text/motion entries.
-            moments = {0, seq["duration"]-1}
-            for event in [*seq["clips"], *seq.get("overlays", []), *seq.get("texts", [])]:
-                t = event_start(event, seq)
-                moments.update((max(0, t-1), t, min(seq["duration"]-1, t+event["duration"]//2)))
             (work / "review").mkdir()
             # One decoding pass for all stills: a pass per still decoded the film from its start each time, which on a
             # long final cost more than the encode itself.
-            stills = sorted(moments)[:100]
+            stills = review_stills(seq)
             from fc_qa import _select
             ffmpeg(["-i", "video.mp4", "-an", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough",
                     "review/%06d.jpg"], timeout, work)
