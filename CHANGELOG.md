@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-25
 
+- FrameCut 0.26.4: taste memory deletes only its own pictures.
 - FrameCut 0.26.3: fixes from the post-release review.
 
 ## 2026-12-25

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.4 (2026-12-25)
+
+Trigger: item A10 of the plugin audit.
+
+- Taste memory deletes only the pictures it saved itself, and no longer exports or imports picture paths.
+
 ## 0.26.3 (2026-12-25)
 
 Trigger: hostile post-release review of 0.26.2.

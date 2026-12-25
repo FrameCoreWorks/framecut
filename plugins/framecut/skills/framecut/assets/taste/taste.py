@@ -7,6 +7,8 @@
   taste.py add rejected "neon city at night" --why "seen it everywhere" --tag neon
   taste.py add rule "no zoom-out in the middle of a shot"     something the user stated for the future
   taste.py add used "a repair ticket becomes the timeline" --brand "Lipa"   an idea already made; not offered again
+  taste.py add liked "a city grows inside a phone" --bar --about work --why "a story with a reason" --seen "one unbroken camera move" --picture sheet.png
+                                                              a finished piece that amazed the user: the level new work is held to
   taste.py list | remove t3 | off | forget --yes
   taste.py export taste.json [--without-brands]               to carry it to another computer or project
   taste.py import taste.json
@@ -14,9 +16,13 @@
 The file is ~/.framecore-studio/taste.json, or FRAMECORE_TASTE, or --file. Standard library only, no network."""
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +35,7 @@ ABOUT = ('idea', 'look', 'movement', 'sound', 'words', 'pace', 'work')
 MEDIA = ('any', 'film', 'motion', 'graphic', 'text', 'sound')
 LIMIT = 300
 SHOWN = 12
+PICTURE = re.compile(r'taste-[0-9a-f]{32}(?:\.[a-z0-9]{1,8})?')
 PRIVATE = re.compile(r'[\w.+-]+@[\w-]+\.\w+|(?:\d[ \-]?){8,}\d')
 NOT_ASKED = ('Taste memory: nothing is kept and the user has not been asked.\n'
              'Give the ideas now. TO DO in your next reply, once the user picks or rejects something: do the work, then end with one question in '
@@ -36,6 +43,12 @@ NOT_ASKED = ('Taste memory: nothing is kept and the user has not been asked.\n'
              'computer, nothing is sent, and you can switch it off or delete it." Then run "on" or "off" with their answer, and "add" what they just chose.')
 USE = ('Use it to choose and to skip, not to repeat: the brief, the project passport and the brand come first; keep at least one '
        'direction this card would not predict; never tell the user what they "always" like.')
+
+HOLD = ('Hold every direction beside the bar before showing it: is there an event as strong, and a reason for it, in THIS subject? Name it in one line '
+        'per direction ("beside your bar: ..."). A direction with none is reworked or dropped, not shown with an excuse. '
+        'The brief still leads: an event that hides the offer or feeds the fear it should calm is below the bar. '
+        'Take the level, never the subject, the plot or the look: a copy of the bar is below it. '
+        'The level is in the event, the light and the composition, not in render time: a trial frame stays a drawing of minutes, with the usual means and at most two corrections.')
 
 
 class TasteError(Exception):
@@ -57,7 +70,11 @@ def valid(entry):
         raise TasteError('a note needs words')
     if entry.get('about', 'idea') not in ABOUT or entry.get('medium', 'any') not in MEDIA:
         raise TasteError('unknown "about" or "medium" in a note')
+    if 'picture' in entry and not isinstance(entry['picture'], str):
+        raise TasteError('a picture reference must be text')
     for name, value in entry.items():
+        if name == 'picture' and PICTURE.fullmatch(value):
+            continue  # generated hex strings can resemble phone numbers
         for text in value if isinstance(value, list) else [value]:
             if not isinstance(text, (str, bool)):
                 raise TasteError(f'"{name}" must be text')
@@ -69,33 +86,144 @@ def valid(entry):
 
 
 def load(path):
+    if path.is_symlink():
+        raise TasteError('use the actual taste file, not a symbolic link')
     if not path.exists():
         return None
+    if not path.is_file() or path.stat().st_nlink != 1:
+        raise TasteError('expected a regular, unshared taste file')
     try:
         doc = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
         raise TasteError(f'cannot read {path}: {error}')
     if not isinstance(doc, dict) or doc.get('schema') != SCHEMA or not isinstance(doc.get('notes'), list):
         raise TasteError(f'{path} is not a {SCHEMA} file')
+    if not isinstance(doc.get('_pictures', {}), dict):
+        raise TasteError('invalid picture records')
     for entry in doc['notes']:
         valid(entry)
     return doc
 
 
-def save(path, doc):
+def writable_path(path):
+    if path.is_symlink():
+        raise TasteError('refusing to write through a symbolic link')
     real = path.resolve()
     if any((folder / 'plugin.json').is_file() for folder in real.parents):
         raise TasteError('this folder belongs to a plugin; a user\'s taste is never kept in one')
+    return real
+
+
+def save(path, doc, *, exclusive=False):
+    real = writable_path(path)
     doc['updated'] = datetime.date.today().isoformat()
     real.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=real.parent, prefix='.taste-')  # readable by its owner only
     try:
         with os.fdopen(handle, 'w', encoding='utf-8') as out:
             out.write(json.dumps(doc, ensure_ascii=False, indent=2) + '\n')
-        os.replace(temporary, real)
+        if exclusive:
+            # Publish the complete export only if the destination is still free.
+            os.link(temporary, real)
+            Path(temporary).unlink()
+        else:
+            os.replace(temporary, real)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def portable(note):
+    """Only local adds may attach a picture, even when importing a raw profile."""
+    return {k: v for k, v in note.items() if k != 'picture'}
+
+
+def picture_name(profile, token, suffix):
+    """A copied profile or a filename alone cannot claim another profile's picture."""
+    data = os.fsencode(profile.resolve()) + b'\0' + (token + suffix).encode('ascii')
+    return 'taste-' + hashlib.sha256(data).hexdigest()[:32] + suffix
+
+
+def identity(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def owned_picture(profile, name, record):
+    # A legacy t1.png or a path in a note alone proves nothing. Never take its basename.
+    if not isinstance(record, dict) or not PICTURE.fullmatch(name):
+        return None
+    token = record.get('token')
+    if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token):
+        return None
+    if name != picture_name(profile, token, Path(name).suffix):
+        return None
+    folder = profile.parent / 'bar'
+    picture = folder / name
+    try:
+        if not stat.S_ISDIR(folder.lstat().st_mode) or folder.resolve() != profile.parent.resolve() / 'bar':
+            return None
+        info = picture.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and identity(info) == record.get('file'):
+        return picture
+    return None
+
+
+def save_with_picture(path, doc, note, source):
+    folder = writable_path(path).parent / 'bar'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(folder.lstat().st_mode) or folder.resolve() != folder or (folder / 'plugin.json').is_file():
+        raise TasteError('unsafe picture folder')
+    suffix = source.suffix.lower()
+    if not re.fullmatch(r'\.[a-z0-9]{1,8}', suffix):
+        suffix = ''
+    # Exclusive creation keeps two t1 notes, even in the same directory, independent.
+    token = secrets.token_hex(16)
+    picture = folder / picture_name(path, token, suffix)
+    handle = os.open(picture, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    created = os.fstat(handle)
+    try:
+        with os.fdopen(handle, 'wb') as out, source.open('rb') as src:
+            shutil.copyfileobj(src, out)
+        info = picture.lstat()
+        if not os.path.samestat(created, info):
+            raise TasteError('picture replaced during copy')
+        note['picture'] = picture.name
+        doc.setdefault('_pictures', {})[picture.name] = {'token': token, 'file': identity(info)}
+        save(path, doc)
+    except BaseException:
+        if picture.exists() and os.path.samestat(created, picture.lstat()):
+            picture.unlink()
+        raise
+
+
+def discard(path, doc, keep=None):
+    """Commit the requested note change before unlinking any last references."""
+    names = {n['picture'] for n in doc['notes'] if n.get('picture')}
+    if keep is not None:
+        names.difference_update(n.get('picture') for n in keep)
+    records = doc.get('_pictures', {})
+    retired = {name: records.pop(name, None) for name in names}
+    if not records:
+        doc.pop('_pictures', None)
+    if keep is None:
+        writable_path(path).unlink()
+    else:
+        doc['notes'] = keep
+        save(path, doc)
+    errors = []
+    for name, record in retired.items():
+        try:
+            picture = owned_picture(path, name, record)
+            if picture is None:
+                print(f'taste: missing or unverified picture {name!r}, skipped. Check bar/ manually.', file=sys.stderr)
+            else:
+                picture.unlink()
+        except OSError as error:
+            errors.append(str(error))
+    if errors:
+        raise TasteError('notes deleted, picture cleanup incomplete: ' + ', '.join(errors))
 
 
 def next_id(doc):
@@ -105,6 +233,9 @@ def next_id(doc):
 def add(doc, entry):
     entry = valid({k: v for k, v in entry.items() if v})
     same = [n for n in doc['notes'] if all(key(n.get(k, '')) == key(entry.get(k, '')) for k in ('verdict', 'what', 'brand', 'project'))]
+    if same and entry.get('bar') and not same[0].get('bar'):
+        same[0].update({k: v for k, v in entry.items() if k in ('bar', 'seen', 'picture') or not same[0].get(k)})
+        return same[0], True
     if same:
         return same[0], False
     entry = {'id': next_id(doc), 'date': datetime.date.today().isoformat(), **{k: v for k, v in entry.items() if k != 'id'}}
@@ -141,7 +272,24 @@ def tags(notes):
     return repeated, mixed
 
 
-def card(doc, medium='any', brand=''):
+def bar(notes, path, records):
+    """The user's own examples of level; both ends when they gave both."""
+    out = []
+    for verdict, title in (('liked', 'This level or better:'), ('rejected', 'Below the bar:')):
+        for note in [n for n in notes if n.get('bar') and n['verdict'] == verdict][-5:]:
+            out += [title] if title not in out else []
+            out.append(line(note))
+            if note.get('seen'):
+                out.append(f'    what carries it, as seen by the agent and not said by the user: {note["seen"]}')
+            if note.get('picture'):
+                picture = owned_picture(path, note['picture'], records.get(note['picture']))
+                out.append(f'    picture, open it: {picture}' if picture else '    its picture is missing or unverified')
+    if out:
+        out = ['THE BAR (finished work that set the level for this user):'] + out + [HOLD]
+    return out
+
+
+def card(doc, medium='any', brand='', path=Path('taste.json')):
     if doc is None:
         return NOT_ASKED
     if not doc.get('remember'):
@@ -151,12 +299,14 @@ def card(doc, medium='any', brand=''):
     out = [f'Taste card: {len(notes)} notes' + (f' for {medium}' if medium != 'any' else '') + (f', brand {brand}' if brand else '')]
     if not notes:
         out.append('Nothing here yet. Work normally and add the next real choice.')
+    out += bar(notes, path, doc.get('_pictures', {}))
+    rest = [n for n in notes if not n.get('bar')]
     repeated, mixed = tags(notes)
     for title, lines in (
-            ('Rules the user stated:', [line(n) for n in notes if n['verdict'] == 'rule']),
-            ('Chosen:', [line(n) for n in notes if n['verdict'] == 'liked']),
-            ('Rejected:', [line(n) for n in notes if n['verdict'] == 'rejected']),
-            ('Already made, do not offer again:', [line(n) for n in notes if n['verdict'] == 'used']),
+            ('Rules the user stated:', [line(n) for n in rest if n['verdict'] == 'rule']),
+            ('Chosen:', [line(n) for n in rest if n['verdict'] == 'liked']),
+            ('Rejected:', [line(n) for n in rest if n['verdict'] == 'rejected']),
+            ('Already made, do not offer again:', [line(n) for n in rest if n['verdict'] == 'used']),
             ('Repeated:', repeated), ('Contradictory:', mixed)):
         if lines:
             hidden = 0 if title.startswith('Rules') else max(0, len(lines) - SHOWN)
@@ -210,9 +360,12 @@ def main(argv=None):
     p.add_argument('--project', default='')
     p.add_argument('--tag', action='append', default=[], help='a trait that may repeat, such as "slow camera"')
     p.add_argument('--execution', action='store_true', help='rejected because it was badly made, not because of the idea')
+    p.add_argument('--bar', action='store_true', help='finished work that sets the level: liked = at least this, rejected = not this')
+    p.add_argument('--seen', default='', help='with --bar: what carries it, as you see it; never presented as the user\'s words')
+    p.add_argument('--picture', default='', help='with --bar: a still or sheet; a copy is kept in the folder bar/ beside the notes')
     p = sub.add_parser('remove')
     p.add_argument('id')
-    p = sub.add_parser('forget')
+    p = sub.add_parser('forget', allow_abbrev=False)
     p.add_argument('--yes', action='store_true', help='the user asked to delete everything')
     p = sub.add_parser('export')
     p.add_argument('out')
@@ -222,15 +375,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     path = where(args.file)
     try:
-        if args.command == 'forget':
-            if not args.yes:
-                raise TasteError('this deletes every note; run it with --yes only when the user asked for it')
-            path.unlink()
-            print(f'deleted {path}')
-            return 0
+        if args.command == 'forget' and not args.yes:
+            raise TasteError('this deletes every note; run it with --yes only when the user asked for it')
         doc = load(path)
         if args.command == 'card':
-            print(card(doc, args.medium, args.brand))
+            print(card(doc, args.medium, args.brand, path))
             if args.brand:
                 print('\n' + brand_dna(args.brand))
             return 0
@@ -250,33 +399,47 @@ def main(argv=None):
             for note in doc['notes']:
                 print(f'{note.get("id", "?")} {note["verdict"]}{" (" + note["brand"] + ")" if note.get("brand") else ""} {line(note)[2:]}')
             print(f'{len(doc["notes"])} notes, {"on" if doc.get("remember") else "off"}: {path}')
+        elif args.command == 'forget':
+            discard(path, doc)
+            print(f'deleted {path}')
         elif args.command == 'remove':
             left = [n for n in doc['notes'] if n.get('id') != args.id]
             if len(left) == len(doc['notes']):
                 raise TasteError(f'no note {args.id}')
-            doc['notes'] = left
-            save(path, doc)
+            if len(left) != len(doc['notes']) - 1:
+                raise TasteError(f'ambiguous note id {args.id}')
+            discard(path, doc, left)
             print(f'removed {args.id}')
         elif args.command == 'export':
-            notes = [n for n in doc['notes'] if not (args.without_brands and n.get('brand'))]
+            notes = [portable(n) for n in doc['notes'] if not (args.without_brands and n.get('brand'))]
             out = Path(args.out)
-            if out.exists():
+            if out.exists() or out.is_symlink():
                 raise TasteError(f'{out} exists')
-            save(out, {**doc, 'notes': notes})
+            exported = {k: v for k, v in doc.items() if k != '_pictures'}
+            save(out, {**exported, 'notes': notes}, exclusive=True)
             print(f'{len(notes)} notes: {out.resolve()}')
         elif not doc.get('remember'):
             raise TasteError('the user switched taste memory off; nothing was saved')
         elif args.command == 'add':
+            if (args.seen or args.picture) and not args.bar:
+                raise TasteError('--seen and --picture belong to --bar')
+            if args.bar and args.verdict not in ('liked', 'rejected'):
+                raise TasteError('the bar is set by finished work the user liked or rejected')
+            if args.picture and not Path(args.picture).expanduser().is_file():
+                raise TasteError(f'no picture {args.picture}')
             note, new = add(doc, {'verdict': args.verdict, 'what': args.what.strip(), 'why': args.why.strip(), 'about': args.about, 'medium': args.medium,
-                                  'brand': args.brand.strip(), 'project': args.project.strip(), 'tags': args.tag, 'execution': args.execution})
-            if new:
+                                  'brand': args.brand.strip(), 'project': args.project.strip(), 'tags': args.tag, 'execution': args.execution,
+                                  'bar': args.bar, 'seen': args.seen.strip()})
+            if new and args.picture:
+                save_with_picture(path, doc, note, Path(args.picture).expanduser())
+            elif new:
                 save(path, doc)
             print(f'{"kept" if new else "already kept"} {note["id"]}')
         elif args.command == 'import':
             other = load(Path(args.source))
             if other is None:
                 raise TasteError(f'no file {args.source}')
-            count = sum(add_dated(doc, note) for note in other['notes'])
+            count = sum(add_dated(doc, portable(note)) for note in other['notes'])
             save(path, doc)
             print(f'{count} new notes, {len(doc["notes"])} in all')
     except (TasteError, OSError) as error:
