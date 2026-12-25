@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-25
 
+- FrameCut 0.27.0: chooses the frame rate of a new film, says why in one sentence and keeps it changeable.
 - FrameCut 0.26.5: captions follow the right audio and warn about meaning changes.
 - FrameCut 0.26.4: taste memory deletes only its own pictures.
 - FrameCut 0.26.3: fixes from the post-release review.

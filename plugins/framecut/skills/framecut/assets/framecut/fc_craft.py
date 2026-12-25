@@ -10,7 +10,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from statistics import median
 
-from fc_core import FrameCutError, confined, event_start, ratio, require, span_seconds
+from fc_core import FrameCutError, confined, event_start, pace, ratio, require, span_seconds
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
 # Seconds without a change of picture, text or camera, and seconds before the first change. Working limits, not norms.
@@ -256,7 +256,7 @@ def look_at_joins(project, root, seq, shots):
     return joins, findings, [(shown[n]["out"].picture, shown[n + 1]["in"].picture, joins[n]) for n in range(len(joins))]
 
 
-BURST = 12                      # frames in which a blink is over
+BURST = 12                      # frames in which a blink is over, at 30 a second and slower
 
 
 def closed_eyes(project, root, seq, shots, python=None, timeout=600):
@@ -290,7 +290,7 @@ def closed_eyes(project, root, seq, shots, python=None, timeout=600):
     for (edge, clip), seen in zip([e for e, _ in looked], eyes([p for _, p in looked])):
         if not seen["shut"]:
             continue
-        later = next((n for n, seen in enumerate(eyes(frames(edge, clip, BURST + 1))) if seen["shut"] is False and seen["lids"] < OPEN), None)
+        later = next((n for n, seen in enumerate(eyes(frames(edge, clip, round(BURST * pace(fps)) + 1))) if seen["shut"] is False and seen["lids"] < OPEN), None)
         way = f"{'start' if edge == 'first' else 'end'} it {later} frame{'s' if later > 1 else ''} {'later' if edge == 'first' else 'earlier'}, if no word is lost" if later else "choose another moment, or lay a picture over it"
         findings.append({"code": "eyes_closed_at_cut", "clips": [clip["id"]], "edge": edge, "open_after_frames": later,
                          "message": f"{clip['id']} {'begins' if edge == 'first' else 'ends'} on closed or lowered eyes: {way}"})

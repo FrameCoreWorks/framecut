@@ -109,7 +109,7 @@ class Assembly(unittest.TestCase):
     def test_refusals_are_typed_and_name_the_shot(self):
         cases = [({'sequence': 'main', 'fps': 25, 'clips': [{'id': 'late', 'asset': 'src', 'in': 39, 'out': 41}]}, 'insufficient_handles', 'late'),
                  ({'sequence': 'main', 'fps': 25, 'clips': [{'asset': 'card', 'in': 0, 'out': 1}]}, 'invalid_input', 'still'),
-                 ({'sequence': 'main', 'clips': [{'asset': 'src', 'in': 0, 'out': 1}]}, 'invalid_input', 'fps'),
+                 ({'sequence': 'main', 'fps': 'film', 'clips': [{'asset': 'src', 'in': 0, 'out': 1}]}, 'invalid_input', 'fps'),
                  ({'sequence': 'main', 'fps': 25, 'clips': [{'asset': 'src', 'in': 0, 'out': 1, 'transition': {'seconds': 0.2}}]}, 'invalid_input', 'first shot'),
                  ({'sequence': 'main', 'fps': 25, 'clips': [{'asset': 'src', 'in': 0, 'out': 1},
                                                            {'asset': 'src', 'in': 2, 'out': 3, 'transition': {'seconds': 2}}]}, 'invalid_input', 'handles')]
@@ -147,6 +147,58 @@ class Assembly(unittest.TestCase):
         applied = subprocess.run([sys.executable, str(RUNTIME / 'framecut.py'), 'apply', str(self.root / 'project.json'), '--ops',
                                   str(self.root / 'plans/a1-ops.json'), '--base-revision', '2', '--reason', 'assembly'], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(applied.stdout)['revision'], 3)
+
+
+class AutomaticRate(unittest.TestCase):
+    """No fps in the list: the recordings decide, the plan says why, and a film that exists keeps its rate."""
+
+    def project(self, **rates):
+        def asset(name, fps):
+            return {'path': f'{name}.mp4', 'sha256': (name[0] * 64)[:64], 'kind': 'video',
+                    'probe': {'time_base': '1/90000', 'clock': {'num': 1, 'den': 90000}, 'start_pts': 0, 'duration': 100, 'has_audio': False, 'fps': fps}}
+        return {'schema_version': 1, 'id': 'rates', 'revision': 1, 'analyses': {}, 'sequences': [], 'deliverables': [],
+                'assets': {name: asset(name, fps) for name, fps in rates.items()}}
+
+    def plan(self, project, *clips, **spec):
+        return plan_assembly(project, {'sequence': 'main', 'clips': list(clips), **spec})
+
+    def test_the_recording_seen_longest_decides_and_the_other_one_is_named(self):
+        p = self.project(a='25/1', b='30000/1001')
+        plan = self.plan(p, {'asset': 'a', 'in': 0, 'out': 40}, {'asset': 'b', 'in': 0, 'out': 5})
+        self.assertEqual(plan['fps'], '25/1')
+        self.assertIn('25', plan['fps_choice']['sentence'])
+        self.assertTrue(any('29.97' in w for w in plan['warnings']))
+        self.assertEqual(self.plan(p, {'asset': 'a', 'in': 0, 'out': 5}, {'asset': 'b', 'in': 0, 'out': 40}, fps='auto')['fps'], '30000/1001')
+
+    def test_fast_graphics_and_instagram_double_the_recording(self):
+        p = self.project(a='25/1')
+        for extra in ({'motion': 'fast'}, {'place': 'instagram'}):
+            plan = self.plan(p, {'asset': 'a', 'in': 1, 'out': 3}, **extra)
+            self.assertEqual((plan['fps'], plan['duration_frames'], plan['duration_seconds']), ('50/1', 100, 2.0))
+            self.assertEqual(plan['fps_choice']['alternatives'][:1] != [], 'motion' in extra)
+
+    def test_slowed_recordings_count_with_the_pictures_they_really_show(self):
+        self.assertEqual(self.plan(self.project(a='50/1'), {'asset': 'a', 'in': 0, 'out': 5, 'speed': '1/2'})['fps'], '25/1')
+        self.assertEqual(self.plan(self.project(a='25/1'), {'asset': 'a', 'in': 0, 'out': 5, 'speed': '9/10'})['fps'], '25/1')
+        self.assertEqual(self.plan(self.project(a='25/1', b='60/1'), {'asset': 'a', 'in': 0, 'out': 2}, {'asset': 'b', 'in': 0, 'out': 40, 'speed': '1/2'})['fps'], '25/1')
+
+    def test_a_named_rate_is_taken_as_it_is(self):
+        plan = self.plan(self.project(a='25/1'), {'asset': 'a', 'in': 0, 'out': 5}, fps=60)
+        self.assertEqual(plan['fps'], '60/1')
+        self.assertNotIn('fps_choice', plan)
+
+    def test_a_film_that_exists_keeps_its_rate(self):
+        p = self.project(a='25/1', b='30/1')
+        p, _ = apply_operations(p, self.plan(p, {'asset': 'a', 'in': 0, 'out': 5})['operations'])
+        for spec in ({}, {'fps': 'auto', 'motion': 'fast'}):
+            plan = self.plan(p, {'asset': 'b', 'in': 0, 'out': 50}, replace=True, **spec)
+            self.assertEqual(plan['fps'], '25/1')
+            self.assertNotIn('fps_choice', plan)
+
+    def test_a_wrong_word_is_refused_with_the_right_ones(self):
+        for extra in ({'motion': 'quick'}, {'place': 'cinema'}, {'motion': ['fast']}):
+            with self.assertRaises(FrameCutError):
+                self.plan(self.project(a='25/1'), {'asset': 'a', 'in': 0, 'out': 5}, **extra)
 
 
 if __name__ == '__main__':

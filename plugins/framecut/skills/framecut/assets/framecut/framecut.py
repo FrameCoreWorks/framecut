@@ -361,9 +361,9 @@ def main(argv=None):
         if name == "plan-cuts":
             q.add_argument("--sequence", required=True); q.add_argument("--silences", required=True, help="analysis.json from analyze, or a JSON list of {start,end} source seconds")
             q.add_argument("--asset", help="The asset the silences belong to, when the sequence uses several")
-            q.add_argument("--pre-pad", type=int, default=3, help="Frames kept before the next word")
-            q.add_argument("--post-pad", type=int, default=6, help="Frames kept after the last sound")
-            q.add_argument("--min-cut", type=int, default=6, help="Shorter silences stay")
+            q.add_argument("--pre-pad", type=int, help="Frames kept before the next word (default 0.1 s: 3, or 6 at 60 fps)")
+            q.add_argument("--post-pad", type=int, help="Frames kept after the last sound (default 0.2 s: 6, or 12 at 60 fps)")
+            q.add_argument("--min-cut", type=int, help="Shorter silences stay (default 0.2 s: 6, or 12 at 60 fps)")
             q.add_argument("--ops-out", required=True, help="New project-relative path for the operations to review and apply")
         if name == "plan-assembly":
             q.add_argument("--spec", required=True, help="Assembly list JSON: shots by asset and source seconds, in order, with audio")
@@ -710,6 +710,8 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "sequence", "fps", "base_revision", "duration_frames", "duration_seconds", "warnings")}
+                if "fps_choice" in plan:
+                    result["fps_choice"] = {k: plan["fps_choice"][k] for k in ("sentence", "alternatives")}
                 result.update(shots=len(plan["shots"]), audio=len(plan["audio"]), dry_run=plan["dry_run"]["status"], plan=args.out, ops=args.ops_out,
                               next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --reason \"assembly\" (add --dry-run to see the impact first)")
             elif cmd == "beats":
