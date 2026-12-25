@@ -6,7 +6,7 @@ import math
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_core import FrameCutError, apply_operations, event_start, integer, ratio, require, span_seconds
+from fc_core import FrameCutError, apply_operations, event_start, integer, ratio, require, round_boundary, span_seconds
 
 
 def _frame_of(clip, rel_start, seconds, fps):
@@ -152,8 +152,8 @@ def beat_grid(path, fps=None, max_seconds=900, timeout=300, bpm=None, accents=Fa
     if fps is not None:
         rate_fps = Fraction(str(fps)) if not isinstance(fps, Fraction) else fps
         result["fps"] = str(rate_fps)
-        result["beat_frames"] = [int(round(Fraction(str(b)) * rate_fps)) for b in beats]
-        result["bar_frames"] = [int(round(Fraction(str(b["start"])) * rate_fps)) for b in song["bars"]]
+        result["beat_frames"] = [round_boundary(Fraction(str(b)) * rate_fps) for b in beats]
+        result["bar_frames"] = [round_boundary(Fraction(str(b["start"])) * rate_fps) for b in song["bars"]]
     return result
 
 
