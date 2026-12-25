@@ -15,5 +15,8 @@ python3 taste.py list                                              # remove t3, 
 - **It removes and tilts, it does not write the ideas.** The user's words now, the [passport](../../references/passport-and-team.md) and the brand come first. Leave out what was rejected for a reason that still holds and what was already made; keep one direction the card would not predict.
 - **Say in a few words what you used** ("no zoom on every beat, as you asked last time"), so the user can correct it.
 - **A note with `--brand` shows only for that brand.** Taste stays out of briefs, client files and handoffs unless the user asks.
+- Each `--bar --picture` keeps a separate local copy in `bar/` beside the selected profile. Only attach a still the user wants to keep. The original stays where it is.
+- `remove t3` deletes a verified copy after its last note goes away. Use `forget --yes` only when the user asks to delete that profile and its verified copies. If a warning appears, tell the user that pictures may remain. Old copies such as `bar/t1.png`, moved or changed files and links need manual review. Never clear the directory.
+- `export` and `import` transfer notes without picture names or local ownership records. Use `export out.json --without-brands` to omit client notes. Nothing synchronizes by itself.
 - A cloud computer is deleted after the session: keep the file in a private folder the user names (`--file` or `FRAMECORE_TASTE`) or give them the `export`. Never in a public repository.
 - Skip it for an exact edit or a finished concept, and when Studio sent the task: Studio has read it.
