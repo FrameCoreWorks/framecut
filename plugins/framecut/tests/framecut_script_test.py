@@ -3,6 +3,7 @@
 Methods adapted from a review of MoneyPrinterTurbo (MIT): the script is the authority on spelling, speech recognition on timing,
 and every guess is reported, never hidden."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -177,6 +178,22 @@ class Glyphs(unittest.TestCase):
         font = ImageFont.truetype(path, 40)
         self.assertEqual(missing_glyphs(font, 'Zażółć gęślą jaźń ĄĆĘŁŃÓŚŹŻ'), [])
         self.assertEqual(missing_glyphs(font, 'zażółć 漢'), ['漢'])
+
+
+class BundledFont(unittest.TestCase):
+    def test_the_bundled_bold_face_is_burned_in_without_an_installed_font(self):
+        from fc_captions import CAPTION_FONT, ass_document, ass_filter
+        seq = {'fps': {'num': 30, 'den': 1}, 'duration': 30, 'clips': [], 'captions': {'enabled': False, 'font': CAPTION_FONT},
+               'texts': [{'id': 't', 'text': 'Zażółć gęślą', 'at': 0, 'start': 0, 'duration': 30, 'position': 'bottom', 'size': .031}]}
+        document, layout = ass_document({'analyses': {}, 'assets': {}}, seq, {'width': 360, 'height': 640}, {'groups': [], 'language': 'pl'})
+        self.assertIn('text_small_for_phone', [w['code'] for w in layout])
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'captions.ass').write_text(document, encoding='utf-8')
+            (Path(tmp) / 'none.conf').write_text(f'<?xml version="1.0"?><fontconfig><cachedir>{tmp}/cache</cachedir></fontconfig>')
+            log = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'color=gray:s=360x640:d=0.2', '-vf', ass_filter(tmp),
+                                  '-f', 'null', '-'], cwd=tmp, capture_output=True, text=True,
+                                 env={**os.environ, 'FONTCONFIG_FILE': f'{tmp}/none.conf'}).stderr
+        self.assertRegex(log, r'fontselect: \(Inter, 700, 0\) -> Inter-?Bold')
 
 
 class FontWarning(unittest.TestCase):

@@ -57,7 +57,8 @@ class Assembly(unittest.TestCase):
             hand.append({'id': s['id'], 'asset': 'src', 'duration': frames, 'source_in': pts, 'gain_db': s['gain_db'], 'start': position})
             position += frames
         self.assertEqual(plan['operations'], [{'op': 'add_sequence', 'value': {'id': 'main', 'fps': {'num': 25, 'den': 1},
-                                                                            'duration': position, 'clips': hand}}])
+                                                                            'duration': position, 'clips': hand,
+                                                                            'captions': {'enabled': False, 'font': 'Inter'}}}])
         self.assertEqual(plan['dry_run']['status'], 'PASS')
         self.assertEqual(plan['base_revision'], self.p['revision'])
         self.assertTrue(all(abs(r['out_error_frames']) <= 0.5 for r in plan['shots']))
