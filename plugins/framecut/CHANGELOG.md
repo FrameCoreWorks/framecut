@@ -9,12 +9,8 @@ Trigger: a fresh-install test. One short talking clip took 18 minutes in FrameCu
 - Small lower text on a phone film is reported (`text_small_for_phone`) with the size that reads on a phone.
 - Subtitles for someone else's copy go out twice: the clean film with an SRT, and a film with them burned in.
 - Secret numbers, codes and faces get a solid cover instead of a blur.
-
-## 0.27.1 (2026-12-25)
-
-Trigger: a fresh-install test in which FrameCut did not start for ordinary requests such as "hide the numbers in this recording".
-
 - FrameCut starts for small everyday edits too: cutting the start, hiding something on screen, choosing the voice track, adding subtitles. On a working copy the new skill description was loaded for 4 of 4 such requests (one run each, Claude Sonnet, Claude Code on Linux), against 0 of 4 before.
+- One repeat of the same talking-clip request with this version: 13 minutes of work instead of 18, one finished file, captions in Inter and readable at phone size. One run each, Claude Sonnet on Linux; sound not heard by a person.
 
 ## 0.27.0 (2026-12-25)
 
