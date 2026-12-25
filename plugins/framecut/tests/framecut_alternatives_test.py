@@ -45,6 +45,21 @@ class Compare(unittest.TestCase):
         r = self.pair([{"source_in": 5000 + n * 200, "duration": 50} for n in range(8)])
         self.assertEqual((r["verdict"], r["shared_footage"]), ("different_film", 0.0))
 
+    def test_only_unmuted_music_counts_and_identical_files_can_have_different_ids(self):
+        p = films(one=A, two=A)
+        p["assets"]["copy"] = dict(p["assets"]["song"])
+        first, second = p["sequences"]
+        first["audio"] = [{"asset": "song", "bus": "music"}]
+        def same():
+            return compare_edits(p, ["one", "two"])["pairs"][0]["same_music"]
+        for bus in ("dialogue", "sfx", None):
+            second["audio"] = [{"asset": "song", "bus": bus}]
+            self.assertFalse(same())
+        second["audio"] = [{"asset": "copy", "bus": "music"}]
+        self.assertTrue(same())
+        second["audio"][0].update(asset="song", mute=True)
+        self.assertFalse(same())
+
     def test_needs_two_known_sequences(self):
         for names in (["one"], ["one", "nope"], ["one", "one"]):
             with self.assertRaises(FrameCutError):

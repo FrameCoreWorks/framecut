@@ -37,6 +37,8 @@ def compare_edits(project, names):
     require(len(names) >= 2 and len(set(names)) == len(names), "Name two or more different sequences")
     require(all(n in known for n in names), "Unknown sequence")
     cuts = {n: _shots(project, known[n]) for n in names}
+    music = {n: {project["assets"][e["asset"]]["sha256"] for e in known[n].get("audio", [])
+                 if e.get("bus") == "music" and not e.get("mute")} for n in names}
     films, pairs = [], []
     for n in names:
         seq, shots = known[n], cuts[n]
@@ -56,7 +58,7 @@ def compare_edits(project, names):
             opening, ending = _common(a[0], b[0]) > .2, _common(a[-1], b[-1]) > .2
             verdict = "different_film" if share < SAME else "another_order" if order is not None and order < ORDER else "same_film"
             pairs.append({"sequences": [one, two], "verdict": verdict, "shared_footage": round(share, 2), "shared_order": order, "same_opening": opening, "same_ending": ending,
-                          "same_music": bool({e["asset"] for e in known[one].get("audio", [])} & {e["asset"] for e in known[two].get("audio", [])})})
+                          "same_music": bool(music[one] & music[two])})
     alike = [p for p in pairs if p["verdict"] == "same_film" or (p["same_opening"] and p["same_ending"])]
     return {"status": "too_alike" if alike else "different", "films": films, "pairs": pairs,
             "review": "Measured on source footage and order, not on meaning. Two films with the same shots in the same order, or with the same first and last shot, are one idea with changes: "
