@@ -164,6 +164,63 @@ class Contract(unittest.TestCase):
         self.assertEqual(result['words'][0]['start'],24)
         self.assertEqual(result['words'][0]['clip'],'voice')
 
+    def test_caption_selection_and_language_follow_the_current_dialogue(self):
+        p, seq = self.p, self.p['sequences'][0]
+        for asset, language in [('camera', 'en'), ('mic', 'PL_pl')]:
+            p['assets'][asset] = {'probe': {'time_base': '1/1000', 'start_pts': 0, 'has_audio': True}}
+            p['analyses'][asset] = {'language': language, 'words': [{'id': 'w', 'text': asset, 'start': .4, 'end': .8}]}
+        seq['clips'] = [{'id': 'pic', 'asset': 'camera', 'start': 0, 'duration': 30, 'mute': True}]
+        seq['audio'] = [{'id': 'voice', 'asset': 'mic', 'anchor': {'clip': 'pic', 'offset': 6}, 'duration': 24,
+                         'speed': {'num': 2, 'den': 1}},
+                        {'id': 'song', 'asset': 'camera', 'start': 0, 'duration': 60, 'bus': 'music'},
+                        {'id': 'fx', 'asset': 'camera', 'start': 0, 'duration': 60, 'bus': 'sfx'}]
+        def captions():
+            return project_captions(p, seq)
+        self.assertEqual([(w['clip'], w['start'], w['end']) for w in captions()['words']], [('voice', 12, 18)])
+        self.assertEqual(sidecars(captions())['qa']['rules']['max_cps'], 17)
+        seq['clips'][0]['mute'] = False
+        p['assets']['camera']['probe']['has_audio'] = False
+        self.assertEqual([w['clip'] for w in captions()['words']], ['voice'])
+        p['assets']['camera']['probe']['has_audio'] = True
+        seq['clips'][0]['mute'] = True
+        seq['audio'][0]['mute'] = True
+        self.assertEqual(captions()['words'], [])
+        seq['audio'][0]['mute'] = False
+        seq['clips'].append({'id': 'extra', 'asset': 'camera', 'start': 30, 'duration': 30})
+        self.assertEqual([w['clip'] for w in captions()['words']], ['voice', 'extra'])
+        mixed = sidecars(captions())['qa']
+        self.assertIsNone(mixed['rules']['max_cps'])
+        self.assertIn('Unknown', mixed['warnings'][0])
+        seq['captions'] = {'sources': ['pic']}
+        self.assertEqual([w['clip'] for w in captions()['words']], ['pic'])
+        self.assertEqual(sidecars(captions())['qa']['rules']['max_cps'], 20)
+        p['brief'] = {'language': 'en-US', 'caption_language': 'pl-PL'}
+        self.assertEqual(sidecars(captions())['qa']['rules']['max_cps'], 17)
+        seq['captions']['sources'] = []
+        self.assertEqual(captions()['words'], [])
+
+    def test_caption_changes_compare_the_same_cue_with_its_verbatim_words(self):
+        p, seq = self.p, self.p['sequences'][0]
+        p['assets']['a'] = {'probe': {'time_base': '1/1000', 'start_pts': 0}}
+        seq['clips'] = [{'id': 'c', 'asset': 'a', 'start': 0, 'duration': 60}]
+        word = {'id': 'w', 'start': 0, 'end': 2}
+        p['analyses']['a'] = {'words': [word], 'language': 'pl'}
+        for original, shown, number, dropped in [
+            ('Niebo, 5,0 zł', 'Niebo! 5.0 zł', False, False),
+            ('Niebo', 'Chmury', False, False),
+            ('„NIE”, nie!', 'Nie!', False, True),
+            ('−15', '15', True, False),
+            ('10 i 20', '20 i 10', True, False),
+            ('10 i 10', '10', True, False),
+            ('Nie ma 100', 'Niech ma 1000', True, True),
+        ]:
+            with self.subTest(original=original, shown=shown):
+                word.update(text=shown, verbatim=original)
+                warnings = sidecars(project_captions(p, seq))['qa']['warnings']
+                self.assertEqual(len(warnings), int(number) + int(dropped), warnings)
+                self.assertEqual(any('number' in w for w in warnings), number)
+                self.assertEqual(any('dropped' in w and 'nie' in w for w in warnings), dropped)
+
     def test_half_source_tick_quantization_is_not_a_clipped_word(self):
         p=self.p;p['assets']['a']={'probe':{'time_base':'1/15360','start_pts':0}}
         p['analyses']['a']={'words':[{'id':'w','text':'word','start':3.28,'end':3.5}]}
@@ -215,6 +272,104 @@ class Media(unittest.TestCase):
         self.p['authorization']='Authorized synthetic test render'
 
     def tearDown(self): self.tmp.cleanup()
+
+    def test_camera_plan_follows_recorder_without_pinning_sources(self):
+        from fc_assembly import plan_assembly
+        from fc_sync import plan_cameras
+        p = self.p
+        ffmpeg(['-i', str(self.root/'source.mp4'), '-vn', str(self.root/'rec.wav')])
+        p['assets']['rec'] = ingest(self.root, 'rec.wav', 'rec')
+        for asset, text in [('a', 'Camera'), ('rec', 'Recorder')]:
+            p['analyses'][asset] = transcript_import(p['assets'][asset], {
+                'segments': [{'text': text, 'start': .2, 'end': .6}]})
+        sync = {'schema': 'framecut-sync/1', 'reference': 'a', 'sources': {k: v['sha256'] for k, v in p['assets'].items()},
+                'recordings': {'rec': {'found': True, 'offset': 0, 'drift': 0}}}
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                p['sequences'][0]['captions'] = {'enabled': enabled}
+                planned, _ = apply_operations(p, plan_cameras(p, 'main', sync, {}, 'rec')['operations'])
+                seq = planned['sequences'][0]
+                self.assertNotIn('sources', seq['captions'])
+                self.assertEqual([w['text'] for w in project_captions(planned, seq)['words']], ['Recorder'])
+                rebuild = plan_assembly(planned, {'sequence': 'main', 'replace': True, 'clips': [{'asset': 'a', 'in': 0, 'out': 2}]})
+                rebuilt, _ = apply_operations(planned, rebuild['operations'])
+                self.assertEqual([w['text'] for w in project_captions(rebuilt, rebuilt['sequences'][0])['words']], ['Camera'])
+
+    def test_selected_audio_keeps_its_start_on_the_picture_clock(self):
+        import wave
+        from unittest.mock import patch
+        from fc_media import transcribe
+
+        # Only the recogniser is simulated. Place the word 100 ms into the tone it receives.
+        def worker(argv, *args, **kwargs):
+            if 'asr-worker' not in argv:
+                return run(argv, *args, **kwargs)
+            with wave.open(argv[argv.index('asr-worker') + 1]) as wav:
+                samples = memoryview(wav.readframes(wav.getnframes())).cast('h')
+                onset = next((i for i, x in enumerate(samples) if abs(x) > 100), None)
+                self.assertIsNotNone(onset, 'the silent microphone reached the recogniser')
+                start = round(onset / wav.getframerate(), 2)
+            return json.dumps({'timing': 'asr_word', 'language': 'pl',
+                               'words': [{'text': 'Głos', 'start': start + .1, 'end': start + .4}]}), ''
+
+        model = self.root/'test.bin'
+        model.write_bytes(b'test')
+        for index in (1, 2):
+            with self.subTest(index=index):
+                name = f'tracks{index}.mov'
+                ffmpeg(['-f', 'lavfi', '-i', 'color=s=160x90:r=25:d=3',
+                        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=3',
+                        '-itsoffset', '1', '-f', 'lavfi', '-i', 'sine=d=2:r=48000',
+                        '-map', '0:v', '-map', f'{3-index}:a', '-map', f'{index}:a',
+                        '-c:v', 'libx264', '-c:a', 'pcm_s16le', str(self.root/name)])
+                self.assertEqual(probe(self.root/name)['audio_index'], 1)
+                asset = self.p['assets']['a'] = ingest(self.root, name, 'a', audio_index=index)
+                with patch('fc_media.run', worker):
+                    self.p['analyses']['a'] = transcribe(self.root, asset, sys.executable, model, 'pl', word_times=True)
+                seq = sequence({'num': 25, 'den': 1})
+                seq['clips'] = [{'id': 'c', 'asset': 'a', 'start': 0, 'duration': 60}]
+                word, = project_captions(self.p, seq)['words']
+                self.assertEqual((word['start'], word['end']), (28, 35))
+                if index == 2:
+                    export = export_edit(self.p, self.root, 'main', 'handoff')
+                    self.assertTrue(any('audio stream 2' in issue for issue in export['losses']))
+                with self.assertRaises(FrameCutError):
+                    ingest(self.root, name, 'invalid', audio_index=0)  # picture stream
+
+    def test_a_gap_before_a_word_survives_import_and_playback(self):
+        from fc_media import fit_recogniser_words
+        from fc_render import Cache, soundtrack
+        from fc_shots import sound_levels
+        ffmpeg(['-f', 'lavfi', '-i', 'color=s=160x90:r=30:d=3', '-f', 'lavfi', '-i',
+                "aevalsrc='if(between(t,1.5,1.9),0.25*sin(2*PI*440*t),0)':s=48000:d=3",
+                '-af', "aselect='not(between(t,0.4,0.9))'", '-c:a', 'pcm_s16le', str(self.root/'gap.mkv')])
+        asset = self.p['assets']['a'] = ingest(self.root, 'gap.mkv', 'a')
+        data = {'timing': 'asr_word', 'words': [{'text': 'tak', 'start': 1.55, 'end': 1.85}]}
+        fitted = fit_recogniser_words(self.root/'gap.mkv', asset, data)
+        self.assertEqual(fitted['words'], data['words'])
+        seq = self.p['sequences'][0]
+        mix = soundtrack(self.root, self.p, seq, {}, Cache(self.root, 'gap', {}, 60))
+        levels = sound_levels(mix, 0, 2, run)
+        self.assertAlmostEqual(next(i for i, db in enumerate(levels) if db > -40) * .02, 1.5, delta=.04)
+
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
+    def test_fast_polish_and_meaning_warnings_allow_a_final(self):
+        self.p['sequences'][0].update(texts=[], captions={'enabled': True, 'corrections': {'a:s': 'Zapłać teraz 1000 zł'}})
+        self.p['analyses']['a'] = transcript_import(self.p['assets']['a'], {
+            'language': 'pl-PL', 'segments': [{'id': 's', 'text': 'Nie zapłać teraz 100 zł', 'start': .5, 'end': 1.5}]})
+        self.p = commit_revision(self.root/'project.json', self.p, 1, 'import')
+        result = render(self.p, self.root, 'wide', 'polish', mode='final', max_disk_mb=128)
+        qa = read_json(self.root/'polish/caption-qa.json')
+        self.assertEqual((qa['status'], qa['rules']['language'], qa['rules']['max_cps']), ('PASS', 'pl', 17))
+        self.assertIn('20.0 characters per second', qa['warnings'][0])
+        self.assertEqual(len(qa['warnings']), 3)
+        self.assertTrue(all('cue 1 (00:00:00,500)' in w for w in qa['warnings']))
+        self.assertTrue(any('100' in w and '1000' in w and 'number' in w for w in qa['warnings']))
+        self.assertTrue(any('nie' in w and 'dropped' in w for w in qa['warnings']))
+        for report in (result, read_json(self.root/'polish/receipt.json')):
+            self.assertIn(qa['warnings'][0], [w.get('message') for w in report['warnings']])
+        self.assertIn('Zapłać teraz 1000 zł', (self.root/'polish/captions.srt').read_text())
+        self.assertEqual(self.p['analyses']['a']['segments'][0]['text'], 'Nie zapłać teraz 100 zł')
 
     def motion_fixture(self):
         seq=self.p['sequences'][0];seq['duration']=90;seq['clips'][0]['duration']=90

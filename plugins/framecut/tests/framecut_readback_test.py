@@ -216,6 +216,18 @@ class Readback(unittest.TestCase):
         self.assertIn('sound', self.told('b'))
         self.assertEqual(self.result['not_taken'], [])
 
+    def test_detached_sound_only_remaps_an_explicit_caption_selection(self):
+        from fc_captions import project_captions
+        for style in ({'enabled': True}, {'sources': ['b']}, {'sources': []}):
+            project = self.film(captions=style)
+            xml = self.sent(project)
+            for _, item in items(xml, 'audio', 'b'):
+                trim(item, tail=3)
+            self.back(project, xml)
+            self.assertEqual('sources' in self.seq['captions'], 'sources' in style)
+            expected = ['a', 'b-sound'] if 'sources' not in style else ['b-sound'] if style['sources'] else []
+            self.assertEqual([w['clip'] for w in project_captions(self.after, self.seq)['words']], expected)
+
     def test_fades_from_and_to_nothing(self):
         project = self.film()
         xml = self.sent(project)

@@ -609,6 +609,7 @@ LARGE_WAV = ("-rf64", "auto")    # a plain WAV ends at 4 GB: about three hours o
 
 def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
     """The mix at its delivery loudness, or one `bus` of it at the same gain, before any limiter: the parts of a master."""
+    from fc_audio import audio_window, gain_expression, varispeed
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
@@ -631,7 +632,6 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
         for e in heard:
             asset = project["assets"][e["asset"]]
             if e.get("speed_curve"):
-                from fc_audio import varispeed
                 path = varispeed(root, asset, e, fps, cache)
                 asset = {"path": str(path.relative_to(Path(root).resolve())), "probe": probe(path)}
                 e = copy.deepcopy(e)
@@ -650,14 +650,8 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
             duration = Fraction(e["duration"]) / fps
             n = round_boundary(duration * 48000)
             start_samples = round_boundary(Fraction(event_start(e, seq)) / fps * 48000)
-            filters = [*onto_clock, f"atrim=start={decimal(start_seconds)}:duration={decimal(length)}", "asetpts=PTS-STARTPTS"]
-            filters += [*tempo_filters(speed), "aresample=48000", "aformat=channel_layouts=stereo"]
-            audio_stream = next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"])
-            offset = max(Fraction(0), Fraction(audio_stream.get("start_time", "0")) - start_seconds) / speed
-            if offset:
-                filters.append(f"adelay={round_boundary(offset*48000)}S:all=1")
+            filters = [*onto_clock, *audio_window(start_seconds, length, 48000), *tempo_filters(speed), "aformat=channel_layouts=stereo"]
             filters += [f"apad=whole_len={n}", f"atrim=end_sample={n}", f"volume={e.get('gain_db',0)}dB"]
-            from fc_audio import gain_expression
             from fc_effects import audio_filters
             gain = gain_expression(e, fps)
             if gain:
@@ -1100,7 +1094,12 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             if checks["loudnorm_mode"] == "dynamic":
                 plan["warnings"].append({"code": "loudness_dynamic", "message": "loudnorm fell back to dynamic compression to reach the target; "
                                          "lower the mix peaks or the music, then render again to keep the dynamics"})
-            subtitles = sidecars(plan["captions"], project.get("brief", {}).get("language", "en"))
+            subtitles = sidecars(plan["captions"])
+            qa = subtitles["qa"]
+            issues = qa.get("errors", []) + qa.get("warnings", [])
+            for message in issues[:3]:
+                plan["warnings"].append({"code": "caption_qa", "status": qa["status"], "message": message,
+                                         "total": len(issues), "details": "caption-qa.json"})
             for ext in ("srt", "vtt"):
                 (work / f"captions.{ext}").write_text(subtitles[ext], encoding="utf-8")
             atomic_json(work / "caption-qa.json", subtitles["qa"])
