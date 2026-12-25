@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = next(p for p in (ROOT / 'skills/framecut/assets/framecut/frame_rate.py',
                           ROOT / 'plugins/framemotion/skills/framemotion/assets/motion-sync/frame_rate.py') if p.is_file())
 sys.path.insert(0, str(SCRIPT.parent))
-from frame_rate import choose, probe, rate, shown  # noqa: E402
+from frame_rate import choose, probe, rate, recorded_rate, shown  # noqa: E402
 
 CASES = [   # what is made, the rate, what the sentence must name
     ({}, '30', 'stand'),
@@ -49,6 +49,14 @@ CASES = [   # what is made, the rate, what the sentence must name
 
 
 class FrameRate(unittest.TestCase):
+    def test_a_recording_that_slowed_down_keeps_the_rate_it_was_set_to(self):
+        for average, nominal, wanted in ((27, 30, 30), (25, 25, 25), (24, 30, 24), (30, 120, 30), (Fraction(2987, 100), 30, 30)):
+            self.assertEqual(recorded_rate(Fraction(average), Fraction(nominal)), wanted, (average, nominal))
+
+    def test_a_60_fps_recording_may_run_at_30(self):
+        self.assertEqual([a['fps'] for a in choose(footage=[(60, 10)])['alternatives']], ['30'])
+        self.assertEqual(choose(footage=[(50, 10)], place='instagram')['alternatives'], [])
+
     def test_every_kind_of_film_gets_its_rate_and_a_reason(self):
         for given, fps, word in CASES:
             with self.subTest(given):

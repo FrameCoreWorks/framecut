@@ -70,6 +70,11 @@ def camera_rate(fps):
     return near if abs(near - fps) <= Fraction(1, 20) else min(WHOLE, key=lambda s: abs(s - fps))
 
 
+def recorded_rate(average, nominal):
+    """The rate a recording was made at. A phone that slowed down in low light averages 27 but was set to 30."""
+    return nominal if nominal in (*NTSC, *WHOLE) and Fraction(82, 100) * nominal < average < nominal else average
+
+
 def film_rate(source):
     """A usual film rate on which a recording falls evenly: its own, or a multiple or a part of it."""
     while source > 61:
@@ -173,7 +178,8 @@ def choose(motion="calm", footage=(), place="web", delivery=None, keep=None, wan
     if not keep and not delivery:
         if camera:
             options = [(camera, "half the rendering, graphics move in larger steps")] if fps == double else \
-                [(double, "smoother graphics over the same recording, twice the rendering")] if double else []
+                [(double, "smoother graphics over the same recording, twice the rendering")] if double else \
+                [(camera / 2, "half the rendering, every second recorded picture")] if camera > 47 and motion != "fast" else []
         elif family == 25:
             options = [(Fraction(50), "smoother fast moves, still even with 25 fps material"), (Fraction(25), "half the rendering, larger steps in fast moves")]
         elif motion == "fast":
@@ -197,8 +203,9 @@ def probe(path):
     if not stream or stream.get("avg_frame_rate") in (None, "0/0"):
         raise ValueError(f"no moving picture in {path}")
     average, nominal = rate(stream["avg_frame_rate"]), stream.get("r_frame_rate")
-    varies = nominal not in (None, "0/0") and abs(Fraction(nominal) / average - 1) > Fraction(1, 200)
-    return average, float(stream.get("duration") or data.get("format", {}).get("duration") or 0), varies
+    nominal = average if nominal in (None, "0/0") else Fraction(nominal)
+    varies = abs(nominal / average - 1) > Fraction(1, 200)
+    return recorded_rate(average, nominal), float(stream.get("duration") or data.get("format", {}).get("duration") or 0), varies
 
 
 def main(argv=None):

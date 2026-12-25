@@ -182,6 +182,11 @@ class AutomaticRate(unittest.TestCase):
         self.assertEqual(self.plan(self.project(a='25/1'), {'asset': 'a', 'in': 0, 'out': 5, 'speed': '9/10'})['fps'], '25/1')
         self.assertEqual(self.plan(self.project(a='25/1', b='60/1'), {'asset': 'a', 'in': 0, 'out': 2}, {'asset': 'b', 'in': 0, 'out': 40, 'speed': '1/2'})['fps'], '25/1')
 
+    def test_a_phone_that_slowed_down_counts_as_what_it_was_set_to(self):
+        p = self.project(a='27/1', b='90000/1')
+        p['assets']['a']['probe']['nominal_fps'] = '30/1'
+        self.assertEqual(self.plan(p, {'asset': 'a', 'in': 0, 'out': 5}, {'asset': 'b', 'in': 0, 'out': 50})['fps'], '30/1')
+
     def test_a_named_rate_is_taken_as_it_is(self):
         plan = self.plan(self.project(a='25/1'), {'asset': 'a', 'in': 0, 'out': 5}, fps=60)
         self.assertEqual(plan['fps'], '60/1')
@@ -196,7 +201,7 @@ class AutomaticRate(unittest.TestCase):
             self.assertNotIn('fps_choice', plan)
 
     def test_a_wrong_word_is_refused_with_the_right_ones(self):
-        for extra in ({'motion': 'quick'}, {'place': 'cinema'}, {'motion': ['fast']}):
+        for extra in ({'motion': 'quick'}, {'place': 'cinema'}, {'motion': ['fast']}, {'place': ['tv']}, {'place': None}):
             with self.assertRaises(FrameCutError):
                 self.plan(self.project(a='25/1'), {'asset': 'a', 'in': 0, 'out': 5}, **extra)
 

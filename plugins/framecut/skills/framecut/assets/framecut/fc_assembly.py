@@ -226,22 +226,26 @@ def _audio(project, item, index, clips, duration, fps, warnings):
 
 def _automatic_rate(project, spec, items):
     """The film's rate out of the recordings it is cut from: the one seen longest at normal speed decides."""
-    from frame_rate import NTSC, WHOLE, camera_rate, choose
+    from frame_rate import NTSC, WHOLE, camera_rate, choose, recorded_rate
     footage = []
     for index, (_, listed) in enumerate(items, 1):
         for item, _ in _by_lines(project, listed, f"shot {index}", []):
             asset = project["assets"].get(item.get("asset")) if isinstance(item, dict) and isinstance(item.get("asset"), str) else None
-            if not asset or asset["kind"] != "video" or not re.fullmatch(r"[1-9]\d*/[1-9]\d*", str(asset["probe"].get("fps"))):
+            if not asset or asset["kind"] != "video":
                 continue
+            average, nominal = (Fraction(v) if re.fullmatch(r"[1-9]\d{0,8}/[1-9]\d{0,8}", v) else Fraction(0)
+                                for v in (str(asset["probe"].get(k)) for k in ("fps", "nominal_fps")))
+            if not 1 <= average <= 1000:
+                continue                                    # a file that does not know its own rate decides nothing
             try:
                 speed = _rate(item.get("speed", 1), "speed", Fraction(0), Fraction(4))
                 seconds = (_seconds(item["out"], "out") - _seconds(item["in"], "in")) / speed if "in" in item and "out" in item else Fraction(1)
             except FrameCutError:
                 continue                                    # the shot itself is refused with its name further on
-            own = camera_rate(Fraction(asset["probe"]["fps"]))
+            own = camera_rate(recorded_rate(average, nominal))
             slowed = own * speed                            # 50 at half speed shows 25 new pictures a second
             footage.append((slowed if speed < 1 and slowed in (*WHOLE, *NTSC) else own, max(0, float(seconds)) * (1 if speed == 1 else 0.001)))
-    motion, place = spec.get("motion", "calm"), spec.get("place", "web")
+    motion, place = (str(spec.get(k, default)) for k, default in (("motion", "calm"), ("place", "web")))
     try:
         return choose(motion, footage, place)
     except ValueError as error:
