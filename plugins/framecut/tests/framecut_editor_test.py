@@ -73,6 +73,18 @@ class Contracts(unittest.TestCase):
         self.assertEqual(plan['removed_frames'], 105)
         self.assertEqual(p['sequences'][0]['duration'], 300)
 
+    def test_silence_pads_last_the_same_time_at_every_rate(self):
+        def cut(fps, **pads):
+            p = synthetic()
+            p['sequences'][0].update(fps={'num': fps, 'den': 1}, duration=10 * fps)
+            p['sequences'][0]['clips'][0]['duration'] = 10 * fps
+            plan = plan_silence_cuts(p, 'main', [{'start': 2.0, 'end': 4.0}, {'start': 6.0, 'end': 6.45}], **pads)
+            return [(c['start'] / fps, c['end'] / fps) for c in plan['cuts']], plan['pads']
+        self.assertEqual(cut(30)[0], cut(60)[0])
+        self.assertEqual(cut(25)[1], {'pre_pad_frames': 3, 'post_pad_frames': 6, 'min_cut_frames': 6})
+        self.assertEqual(cut(60)[1], {'pre_pad_frames': 6, 'post_pad_frames': 12, 'min_cut_frames': 12})
+        self.assertEqual(cut(60, pre_pad=3, post_pad=0)[1], {'pre_pad_frames': 3, 'post_pad_frames': 0, 'min_cut_frames': 12})
+
     def test_silence_plan_never_cuts_a_timed_word(self):
         p = synthetic()
         p['analyses']['a'] = {'words': [{'text': 'tak', 'start': 3.0, 'end': 3.3}]}

@@ -6,7 +6,7 @@ import math
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_core import FrameCutError, apply_operations, event_start, integer, ratio, require, round_boundary, span_seconds
+from fc_core import FrameCutError, apply_operations, event_start, integer, pace, ratio, require, round_boundary, span_seconds
 
 
 def _frame_of(clip, rel_start, seconds, fps):
@@ -14,7 +14,7 @@ def _frame_of(clip, rel_start, seconds, fps):
     return clip["start"] + (Fraction(str(seconds)) - rel_start) / speed * fps
 
 
-def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=3, post_pad=6, min_cut=6):
+def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=None, post_pad=None, min_cut=None):
     """Turn detected silences (source seconds from the asset's start) into split/remove operations with speech pads.
 
     post_pad keeps frames after the last sound (its decay); pre_pad keeps frames before the next word (its attack).
@@ -22,6 +22,8 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=3, 
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     fps = ratio(seq["fps"])
+    pre_pad, post_pad, min_cut = (round_boundary(frames * pace(fps)) if given is None else given
+                                  for given, frames in ((pre_pad, 3), (post_pad, 6), (min_cut, 6)))
     for value, name in ((pre_pad, "pre pad"), (post_pad, "post pad")):
         integer(value, name, 0, 120)
     integer(min_cut, "minimum cut", 1, 100000)

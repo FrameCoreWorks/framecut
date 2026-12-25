@@ -17,7 +17,7 @@ from package import ROOT, PLUGIN, build, source_files
 
 # Shared byte for byte with Creative Studio (skills/creative-music-video-director/references/music-video-editing.md),
 # whose knowledge_wiring_test pins the same hash: change both copies and both pins in the same release.
-MUSIC_VIDEO_EDITING_SHA = 'a6173ed5da81024871194ae22a76130cc6314c7113f8209b7cbc9fc11333ec1d'
+MUSIC_VIDEO_EDITING_SHA = 'c758eb58789e2412e1edf80c1f2a99d1e57412f02f2fe66836ca0fad07c1d092'
 CONTRACT_SHA = 'e7cc0f4e612395768e8c8c6cf2a033a555bc69b4c8ea5ca45c4db019a342897a'
 STUDIO_SKILLS = ('opencut-video-studio', 'caption-studio', 'hyperframes-workflow', 'remotion-video-production')
 FAST = ('captions_test.py', 'welcome_test.py', 'edit_export_test.py', 'framecut_editor_test.py', 'framecut_pixel_test.py')

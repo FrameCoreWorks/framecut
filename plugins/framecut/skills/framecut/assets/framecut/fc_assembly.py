@@ -13,10 +13,10 @@ import copy
 import re
 from fractions import Fraction
 
-from fc_core import apply_operations, identifier, keys, number, ratio, require, round_boundary
+from fc_core import FrameCutError, apply_operations, identifier, keys, number, ratio, require, round_boundary
 from fc_time import fraction_data
 
-SPEC_FIELDS = ("sequence", "fps", "replace", "background", "music", "intro", "clips", "outro", "audio", "deliverable")
+SPEC_FIELDS = ("sequence", "fps", "motion", "place", "replace", "background", "music", "intro", "clips", "outro", "audio", "deliverable")
 CLIP_FIELDS = ("id", "asset", "in", "out", "seconds", "speed", "gain_db", "mute", "fit", "crop", "transition",
                "picture_fade_in", "picture_fade_out", "fade", "note")
 MUSIC_CLIP_FIELDS = ("bars", "beats", "until", "hit")
@@ -224,24 +224,55 @@ def _audio(project, item, index, clips, duration, fps, warnings):
     return event, row
 
 
+def _automatic_rate(project, spec, items):
+    """The film's rate out of the recordings it is cut from: the one seen longest at normal speed decides."""
+    from frame_rate import NTSC, WHOLE, camera_rate, choose, recorded_rate
+    footage = []
+    for index, (_, listed) in enumerate(items, 1):
+        for item, _ in _by_lines(project, listed, f"shot {index}", []):
+            asset = project["assets"].get(item.get("asset")) if isinstance(item, dict) and isinstance(item.get("asset"), str) else None
+            if not asset or asset["kind"] != "video":
+                continue
+            average, nominal = (Fraction(v) if re.fullmatch(r"[1-9]\d{0,8}/[1-9]\d{0,8}", v) else Fraction(0)
+                                for v in (str(asset["probe"].get(k)) for k in ("fps", "nominal_fps")))
+            if not 1 <= average <= 1000:
+                continue                                    # a file that does not know its own rate decides nothing
+            try:
+                speed = _rate(item.get("speed", 1), "speed", Fraction(0), Fraction(4))
+                seconds = (_seconds(item["out"], "out") - _seconds(item["in"], "in")) / speed if "in" in item and "out" in item else Fraction(1)
+            except FrameCutError:
+                continue                                    # the shot itself is refused with its name further on
+            own = camera_rate(recorded_rate(average, nominal))
+            slowed = own * speed                            # 50 at half speed shows 25 new pictures a second
+            footage.append((slowed if speed < 1 and slowed in (*WHOLE, *NTSC) else own, max(0, float(seconds)) * (1 if speed == 1 else 0.001)))
+    motion, place = (str(spec.get(k, default)) for k, default in (("motion", "calm"), ("place", "web")))
+    try:
+        return choose(motion, footage, place)
+    except ValueError as error:
+        require(False, str(error))
+
+
 def plan_assembly(project, spec, grid=None):
     """Compile an assembly list into operations and a shot table; raises the engine's typed errors, saves nothing."""
     keys(spec, SPEC_FIELDS, ("sequence", "clips"))
     seq_id = identifier(spec["sequence"])
     existing = next((s for s in project["sequences"] if s["id"] == seq_id), None)
+    require(isinstance(spec["clips"], list), "\"clips\" is a list of shots")
+    items = [*([("intro", spec["intro"])] if spec.get("intro") else []), *(("clip", c) for c in spec["clips"]),
+             *([("outro", spec["outro"])] if spec.get("outro") else [])]
+    require(0 < len(items) <= MAX_SHOTS, f"Expected 1..{MAX_SHOTS} shots")
+    choice = None
     if existing is not None:
         require(spec.get("replace") is True, f"Sequence {seq_id} exists; set \"replace\": true to rebuild its clips and audio "
                 "from this list (its captions settings, titles and overlays are kept), or name a new sequence", "edit_conflict")
         fps = ratio(existing["fps"])
-        if "fps" in spec:
+        if spec.get("fps", "auto") != "auto":
             require(_rate(spec["fps"], "fps") == fps, f"Sequence {seq_id} runs at {fps} fps; the list asks for another rate", "edit_conflict")
     else:
-        require("fps" in spec, "A new sequence needs \"fps\", such as 25 or \"30000/1001\"")
-        fps = _rate(spec["fps"], "fps", Fraction(0), Fraction(120))
-    items = [*([("intro", spec["intro"])] if spec.get("intro") else []), *(("clip", c) for c in spec["clips"]),
-             *([("outro", spec["outro"])] if spec.get("outro") else [])]
-    require(isinstance(spec["clips"], list) and 0 < len(items) <= MAX_SHOTS, f"Expected 1..{MAX_SHOTS} shots")
-    warnings, clips, shots, position = [], [], [], 0
+        if spec.get("fps", "auto") == "auto":
+            choice = _automatic_rate(project, spec, items)
+        fps = _rate(choice["fps"] if choice else spec["fps"], "fps", Fraction(0), Fraction(120))
+    warnings, clips, shots, position = list(choice["warnings"]) if choice else [], [], [], 0
     song = None
     if spec.get("music"):
         from fc_music import open_music
@@ -305,6 +336,7 @@ def plan_assembly(project, spec, grid=None):
     candidate, invalidated = apply_operations(project, operations)  # the engine's own validation: handles, overlaps, PTS
     from fc_edit import change_impact
     return {"status": "assembly_plan", "sequence": seq_id, "fps": f"{fps.numerator}/{fps.denominator}",
+            **({"fps_choice": {k: choice[k] for k in ("sentence", "alternatives", "footage")}} if choice else {}),
             "base_revision": project["revision"], "duration_frames": duration, "duration_seconds": float(Fraction(duration) / fps),
             "shots": shots, "audio": sounds, "warnings": warnings, "operations": operations,
             "dry_run": {"status": "PASS", "invalidated": invalidated, "impact": change_impact(project, candidate)},

@@ -78,6 +78,11 @@ def round_boundary(v):
     return (2 * v.numerator + v.denominator) // (2 * v.denominator) if v >= 0 else -round_boundary(-v)
 
 
+def pace(fps):
+    """How many times faster than 30 a second a film runs, at least 1: frame limits set at 24 to 30 are multiplied by it."""
+    return max(Fraction(1), Fraction(fps) / 30)
+
+
 def canonical(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 

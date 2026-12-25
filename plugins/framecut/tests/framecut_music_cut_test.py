@@ -144,7 +144,7 @@ class Cutting(Base):
 
 
 class Checking(Base):
-    def check(self, lengths, start=0, source=None, g=None):
+    def check(self, lengths, start=0, source=None, g=None, fps=25):
         g = g or grid()
         p = project()
         clips, at = [], 0
@@ -152,7 +152,7 @@ class Checking(Base):
             clips.append({"id": f"c{i}", "asset": "cam", "start": at, "duration": n, "source_in": 0})
             at += n
         source = g["bars"][0]["start"] if source is None else source
-        p, _ = apply_operations(p, [{"op": "add_sequence", "value": {"id": "main", "fps": {"num": 25, "den": 1}, "duration": at, "clips": clips,
+        p, _ = apply_operations(p, [{"op": "add_sequence", "value": {"id": "main", "fps": {"num": fps, "den": 1}, "duration": at, "clips": clips,
                                      "audio": [{"id": "m", "asset": "song", "start": start, "duration": at - start, "source_in": round(source * 48000), "bus": "music"}]}}])
         return check_music(p, "main", g)
 
@@ -181,6 +181,17 @@ class Checking(Base):
         b = self.bars(3)
         r = self.check([b[0] - 2, b[1], b[2] + 2])
         self.assertEqual([c["place"] for c in r["cuts"]], ["bar", "bar"])
+
+    def test_the_same_moment_is_judged_the_same_at_every_rate(self):
+        """100 ms early is on the beat and 67 ms late is not, at 30 and at 60; frames alone would swap the first one."""
+        step = 4 * 60 / 126
+        for early, late in ((0.1, 0.067), (0.034, 0.1)):
+            places = []
+            for fps in (30, 60):
+                ends = [round(step * fps) - round(early * fps), round(2 * step * fps) + round(late * fps), round(3 * step * fps), round(4 * step * fps)]
+                places.append([c["place"] for c in self.check([b - a for a, b in zip([0, *ends], ends)], fps=fps)["cuts"]])
+            self.assertEqual(places[0], places[1])
+            self.assertEqual(places[0], ["bar", "late", "bar"])
 
     def test_a_section_that_starts_without_a_cut_is_named(self):
         b = self.bars(12)

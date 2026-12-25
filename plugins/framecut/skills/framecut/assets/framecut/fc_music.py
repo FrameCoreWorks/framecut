@@ -8,11 +8,12 @@ import bisect
 from fractions import Fraction
 from statistics import median
 
-from fc_core import event_start, integer, keys, number, ratio, require, round_boundary, span_seconds
+from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, span_seconds
 
 SOUND_MAP = "framecore-sound-map/1"
 MUSIC_FIELDS = ("asset", "beats", "from", "from_bar", "lead_frames", "gain_db", "fade", "id")
 END_FIELDS = ("bars", "beats", "until")
+# The limits below are frames at 30 a second and slower; a faster film gets as many more, so the time stays the same.
 EARLY, LATE = 3.55, 1.05        # frames around a beat that still read as on it: a slightly early picture is punch, a late one is sloppy
 HALF = 1.55                     # frames around the middle between two beats
 EVEN_RUN = 8                    # shots of one length in a row
@@ -28,6 +29,7 @@ class Song:
 
     def __init__(self, grid, fps, start=Fraction(0), at=0, lead=0):
         require(grid.get("beats") and grid.get("bars"), "This song has no steady beats to count; cut with in and out seconds, or give beats a known --bpm", "no_beats")
+        self.pace = pace(fps)
         self.grid, self.fps, self.start, self.at, self.lead = grid, fps, start, at, lead
         self.beats = [_exact(b) for b in grid["beats"]]
         self.lines = [_exact(b["start"]) for b in grid["bars"]] + [_exact(grid["bars"][-1]["end"])]
@@ -75,19 +77,20 @@ class Song:
         near = min(self.beats[max(0, i - 1):i + 1], key=lambda b: abs(b - second))
         off = float((second - near) * self.fps)
         row = {"song_seconds": round(float(second), 3), "bar": None, "beat": None, "section": None, "off_frames": round(off, 1)}
-        inside = near if -EARLY <= off <= LATE else second
+        on_beat = -EARLY * self.pace <= off <= LATE * self.pace
+        inside = near if on_beat else second
         line = bisect.bisect_right(self.lines, inside + Fraction(1, 100)) - 1
         if 0 <= line < len(self.lines):
             row.update(bar=self.numbers[line], beat=sum(self.lines[line] - Fraction(1, 100) <= b <= inside + Fraction(1, 100) for b in self.beats) or 1)
         for s in self.grid.get("sections", []):
             if _exact(s["start"]) - Fraction(1, 100) <= inside < _exact(s["end"]) - Fraction(1, 100):
                 row["section"] = s["letter"]
-        if -EARLY <= off <= LATE:
+        if on_beat:
             row["place"] = "bar" if row["beat"] == 1 else "beat"
         else:
             j = bisect.bisect_right(self.beats, second)
             middle = (self.beats[j - 1] + self.beats[j]) / 2 if 0 < j < len(self.beats) else None
-            if middle is not None and abs(float((second - middle) * self.fps)) <= HALF:
+            if middle is not None and abs(float((second - middle) * self.fps)) <= HALF * self.pace:
                 row["place"] = "half_beat"
             else:
                 row["place"] = "outside_the_map" if not self.beats[0] <= second <= self.lines[-1] else "late" if off > 0 else "early"
@@ -125,7 +128,7 @@ def open_music(project, music, grid, fps):
     return song, item, warnings
 
 
-def _drifts(offsets, period):
+def _drifts(offsets, period, pace=1):
     """Frames of steady slip over the film, or None. Offsets are unwrapped, because a cut that slips far lands near the next beat."""
     if len(offsets) < 6:
         return None
@@ -134,12 +137,12 @@ def _drifts(offsets, period):
         run.append(off + period * round((run[-1] - off) / period))
     third = len(run) // 3
     slip = median(run[-third:]) - median(run[:third])
-    if abs(slip) <= DRIFT:
+    if abs(slip) <= DRIFT * pace:
         return None
     xs = [x for x, _ in offsets]
     mx, my = sum(xs) / len(xs), sum(run) / len(run)
     slope = sum((x - mx) * (y - my) for x, y in zip(xs, run)) / (sum((x - mx) ** 2 for x in xs) or 1)
-    return slip if max(abs(y - my - slope * (x - mx)) for x, y in zip(xs, run)) <= 1.2 else None
+    return slip if max(abs(y - my - slope * (x - mx)) for x, y in zip(xs, run)) <= 1.2 * pace else None
 
 
 def check_music(project, sequence_id, grid):

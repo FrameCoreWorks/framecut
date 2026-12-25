@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.27.0 (2026-12-25)
+
+Trigger: the owner's request to put the frame-rate research into the plugins.
+
+- FrameCut chooses the frame rate of a new film itself: the recording seen longest decides, twice its rate under fast graphics or for Instagram, 30 for quiet graphics and 60 for fast ones. `plan-assembly` without `fps` returns the choice with its reason in one sentence and the other options; a named rate always wins, and a sequence that exists keeps its own.
+- `frame_rate.py` answers the same question for any recordings before the edit exists.
+- A recording that does not fall evenly on the film is named, with the rate that would be even.
+- Limits written in frames (early cuts on the beat, steady drift, pads around removed silence, blinks) last the same time at 48, 50 and 60 frames a second. Films at 30 and slower are judged and cut exactly as before.
+- New reference: how the rate is chosen and what the services publish, read at the source on 2026-12-25.
+
 ## 0.26.5 (2026-12-25)
 
 Trigger: items C1 and C2 of the plugin audit.
