@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.28.0 (2026-12-25)
+
+Trigger: a fresh-install test. One short talking clip took 18 minutes in FrameCut and 4 minutes without it, its captions came out small and in a fallback font, and a client copy got burned-in subtitles where a separate file was wanted.
+
+- A single edit or one short talk takes a short route: at most one question, one render, and the finished file is what the user looks at instead of a storyboard. The checks of the file stay.
+- Captions and titles of a new film use the bundled Inter Bold with Polish letters, on every machine, without installing a font. A project made earlier, or with a named font, keeps its look.
+- Small lower text on a phone film is reported (`text_small_for_phone`) with the size that reads on a phone.
+- Subtitles for someone else's copy go out twice: the clean film with an SRT, and a film with them burned in.
+- Secret numbers, codes and faces get a solid cover instead of a blur.
+- FrameCut starts for small everyday edits too: cutting the start, hiding something on screen, choosing the voice track, adding subtitles. On a working copy the new skill description was loaded for 4 of 4 such requests (one run each, Claude Sonnet, Claude Code on Linux), against 0 of 4 before.
+- One repeat of the same talking-clip request with this version: 13 minutes of work instead of 18, one finished file, captions in Inter and readable at phone size. One run each, Claude Sonnet on Linux; sound not heard by a person.
+
 ## 0.27.0 (2026-12-25)
 
 Trigger: the owner's request to put the frame-rate research into the plugins.

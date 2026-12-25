@@ -13,6 +13,7 @@ import copy
 import re
 from fractions import Fraction
 
+from fc_captions import CAPTION_FONT
 from fc_core import FrameCutError, apply_operations, identifier, keys, number, ratio, require, round_boundary
 from fc_time import fraction_data
 
@@ -315,6 +316,8 @@ def plan_assembly(project, spec, grid=None):
     sequence = {"id": seq_id, "fps": fraction_data(fps), "duration": duration, "clips": clips}
     if audio:
         sequence["audio"] = audio
+    if existing is None:
+        sequence["captions"] = {"enabled": False, "font": CAPTION_FONT}
     if existing is not None:
         for field in KEPT_FROM_EXISTING:
             if field in existing:

@@ -151,8 +151,30 @@ def missing_glyphs(font, text):
     return missing
 
 
+CAPTION_FONT = "Inter"   # Bundled, with Polish letters; written into every new sequence. A project without a font keeps DejaVu Sans.
+FONTS = Path(__file__).resolve().parents[1] / "fonts"
+
+
+def ass_filter(work):
+    """The libass filter for `work`/captions.ass, with the bundled fonts beside it: they need no installation."""
+    here = Path(work) / "fonts"
+    here.mkdir(exist_ok=True)
+    for face in sorted(FONTS.glob("*/*.ttf")):
+        shutil.copyfile(face, here / face.name)
+    return "ass=filename=captions.ass:fontsdir=fonts"
+
+
+def bundled_font(name):
+    """The bold (else the only) bundled face of a family, or None."""
+    folder = FONTS / name.replace(" ", "").lower()
+    faces = [*folder.glob("*-Bold.ttf"), *folder.glob("*.ttf")]
+    return faces[0] if faces else None
+
+
 def caption_font(name):
-    """(path, face index) of the font fontconfig picks for `name`, or None when fontconfig or the file is unavailable."""
+    """(path, face index) of the font fontconfig picks for `name`, or None when fontconfig or the file is unavailable. A bundled family comes first."""
+    if bundled_font(name):
+        return str(bundled_font(name)), 0
     if not shutil.which("fc-match"):
         return None
     found = subprocess.run(["fc-match", "-f", "%{file}\n%{index}", "--", name], capture_output=True, text=True, timeout=10).stdout.splitlines()
@@ -305,6 +327,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 emit(start+frame, start+frame+1, "Text", animated+ass_text(event["text"]), 1)
         else:
             emit(start, start + event["duration"], "Text", tag + ass_text(event["text"]), 1)
+        if position == "bottom" and h > w and event.get("size", .06) < .038:
+            layout.append({"code": "text_small_for_phone", "event": event["id"], "used": event.get("size", .06), "advice": .045})
         if position == "bottom" and cap.get("enabled"):
             layout.append({"code": "caption_text_collision", "event": event["id"], "start": start})
     return header + "\n".join(lines) + "\n", layout

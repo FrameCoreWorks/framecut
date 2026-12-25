@@ -17,7 +17,7 @@ from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, 
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
 from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
 from fc_effects import moves
-from fc_captions import ass_document, caption_font_warnings, project_captions, sidecars
+from fc_captions import ass_document, ass_filter, caption_font, caption_font_warnings, project_captions, sidecars
 
 
 def decimal(value):
@@ -1017,9 +1017,9 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     from fc_effects import catalogue_info
     env["effect_catalogue_hash"] = catalogue_info()["catalogue_hash"]
     env["adapter_hash"] = fingerprint({p.name: file_hash(p) for p in Path(__file__).parent.glob('*.py')})
-    if ass_events(plan["ass"]) and shutil.which("fc-match"):
-        font_file = run(["fc-match", "-f", "%{file}", seq.get("captions", {}).get("font", "DejaVu Sans")], 10)[0].strip()
-        if Path(font_file).is_file():
+    if ass_events(plan["ass"]):
+        font_file = (caption_font(seq.get("captions", {}).get("font", "DejaVu Sans")) or ("",))[0]
+        if font_file and Path(font_file).is_file():
             env["font"] = {"requested": seq.get("captions", {}).get("font", "DejaVu Sans"), "sha256": file_hash(font_file)}
     require(env.get("h264_aac"), "FFmpeg with libx264/AAC required", "missing_capability")
     for name in ("overlay", "xfade", "loudnorm", "amix", "atempo"):
@@ -1063,7 +1063,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             last = "v0"
             fps = ratio(seq["fps"])
             last = lay(layers, 2, args, graph, last, seq, d)
-            text_pass = "ass=filename=captions.ass," if burn_text else ""
+            text_pass = f"{ass_filter(work)}," if burn_text else ""
             films = {}
             if mode == "master":
                 films = {"master.mov": text_pass, **({"master-textless.mov": ""} if burn_text else {})}

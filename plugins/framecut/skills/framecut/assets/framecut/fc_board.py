@@ -4,6 +4,7 @@ import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path
+from fc_captions import ass_filter
 from fc_core import atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, require, validate
 from fc_jobs import checkpoint
 from fc_media import LIBASS_MISSING, ass_events, has_filter
@@ -74,7 +75,7 @@ def composed_frame(project, root, plan, frame, timeout=600):
         (directory/'captions.ass').write_text(plan['ass'],encoding='utf-8')
         # ASS sees the original timeline time, including entry/exit and keyed text.
         stamp = f'{float(Fraction(frame)/fps):.12f}'
-        ffmpeg(['-i','picture.png','-vf',f'settb=AVTB,setpts={stamp}/TB,ass=filename=captions.ass,format=rgb24',
+        ffmpeg(['-i','picture.png','-vf',f'settb=AVTB,setpts={stamp}/TB,{ass_filter(directory)},format=rgb24',
                 '-frames:v','1','-threads','1','composite.png'],timeout,directory)
         with Image.open(directory/'composite.png') as output:
             return output.copy()

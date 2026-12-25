@@ -1,6 +1,6 @@
 ---
 name: framecut
-description: "FrameCut: video editing from footage to a delivered film: interview, analyze, transcribe, cut, caption, mix and render highlights, full films and mixed footage/motion, with a storyboard before the final render, captions and subtitles (SRT/VTT, burn-in, caption QA) and EDL/OTIO handoff to an editor. Works standalone or as Creative Studio's editing companion. Designed motion pieces come from FrameMotion. Not for generator prompts."
+description: "FrameCut: load before changing any supplied video or recording, even for one small edit: cut the start, hide or blur something on screen, join clips, pick or replace the voice track, add subtitles, make a short from a long talk. Full films, highlights, captions (SRT/VTT, burn-in), sound mix and EDL/OTIO handoff, with checks of the finished file. Works standalone or as Creative Studio's editing companion. Designed motion pieces come from FrameMotion. Not for generator prompts."
 ---
 
 # FrameCut
@@ -53,6 +53,8 @@ Every job walks this path; a small job skips steps, never the order. Open the pa
 | 7 Storyboard | Show the whole film in stills | the user accepted it: picture lock | [storyboard](references/storyboard-and-acceptance.md) |
 | 8 Finish | Sound written to `sound-cues`, then `check-colour`, `grade` and `grain`, then captions and `check-legibility` | each layer checked on frames before the next | [layered work](references/layered-work.md) |
 | 9 Deliver | `render --mode final` (`master` adds ProRes, a copy without words and sound parts), `verify`, `qa-frames`, `check-heard` for speech, `review` | every sheet was looked at; what nobody heard is said | [render and review](references/run-the-edit.md#render-and-review) |
+
+**One small change or one short talk: the short route.** It applies to a single edit (trim, cover, captions, sound track) and to one speaker in one passage under a minute. Ask at most one question, and only for a thing the picture and the message cannot tell. Read this file, the `--help` of the commands you use and no more pages than the job needs. Render the film once and show that finished file instead of a storyboard; the user corrects it. Checks of the file stay. Move the camera inside the shot only when asked. Three defaults: subtitles for someone else's copy go out twice, the clean film with an SRT beside it and a second film with them burned in; numbers, codes and faces that must stay secret get a solid cover, not a blur, on every frame; captions on a phone film are at least 0.045 of the height. For translated captions write the `texts` in the user's language with that size.
 
 ## Project passport and team mode
 
