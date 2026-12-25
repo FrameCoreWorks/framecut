@@ -144,7 +144,8 @@ def bind_motion(project, root, asset_id, contract_relative, fps, request):
     require(int(json.loads(counted)["streams"][0]["nb_read_frames"]) == frames and
             abs(Fraction(str(p["duration"])) * fps - frames) < Fraction(1, 2), "Motion media duration differs from request", "qa_failed")
     contract = confined(root, contract_relative, True)
-    require(isinstance(read_json(contract), dict), "Motion authoring contract must be a JSON object")
+    authoring = read_json(contract)
+    require(isinstance(authoring, dict) and authoring, "Motion authoring contract must be a non-empty JSON object")
     return {"path": contract_relative, "sha256": file_hash(contract), "fps": request["fps"], "request": copy.deepcopy(request)}
 
 
@@ -227,7 +228,7 @@ def join(parts, frames, fps, out, timeout):
 
 
 def clip_settings(asset, event, d, fps, alpha=False):
-    settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "transition", "bus")},
+    settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "fade", "transition", "bus")},
                 "width": d["width"], "height": d["height"], "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha, "camera": asset.get("camera")}
     if d.get("master"):
         settings["master"] = True
@@ -438,12 +439,17 @@ def speech_intervals(project, seq):
     from fc_captions import project_captions
     fps = float(ratio(seq["fps"]))
     spans = {}
-    for word in project_captions(project, {**seq, "captions": {}})["words"]:
+    dialogue = [e for e in [*seq["clips"], *seq.get("audio", [])]
+                if e.get("bus", "dialogue") == "dialogue" and not e.get("mute") and not e.get("freeze")]
+    # The subtitle selection is independent of the mix. Reuse the source and anchor mapping for both lanes.
+    projection = project_captions(project, {**seq, "captions": {"sources": {e["id"] for e in dialogue}}})
+    uncertain = {w["clip"] for w in projection["warnings"] if w["code"] in ("unknown_timing", "partial_segment", "subframe_word")}
+    for word in projection["words"]:
         spans.setdefault(word["clip"], []).append((word["start"] / fps, word["end"] / fps))
     result = {}
-    for clip in seq["clips"]:
+    for clip in dialogue:
         analysis = project["analyses"].get(clip["asset"])
-        if not (analysis and (analysis.get("words") or analysis.get("segments"))):
+        if clip["id"] in uncertain or not (analysis and (analysis.get("words") or analysis.get("segments"))):
             continue
         merged = []
         for start, end in sorted(spans.get(clip["id"], [])):
@@ -491,18 +497,21 @@ def duck_gain(intervals, amplitude, offset):
     return f"volume='1-(1-{amplitude})*({'+'.join(terms)})':eval=frame"
 
 
-def lay(layers, first, args, graph, last, seq, d, origin=0):
+def lay(layers, first, args, graph, last, seq, d, origin=0, end=None):
     """Overlays on the picture `last`, in timeline order of the list; `origin` is the frame the picture starts at."""
     fps = ratio(seq["fps"])
     for i, (event, layer) in enumerate(layers, first):
         args += ["-i", str(layer)]
         begin, frames = event_start(event, seq) - origin, event["duration"]
-        cut = f"trim=start_frame={-begin}," if begin < 0 else ""
-        frames, begin = frames + min(0, begin), max(0, begin)
-        start, duration = Fraction(begin) / fps, Fraction(frames) / fps
-        graph.append(f"[{i}:v]{cut}setpts=PTS-STARTPTS+{decimal(start)}/TB[o{i}]")
+        # The prepared layer is already at sequence fps. Trim in source frames, then
+        # put it on the chunk's integer clock. A rounded seconds gate can lose frame zero.
+        skip = max(0, -begin)
+        if end is not None:
+            frames = min(frames, end - origin - begin)
+        graph.append(f"[{i}:v]trim=start_frame={skip}:end_frame={frames},"
+                     f"settb={fps.denominator}/{fps.numerator},setpts=N+{max(0, begin)}[o{i}]")
         x, y = round(d["width"]*event["rect"][0]), round(d["height"]*event["rect"][1])
-        graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0:enable='gte(t,{decimal(start)})*lt(t,{decimal(start+duration)})'[v{i}]")
+        graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0[v{i}]")
         last = f"v{i}"
     return last
 
@@ -520,7 +529,7 @@ def lay_many(picture, layers, seq, d, cache):
         def build(out):
             args = [*(["-ss", decimal((Fraction(a) - Fraction(1, 2)) / fps)] if a else []), "-i", str(picture)]
             graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
-            last = lay(here, 1, args, graph, "v0", seq, d, a)
+            last = lay(here, 1, args, graph, "v0", seq, d, a, b)
             graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,{TAGGED}[laid]")
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[laid]", "-an", "-r", str(fps), "-frames:v", str(b - a), *stage_codec(d),
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], cache.timeout)
@@ -603,7 +612,8 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
-    settings = {"events": [{**e, "resolved_start": event_start(e, seq)} for e in events],
+    # Crop belongs to the picture. Keep all timing, edge fades, gain curves and sound effects in the key.
+    settings = {"events": [{**{k: v for k, v in e.items() if k != "crop"}, "resolved_start": event_start(e, seq)} for e in events],
                 "assets": {e["asset"]: {"sha256": project["assets"][e["asset"]]["sha256"], "probe": project["assets"][e["asset"]]["probe"],
                                        **({"voice": project["assets"][e["asset"]]["voice"]["sha256"]} if project["assets"][e["asset"]].get("voice") else {})} for e in events},
                 "fps": str(fps), "samples": samples, "lufs": d.get("lufs"), "master": 2, "duck_default": DEFAULT_DUCK_DB,
@@ -718,8 +728,22 @@ def verify_video(path, seq, d, timeout=300):
     fps = ratio(seq["fps"])
     require(p.get("width") == d["width"] and p.get("height") == d["height"], "Output dimensions differ", "qa_failed")
     require(Fraction(p["fps"]) == fps, "Output frame rate differs", "qa_failed")
-    out, _ = run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "json", str(path)], timeout)
-    frames = int(json.loads(out)["streams"][0]["nb_read_frames"])
+    # Count the decoded frames and check their presentation times in the same pass.
+    # A single delayed picture can leave both the average rate and count unchanged.
+    out, _ = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts:frame_side_data=",
+                  "-of", "default=noprint_wrappers=1", str(path)], timeout)
+    step = 1 / (fps * Fraction(p["time_base"]))
+    frames, first, previous = 0, None, None
+    for match in re.finditer(r"^pts=(-?\d+)$", out, re.M):
+        pts = int(match[1])
+        if first is None:
+            first = pts
+        # Relative to the first PTS, rounding each endpoint can cost up to one tick.
+        error = abs((pts - first) * step.denominator - frames * step.numerator)
+        require((previous is None or pts > previous) and error <= step.denominator,
+                f"Off-grid presentation time at frame {frames}", "qa_failed")
+        previous = pts
+        frames += 1
     require(frames == seq["duration"], f"Expected {seq['duration']} frames, decoded {frames}", "qa_failed")
     _, errors = run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"], timeout)
     require(not errors.strip(), "Output decode errors", "qa_failed")
@@ -941,6 +965,29 @@ def estimate_render_time(seq, d, mode="preview", assets=None):
                      "stopped after stall_seconds without progress."}
 
 
+def review_stills(seq):
+    """Keep short reviews complete. On a long edit spread whole boundary pairs across the film."""
+    events = [*seq["clips"], *seq.get("overlays", []), *seq.get("texts", [])]
+    starts = sorted({event_start(e, seq) for e in events})
+    frames = {0, seq["duration"] - 1}
+    middles = {event_start(e, seq) + e["duration"] // 2 for e in events}
+    all_frames = frames.union(starts, (max(0, t - 1) for t in starts), middles)
+    if len(all_frames) <= 100:
+        return sorted(all_frames)
+    # Reserve two places for the ends, then take up to 49 pairs, including the latest entry.
+    if len(starts) > 49:
+        starts = [starts[round(i * (len(starts) - 1) / 48)] for i in range(49)]
+    for start in starts:
+        frames.update((max(0, start - 1), start))
+    middles = sorted(middles - frames)
+    room = 100 - len(frames)
+    if not room:
+        return sorted(frames)
+    if len(middles) > room:
+        middles = [middles[(2 * i + 1) * len(middles) // (2 * room)] for i in range(room)]
+    return sorted(frames.union(middles))
+
+
 def render_preflight(project, root, deliverable_id, out_relative, mode="preview", max_disk_mb=None):
     """The refusals a render makes before any work, so a background job is not started only to fail."""
     plan = compile_project(project, root, deliverable_id)
@@ -971,7 +1018,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     from fc_effects import catalogue_info
     env["effect_catalogue_hash"] = catalogue_info()["catalogue_hash"]
     env["adapter_hash"] = fingerprint({p.name: file_hash(p) for p in Path(__file__).parent.glob('*.py')})
-    if shutil.which("fc-match"):
+    if ass_events(plan["ass"]) and shutil.which("fc-match"):
         font_file = run(["fc-match", "-f", "%{file}", seq.get("captions", {}).get("font", "DejaVu Sans")], 10)[0].strip()
         if Path(font_file).is_file():
             env["font"] = {"requested": seq.get("captions", {}).get("font", "DejaVu Sans"), "sha256": file_hash(font_file)}
@@ -1055,15 +1102,10 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             atomic_json(work / "source-map.json", plan["source_map"])
             atomic_json(work / "project.json", project)
             atomic_json(work / "projection.json", {k: v for k, v in plan.items() if k != "ass"})
-            # Visual review samples include both sides of each editorial boundary and text/motion entries.
-            moments = {0, seq["duration"]-1}
-            for event in [*seq["clips"], *seq.get("overlays", []), *seq.get("texts", [])]:
-                t = event_start(event, seq)
-                moments.update((max(0, t-1), t, min(seq["duration"]-1, t+event["duration"]//2)))
             (work / "review").mkdir()
             # One decoding pass for all stills: a pass per still decoded the film from its start each time, which on a
             # long final cost more than the encode itself.
-            stills = sorted(moments)[:100]
+            stills = review_stills(seq)
             from fc_qa import _select
             ffmpeg(["-i", "video.mp4", "-an", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough",
                     "review/%06d.jpg"], timeout, work)

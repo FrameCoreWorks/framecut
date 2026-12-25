@@ -49,6 +49,30 @@ class Contracts(unittest.TestCase):
             self.assertEqual(source+source_offset(right,n,Fraction(30)),source_offset(c,n+23,Fraction(30)))
         self.assertEqual(c['duration'],60)
 
+    def test_ducking_uses_anchored_dialogue_even_if_subtitles_choose_another_clip(self):
+        from fc_render import audio_events, dialogue_spans, speech_intervals
+        p = project()
+        seq = p['sequences'][0]
+        for clip in seq['clips']:
+            clip['mute'] = True
+        seq['audio'] = [{'id': 'rec', 'asset': 'a', 'anchor': {'clip': 'one', 'offset': 15},
+                         'duration': 90, 'source_in': 2000, 'bus': 'dialogue'}]
+        events = audio_events(p, seq)
+        analysis = p['analyses']['a'] = {'words': [{'id': 'w', 'text': 'Yes', 'start': 3, 'end': 3.2}]}
+        for sources in ([], ['one'], ['rec']):
+            seq['captions'] = {'sources': sources}
+            start, end = dialogue_spans(p, seq, events)[0]
+            self.assertAlmostEqual(start, 1.35)
+            self.assertAlmostEqual(end, 2.1)
+        seq['audio'][0]['source_in'] = 5000
+        self.assertEqual(dialogue_spans(p, seq, events), [])  # timed, outside the spoken phrase
+        analysis['words'][0].update(start=None, end=None)
+        self.assertEqual(dialogue_spans(p, seq, events), [(.5, 3.5)])
+        analysis.clear()
+        self.assertEqual(dialogue_spans(p, seq, events), [(.5, 3.5)])
+        seq['audio'][0]['bus'] = 'music'
+        self.assertEqual(speech_intervals(p, seq), {})
+
     def test_inverse_curve_projects_real_words(self):
         from fc_captions import project_captions
         p=project();seq=p['sequences'][0];c=seq['clips'][0]
@@ -81,6 +105,20 @@ class Contracts(unittest.TestCase):
             p=project();p['locks']=locks
             with self.assertRaises(FrameCutError):
                 apply_operations(p,[{'op':'move_clip','sequence':'main','id':id_,'value':{'start':65}}])
+
+    def test_caption_sources_affect_every_format_of_just_that_sequence(self):
+        before = project()
+        before['sequences'].append({**before['sequences'][0], 'id': 'other'})
+        wide = before['deliverables'][0]
+        before['deliverables'] += [{**wide, 'id': 'tall', 'width': 90, 'height': 160},
+                                   {**wide, 'id': 'unrelated', 'sequence': 'other'}]
+        after, _ = apply_operations(before, [{'op': 'set_captions', 'sequence': 'main', 'value': {'sources': ['one']}}])
+        impact = change_impact(before, after)
+        self.assertEqual(impact['events'], [])
+        self.assertEqual(impact['deliverables'], ['tall', 'wide'])
+        self.assertEqual(impact['caption_sequences'], ['main'])
+        self.assertEqual(change_impact(after, after)['deliverables'], [])
+        self.assertEqual(change_impact(after, before)['deliverables'], ['tall', 'wide'])
 
     def test_remove_anchor_policy_and_caption_sources(self):
         p=project();s=p['sequences'][0];s['texts']=[{'id':'caption','anchor':{'clip':'one','offset':0},'duration':20,'text':'x'}]
@@ -151,6 +189,26 @@ class Media(unittest.TestCase):
         self.p['authorization']='Synthetic local regression render'
 
     def tearDown(self):self.tmp.cleanup()
+
+    def test_crop_fade_and_unused_font_rebuild_only_the_affected_stages(self):
+        def movie(name):
+            result = render(self.p, self.root, 'wide', name)
+            return set(result['cache_built']), set(result['cache_hits'])
+        seq = self.p['sequences'][0]
+        clip = seq['clips'][0]
+        movie('original')
+        clip['crop'] = [0, 0, .8, .8]
+        built, hits = movie('cropped')
+        self.assertIn('visual', built)
+        self.assertIn('mix', hits)
+        clip['fade'] = .1
+        built, hits = movie('faded')
+        self.assertIn('mix', built)
+        self.assertIn('visual', hits)
+        seq['captions'] = {'enabled': False, 'font': 'DejaVu Serif'}
+        built, hits = movie('unused-font')
+        self.assertEqual(built, set())
+        self.assertTrue({'visual', 'mix'} <= hits)
 
     def test_ffmpeg_without_libass_renders_text_free_edits_and_names_the_gap(self):
         # Homebrew FFmpeg has no libass; only burned captions/titles need it (audit 2026-11-29).

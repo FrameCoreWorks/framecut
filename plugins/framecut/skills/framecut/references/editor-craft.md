@@ -71,7 +71,7 @@ When the user uses an editor's word, answer in that word and do the matching ope
 | Lift / extract (ripple delete) | Remove leaving a gap / closing it | `remove_clip` with `ripple: false|true` |
 | Blade / razor | Split at the playhead | `split_clip` |
 | Ripple trim | Shorten one side and shift everything after | `trim_clip` with `ripple: true` |
-| Roll, slip, slide | Move an edit point; change the shown part of the source; move a clip between neighbours | two `trim_clip` operations in one transaction; `replace_clip` with a new `source_in`; `move_clip` plus neighbour trims |
+| Roll, slip, slide | Move an edit point; change the shown part of the source; move a clip between neighbours | `trim_clip` only shortens. For a roll or slide, use `replace_clip` on all affected clips in one transaction. Check source handles, timing, anchors and sync. For a slip replace only the clip's `source_in`. |
 | Handles | Spare source frames beyond the used part | validation refuses transitions without them (`insufficient_handles`) |
 | J-cut / L-cut (split edit) | Incoming sound before its picture / outgoing sound under the next picture | mute the base clip's sound and lay the dialogue as an independent `audio` event anchored with an offset |
 | Jump cut | Same subject, small change: a visible skip | a split with material removed |
@@ -289,7 +289,7 @@ What an editor calls a window or a tracked mask: `plan-mask` puts one effect in 
 
 Say so plainly and offer the route that exists, instead of approximating silently:
 
-- **Cutting a person or thing out along its outline** (Magic Mask, rotoscoping): not available. An ellipse or a box that follows a face or a marked thing is ([an effect in one place](#an-effect-in-one-place)). With several cameras you name who is seen; FrameCut does not pick the speaker. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
+- **Cutting a person or thing out along its outline** (Magic Mask, rotoscoping): not available. An ellipse or a box that follows a face or a marked thing is ([an effect in one place](#an-effect-in-one-place)). With one person per synced camera, `plan-cameras --by-speaker` uses lip movement to suggest a camera for each existing clip. First split the clips where the angle should change. Unclear shots stay as they are. Choose reactions with `--show`. [Another shape](#another-shape-of-the-same-film) covers crops, including a crop that travels once with its subject.
 - **Optical-flow slow motion** (Speed Warp, Optical Flow): with Toolbox's `rife-interpolate`, per shot in the fine cut ([smoothing and slow motion](companion-plugins.md#smoothing-and-slow-motion)); without it speed changes repeat or skip frames. Pitch: constant speed keeps the voice's pitch; a speed curve shifts pitch with speed, so lay the voice as an independent event when it must stay natural.
 - **Colour wheels, qualifiers (one colour picked out) and scopes:** not available. A grade inside or outside a shape, log and .cube files, grading and shot matching are ([colour](#colour-for-editors)).
 - **Taking the echo of a room out of a voice:** not available. Noise, boom, sharp s and uneven lines are `clean-voice`.

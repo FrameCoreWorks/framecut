@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.26.2 (2026-12-25)
+
+Trigger: the owner's full review of the plugins (Codex GPT-6.3 Astra analysis, reviewed patch by patch).
+
+- Beats and bars halfway between frames now line up with cuts made to the music.
+- Short graphics appear on their intended first frame and disappear on time.
+- The export check catches a late picture even when the frame count and average rate look right.
+- Changing caption settings lists every affected output format.
+- Comparing edits checks unmuted music tracks and no longer counts shared dialogue or effects as music.
+- Music rises again in timed pauses when dialogue comes from a separate recorder.
+- Each use of a quote is checked for missing words, even if the full quote appears elsewhere.
+- Review pictures cover the whole edit, including the last frame.
+- Spoken words are found in parts of a shot left out of its notes.
+- Camera planning warns when a recording is expected to slip more than one frame out of sync.
+- More of the previous render is reused after changes to crops, audio fades or unused caption fonts.
+- An empty set of authoring details is refused when a motion graphic is attached.
+- The editing guide explains automatic HDR conversion, moving a cut and choosing camera angles by speaker.
+- Evidence: 572 tests in 49 files passed on the series. `NOT_RUN`: human viewing and listening, installed clients.
+- Left open: a second blur on the same clip still replaces the first; check every hidden area in the delivery.
+
 ## 0.26.1 (2026-12-24)
 
 Trigger: the comparison with a professional editor's workshop asked about 10-bit work. Measured: a smooth sky from a 10-bit camera was up to half a level off after the step to 8 bits, which draws faint bands.

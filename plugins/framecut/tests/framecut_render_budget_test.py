@@ -26,6 +26,20 @@ class Estimate(unittest.TestCase):
     assets = {'a': {'probe': {'width': 1080, 'height': 1920}}}
     reel = {'id': 'v', 'width': 1080, 'height': 1920}
 
+    def test_review_stills_keep_the_ending_and_both_sides_of_sampled_cuts(self):
+        self.assertEqual(fc_render.review_stills(film(2, 10)), [0, 5, 9, 10, 15, 19])
+        self.assertEqual(fc_render.review_stills(film(80, 1)), list(range(80)))
+        seq = film(100, 30)
+        seq['texts'] = [{'id': 'credits', 'start': 2990, 'duration': 10}]
+        frames = fc_render.review_stills(seq)
+        self.assertLessEqual(len(frames), 100)
+        self.assertEqual(frames, sorted(set(frames)))
+        self.assertTrue({0, 2989, 2990, 2999} <= set(frames))
+        self.assertTrue(any(1400 < n < 1600 for n in frames))
+        for n in frames:
+            if n and n % 30 == 0:
+                self.assertIn(n - 1, frames)
+
     def test_short_reel_stays_in_the_foreground_with_the_floor_budget(self):
         e = estimate_render_time(film(5, 75), self.reel, 'final', self.assets)  # 15 s
         self.assertFalse(e['background_job_recommended'])

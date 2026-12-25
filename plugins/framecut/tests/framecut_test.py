@@ -233,6 +233,14 @@ class Media(unittest.TestCase):
         with self.assertRaises(FrameCutError) as e:compile_project(self.p,self.root,'wide')
         self.assertEqual(e.exception.code,'stale_revision')
 
+    def test_motion_rejects_an_empty_authoring_contract_even_with_matching_media(self):
+        request = self.motion_fixture()
+        for name, document in [('empty.json', {}), ('array.json', [{'renderer': 'synthetic'}])]:
+            atomic_json(self.root / name, document)
+            with self.subTest(name), self.assertRaisesRegex(FrameCutError, 'non-empty JSON object'):
+                bind_motion(self.p, self.root, 'a', name, Fraction(30), request)
+        self.assertNotIn('motion_contract', self.p['assets']['a'])
+
     def test_motion_rejects_changed_context_and_wrong_project(self):
         request=self.motion_fixture()
         for change in ('brief','sequence','delivery','project'):

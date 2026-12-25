@@ -212,6 +212,20 @@ class Checking(unittest.TestCase):
         found = self.codes(words, [(0, 1), (3, 5)])
         self.assertIn(("meaning_word_removed", ["not"]), found)
 
+    def test_a_negation_elsewhere_cannot_complete_a_shortened_quote(self):
+        words = talk("We did not lie to anyone.")
+        for spans, event in [([(0, 1), (3, 5), (2, 2)], "c0"), ([(0, 5), (0, 1), (3, 5)], "c1")]:
+            with self.subTest(spans):
+                found = check_speech(project(words, spans), "main")["findings"]
+                lost = [f for f in found if f["code"] == "meaning_word_removed"]
+                self.assertEqual([(f["words"], f["events"]) for f in lost], [(["not"], [event])])
+        self.assertEqual(self.codes(words, [(0, 5), (0, 1), (2, 5)]), [])
+
+    def test_polish_repetitions_are_checked_each_time(self):
+        words = talk("My nie kupujemy kawy.")
+        found = self.codes(words, [(0, 3), (0, 0), (2, 3), (0, 0), (2, 3)], "pl")
+        self.assertEqual(found.count(("meaning_word_removed", ["nie"])), 2)
+
     def test_a_dropped_qualifier_at_the_end_is_found(self):
         words = talk("It doubles your sales in some cases only.")
         self.assertIn("meaning_word_removed", [c for c, _ in self.codes(words, [(0, 3)])])

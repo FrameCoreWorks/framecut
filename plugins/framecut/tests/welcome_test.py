@@ -6,6 +6,21 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / 'skills' / 'framecut'
 
 
+class EditingGuidance(unittest.TestCase):
+    def test_conform_and_edit_advice_agree_with_the_camera_and_trim_tools(self):
+        skill = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+        manual = (SKILL / 'assets/framecut/README.md').read_text(encoding='utf-8')
+        craft = (SKILL / 'references/editor-craft.md').read_text(encoding='utf-8')
+        self.assertNotIn('refuses HLG and PQ', skill)
+        self.assertNotIn('HDR is explicitly rejected', manual)
+        self.assertIn('tagged HLG and PQ', skill)
+        self.assertNotIn('does not pick the speaker', craft)
+        self.assertIn('--by-speaker', craft)
+        roll = next(line for line in craft.splitlines() if line.startswith('| Roll, slip, slide'))
+        self.assertIn('replace_clip', roll)
+        self.assertNotIn('two `trim_clip`', roll)
+
+
 class WelcomeTest(unittest.TestCase):
     def test_embedded_welcome_matches_asset(self):
         text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')

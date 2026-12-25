@@ -247,6 +247,18 @@ def plan_cameras(project, sequence_id, synced, show, sound=None):
                 last['until'] = common + Fraction(clip['duration']) / fps
             else:
                 voice.append({'clip': clip['id'], 'start': clip['start'], 'end': clip['start'] + clip['duration'], 'from': common, 'until': common + Fraction(clip['duration']) / fps, 'gain': gain})
+            # The voice runs at normal speed, possibly from an earlier clip. Compare its playback
+            # with both ends of the chosen picture on the fitted recording clocks.
+            v = voice[-1]
+            picture_rate = 1 + Fraction(str(table[new['asset']]['drift']))
+            errors = []
+            for frame in (0, clip['duration']):
+                expected = there(table[sound], common + Fraction(frame) / fps / picture_rate)
+                played = there(table[sound], v['from']) + Fraction(clip['start'] - v['start'] + frame) / fps
+                errors.append(float(expected - played))
+            if max(map(abs, errors)) * float(fps) > 1:
+                warnings.append(f"{clip['id']}: estimated {sound} source time minus playback is {errors[0]*1000:+.1f} ms at the start "
+                                f"and {errors[1]*1000:+.1f} ms at the end. No drift correction applied. Check sync before rendering.")
             if clip.get('transition') or clip.get('keyframes', {}).get('gain_db'):
                 warnings.append(f"{clip['id']}: its sound crossfade or level curve is not carried over; set it on the new sound event")
         if new != clip:

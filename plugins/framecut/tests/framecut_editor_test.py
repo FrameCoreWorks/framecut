@@ -31,6 +31,15 @@ def synthetic():
 
 
 class Contracts(unittest.TestCase):
+    def test_reported_beats_and_bars_use_cut_rounding_at_half_frames(self):
+        from unittest.mock import patch
+        song = {'tempo': {'bpm': 120}, 'beats': [0.05, 0.55, 1.05], 'pulse': 'clear',
+                'bars': [{'start': 0.05}, {'start': 1.05}]}
+        with patch('music_map.music_map', return_value=song):
+            grid = beat_grid('song.wav', fps=10)
+        self.assertEqual(grid['beat_frames'], [1, 6, 11])
+        self.assertEqual(grid['bar_frames'], [1, 11])
+
     def two_clips(self, style):
         p = synthetic()
         p['sequences'][0]['duration'] = 105
