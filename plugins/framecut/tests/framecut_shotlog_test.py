@@ -101,6 +101,27 @@ class ShotLog(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(FrameCutError):
                 write_notes(self.project, ANALYSES, bad, None)
 
+    def test_short_notes_leave_earlier_and_later_speech_searchable(self):
+        analyses = {'cam': analysis(A, 6)}
+        self.project['analyses']['cam']['words'] = [
+            {'text': 'Opening', 'start': .1, 'end': .5}, {'text': 'Zebra.', 'start': 5, 'end': 5.4}]
+        self.log = write_notes(self.project, analyses, {'cam': {'0-1': 'first second'}}, None)
+        self.assertEqual(len(self.find('Opening')), 1)
+        hit, = self.find('Zebra')
+        self.assertEqual((hit['start'], hit['end'], hit['said'], hit['note']), (1, 6, 'Zebra.', ''))
+        self.assertEqual(self.find('Zebra', unused=True), [])
+        self.log = write_notes(self.project, analyses, {'cam': {'1-3': 'pan', '2-4': 'zoom'}}, self.log)
+        self.assertEqual(self.find('Zebra', unused=True)[0]['start'], 4)
+        self.assertEqual([(s['start'], s['end']) for s in to_describe(self.project, analyses, self.log)], [(4, 6)])
+
+    def test_a_note_can_cross_a_shot_boundary(self):
+        analyses = {'cam': analysis(A, 22, 30)}
+        self.log = write_notes(self.project, analyses, {'cam': {'21-22.3': 'pan'}}, None)
+        self.assertEqual([(s['shot'], s['start'], s['end']) for s in to_describe(self.project, analyses, self.log)],
+                         [(1, 0, 21), (2, 22.3, 30)])
+        hit, = self.find('engine')
+        self.assertEqual((hit['shot'], hit['start']), (2, 22.3))
+
     def test_times_are_read_as_people_write_them(self):
         self.assertEqual([moment(t) for t in ('41.2', '0:41.2', '1:02:03')], [41.2, 41.2, 3723])
 

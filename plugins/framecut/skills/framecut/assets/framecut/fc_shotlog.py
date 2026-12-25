@@ -80,8 +80,19 @@ def write_notes(project, analyses, notes, log):
     return log
 
 
-def described(entry, shot):
-    return any(n["start"] < shot["end"] and n["end"] > shot["start"] for n in entry["notes"])
+def undescribed(entry, shots):
+    """Yield the parts of each shot outside the union of its visual notes."""
+    notes = sorted(entry["notes"], key=lambda n: n["start"])
+    for shot in shots:
+        start, end = shot["start"], shot["end"]
+        for note in notes:
+            if note["start"] >= end or start >= end:
+                break
+            if note["start"] > start:
+                yield {**shot, "start": start, "end": note["start"]}
+            start = max(start, note["end"])
+        if start < end:
+            yield {**shot, "start": start}
 
 
 def to_describe(project, analyses, log):
@@ -97,7 +108,7 @@ def to_describe(project, analyses, log):
             for cell in sheet["cells"]:
                 where.setdefault(cell["shot"], folder + sheet["file"])
         rows += [{"asset": name, "shot": s["shot"], "start": s["start"], "end": s["end"], "sheet": where.get(s["shot"])}
-                 for s in data.get("shots", []) if not described(entry, s)]
+                 for s in undescribed(entry, data.get("shots", []))]
     return rows
 
 
@@ -125,15 +136,16 @@ def find_shots(project, log, queries, limit=12, asset=None, unused=False):
             limits.append(f"The notes of {name} belong to another file and were left out; analyze it and describe it again.")
             continue
         spoken = [w for w in project["analyses"].get(name, {}).get("words", []) if w.get("start") is not None]
-        bare = [s for s in entry["shots"] if not described(entry, s)]
-        silent, total = silent + len(bare), total + len(entry["shots"])
+        bare = list(undescribed(entry, entry["shots"]))
+        silent += len({s["shot"] for s in bare})
+        total += len(entry["shots"])
         for place in [*entry["notes"], *({**s, "note": "", "best": False} for s in bare)]:
             said = [w["text"] for w in spoken if place["start"] <= (w["start"] + w["end"]) / 2 < place["end"]]
             rows.append({"asset": name, "shot": place["shot"], "start": place["start"], "end": place["end"], "note": place["note"], "best": place["best"],
                          "seen": set(words_of(place["note"])), "heard": [(fold(w), i) for i, w in enumerate(said)], "said": said,
                          "used_in": [clip for a, b, clip in used.get(name, []) if a < place["end"] and b > place["start"]]})
     if silent:
-        limits.insert(0, f"{silent} of {total} shots have no note and were searched only by what is said in them; log-shots lists them.")
+        limits.insert(0, f"{silent} of {total} shots have gaps in the notes. Those intervals were searched by speech alone. log-shots lists them.")
     asked = [list(dict.fromkeys(words_of(q))) for q in queries]
     vocabulary = [r["seen"] | {w for w, _ in r["heard"]} for r in rows]
     weight = {}
