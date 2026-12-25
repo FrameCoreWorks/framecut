@@ -491,18 +491,21 @@ def duck_gain(intervals, amplitude, offset):
     return f"volume='1-(1-{amplitude})*({'+'.join(terms)})':eval=frame"
 
 
-def lay(layers, first, args, graph, last, seq, d, origin=0):
+def lay(layers, first, args, graph, last, seq, d, origin=0, end=None):
     """Overlays on the picture `last`, in timeline order of the list; `origin` is the frame the picture starts at."""
     fps = ratio(seq["fps"])
     for i, (event, layer) in enumerate(layers, first):
         args += ["-i", str(layer)]
         begin, frames = event_start(event, seq) - origin, event["duration"]
-        cut = f"trim=start_frame={-begin}," if begin < 0 else ""
-        frames, begin = frames + min(0, begin), max(0, begin)
-        start, duration = Fraction(begin) / fps, Fraction(frames) / fps
-        graph.append(f"[{i}:v]{cut}setpts=PTS-STARTPTS+{decimal(start)}/TB[o{i}]")
+        # The prepared layer is already at sequence fps. Trim in source frames, then
+        # put it on the chunk's integer clock. A rounded seconds gate can lose frame zero.
+        skip = max(0, -begin)
+        if end is not None:
+            frames = min(frames, end - origin - begin)
+        graph.append(f"[{i}:v]trim=start_frame={skip}:end_frame={frames},"
+                     f"settb={fps.denominator}/{fps.numerator},setpts=N+{max(0, begin)}[o{i}]")
         x, y = round(d["width"]*event["rect"][0]), round(d["height"]*event["rect"][1])
-        graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0:enable='gte(t,{decimal(start)})*lt(t,{decimal(start+duration)})'[v{i}]")
+        graph.append(f"[{last}][o{i}]overlay=x={x}:y={y}:format=rgb:eof_action=pass:repeatlast=0[v{i}]")
         last = f"v{i}"
     return last
 
@@ -520,7 +523,7 @@ def lay_many(picture, layers, seq, d, cache):
         def build(out):
             args = [*(["-ss", decimal((Fraction(a) - Fraction(1, 2)) / fps)] if a else []), "-i", str(picture)]
             graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
-            last = lay(here, 1, args, graph, "v0", seq, d, a)
+            last = lay(here, 1, args, graph, "v0", seq, d, a, b)
             graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,{TAGGED}[laid]")
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[laid]", "-an", "-r", str(fps), "-frames:v", str(b - a), *stage_codec(d),
                     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", str(out)], cache.timeout)
