@@ -438,12 +438,17 @@ def speech_intervals(project, seq):
     from fc_captions import project_captions
     fps = float(ratio(seq["fps"]))
     spans = {}
-    for word in project_captions(project, {**seq, "captions": {}})["words"]:
+    dialogue = [e for e in [*seq["clips"], *seq.get("audio", [])]
+                if e.get("bus", "dialogue") == "dialogue" and not e.get("mute") and not e.get("freeze")]
+    # The subtitle selection is independent of the mix. Reuse the source and anchor mapping for both lanes.
+    projection = project_captions(project, {**seq, "captions": {"sources": {e["id"] for e in dialogue}}})
+    uncertain = {w["clip"] for w in projection["warnings"] if w["code"] in ("unknown_timing", "partial_segment", "subframe_word")}
+    for word in projection["words"]:
         spans.setdefault(word["clip"], []).append((word["start"] / fps, word["end"] / fps))
     result = {}
-    for clip in seq["clips"]:
+    for clip in dialogue:
         analysis = project["analyses"].get(clip["asset"])
-        if not (analysis and (analysis.get("words") or analysis.get("segments"))):
+        if clip["id"] in uncertain or not (analysis and (analysis.get("words") or analysis.get("segments"))):
             continue
         merged = []
         for start, end in sorted(spans.get(clip["id"], [])):

@@ -49,6 +49,30 @@ class Contracts(unittest.TestCase):
             self.assertEqual(source+source_offset(right,n,Fraction(30)),source_offset(c,n+23,Fraction(30)))
         self.assertEqual(c['duration'],60)
 
+    def test_ducking_uses_anchored_dialogue_even_if_subtitles_choose_another_clip(self):
+        from fc_render import audio_events, dialogue_spans, speech_intervals
+        p = project()
+        seq = p['sequences'][0]
+        for clip in seq['clips']:
+            clip['mute'] = True
+        seq['audio'] = [{'id': 'rec', 'asset': 'a', 'anchor': {'clip': 'one', 'offset': 15},
+                         'duration': 90, 'source_in': 2000, 'bus': 'dialogue'}]
+        events = audio_events(p, seq)
+        analysis = p['analyses']['a'] = {'words': [{'id': 'w', 'text': 'Yes', 'start': 3, 'end': 3.2}]}
+        for sources in ([], ['one'], ['rec']):
+            seq['captions'] = {'sources': sources}
+            start, end = dialogue_spans(p, seq, events)[0]
+            self.assertAlmostEqual(start, 1.35)
+            self.assertAlmostEqual(end, 2.1)
+        seq['audio'][0]['source_in'] = 5000
+        self.assertEqual(dialogue_spans(p, seq, events), [])  # timed, outside the spoken phrase
+        analysis['words'][0].update(start=None, end=None)
+        self.assertEqual(dialogue_spans(p, seq, events), [(.5, 3.5)])
+        analysis.clear()
+        self.assertEqual(dialogue_spans(p, seq, events), [(.5, 3.5)])
+        seq['audio'][0]['bus'] = 'music'
+        self.assertEqual(speech_intervals(p, seq), {})
+
     def test_inverse_curve_projects_real_words(self):
         from fc_captions import project_captions
         p=project();seq=p['sequences'][0];c=seq['clips'][0]
