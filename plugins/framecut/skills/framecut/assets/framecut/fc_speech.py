@@ -386,6 +386,7 @@ def check_speech(project, sequence_id):
         if reading["word_times"]:
             units, _ = _units(project["analyses"][asset])
             readings[asset] = {"language": reading["language"], "sentences": reading["sentences"], "units": {u["id"]: u for u in units},
+                               "position": {u["id"]: i for i, u in enumerate(units)},
                                "of": {w: i for i, s in enumerate(reading["sentences"]) for w in s["words"]},
                                "spare": {f["word"] for f in reading["fillers"]} | {r["words"][0] for r in reading["repeats"]},
                                "takes": [set(t["sentences"]) for t in reading["takes"]]}
@@ -410,10 +411,9 @@ def check_speech(project, sequence_id):
                 report("cut_inside_word", span, [u["text"]], f"The cut falls inside \"{u['text']}\"")
         if ids:
             lines.append((span, r, ids))
-    everywhere = {}
-    for span, r, ids in lines:
-        everywhere.setdefault(span["asset"], set()).update(ids)
-    seen = set()
+    # Only forward pieces of the same sentence can complete this use of a quote.
+    occurrences = []
+    last_position = None
     previous = None     # (asset, reading, last heard word id)
     for span, r, ids in lines:
         asset, sentences = span["asset"], r["sentences"]
@@ -432,6 +432,14 @@ def check_speech(project, sequence_id):
             tail_missing = p_word not in _tail(last, p_r)
             if tail_missing and (p_asset != asset or last is not opening):
                 report("sentences_spliced", span, [], f"\"{last['text']}\" is cut before its end and runs into \"{opening['text']}\"")
+        for word in ids:
+            index = r["of"][word]
+            position = r["position"][word]
+            key = asset, index
+            if not occurrences or occurrences[-1][0] != key or position <= last_position:
+                occurrences.append((key, span, r, set()))
+            occurrences[-1][3].add(word)
+            last_position = position
         for index in dict.fromkeys(r["of"][w] for w in ids):
             s = sentences[index]
             if index and not s["text"].rstrip("\"'”’»)").endswith("?") and starts_whole and index == r["of"][ids[0]] and sentences[index - 1]["text"].rstrip("\"'”’»)").endswith("?") \
@@ -439,19 +447,15 @@ def check_speech(project, sequence_id):
                 question = previous[1]["sentences"][previous[1]["of"][previous[2]]]
                 if question["text"].rstrip("\"'”’»)").endswith("?") and question is not sentences[index - 1]:
                     report("answer_under_another_question", span, [], f"\"{s['text']}\" answered \"{sentences[index - 1]['text']}\", not \"{question['text']}\"")
-            if (asset, index) in seen:
-                continue
-            seen.add((asset, index))
-            missing = [w for w in s["words"] if w not in everywhere[asset] and w not in r["spare"]]
-            if missing:
-                lost = [_bare(r["units"][w]["text"]) for w in missing if _keeps(r["language"], r["units"][w]["text"])]
-                gone = " ".join(r["units"][w]["text"] for w in missing)
-                if lost:
-                    report("meaning_word_removed", span, lost, f"\"{s['text']}\" loses \"{gone}\"")
-                else:
-                    report("sentence_shortened", span, [], f"\"{s['text']}\" loses \"{gone}\"")
         heard.append({"at_seconds": round(float(Fraction(span["at"]) / fps), 3), "asset": asset, "events": span["events"], "text": text})
         previous = (asset, r, ids[-1])
+    for (_, index), span, r, kept in occurrences:
+        s = r["sentences"][index]
+        missing = [w for w in s["words"] if w not in kept and w not in r["spare"]]
+        if missing:
+            lost = [_bare(r["units"][w]["text"]) for w in missing if _keeps(r["language"], r["units"][w]["text"])]
+            gone = " ".join(r["units"][w]["text"] for w in missing)
+            report("meaning_word_removed" if lost else "sentence_shortened", span, lost, f"\"{s['text']}\" loses \"{gone}\"")
     for n, (span, r, ids) in enumerate(lines):
         last_index = r["of"][ids[-1]]
         s = r["sentences"][last_index]
