@@ -375,8 +375,35 @@
                 "required": [
                   "shape"
                 ],
+                "dependentRequired": {
+                  "target_id": ["revision"],
+                  "revision": ["target_id"],
+                  "retained": ["rect"]
+                },
                 "additionalProperties": false,
                 "properties": {
+                  "target_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                    "description": "Stable among the masked effects of this clip or overlay."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Target edit count. Use the full target_revision token from timeline-read to edit."
+                  },
+                  "retained": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 15,
+                    "items": {
+                      "type": "array",
+                      "minItems": 4,
+                      "maxItems": 4,
+                      "items": {"type": "number"}
+                    },
+                    "description": "Previous fixed outlines still protected by this inside mask."
+                  },
                   "shape": {
                     "enum": [
                       "ellipse",

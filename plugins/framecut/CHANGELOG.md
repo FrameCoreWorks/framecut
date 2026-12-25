@@ -4,6 +4,8 @@
 
 Trigger: hostile post-release review of 0.26.2.
 
+- Hiding a second face or plate no longer replaces the first mask: a new area is added, and replacing one needs its id.
+- Automatic face hiding checks every shown frame; a clip with a gap is covered in previews and cannot be rendered as final.
 - The project passport keeps locked copy lines when the whole list is replaced (now identical to Creative Studio).
 - The final check fails when picture and sound do not start together.
 - Only a render job writes a render receipt, and comparing edits reads the same music events as the mixer.

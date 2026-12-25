@@ -38,12 +38,13 @@ def tempo_filters(speed):
 
 def compile_project(project, root, deliverable_id):
     from fc_camera import camera_of
+    from fc_mask import masked, unmasked_reuse
     validate(project, root, True)
     d = next((x for x in project["deliverables"] if x["id"] == deliverable_id), None)
     require(d is not None, "Unknown deliverable")
     seq = next(x for x in project["sequences"] if x["id"] == d["sequence"])
     fps = ratio(seq["fps"])
-    warnings = []
+    warnings = list(unmasked_reuse(project, seq, fps))
     for event in [*seq["clips"], *seq.get("overlays", []), *seq.get("audio", [])]:
         asset = project["assets"][event["asset"]]
         look = camera_of(asset)
@@ -55,8 +56,7 @@ def compile_project(project, root, deliverable_id):
             from fc_steady import load
             load(root, asset, event, fps)
         if event.get("effects") and asset["kind"] != "audio":
-            from fc_mask import masked
-            masked(root, asset, event, fps)
+            masked(root, asset, event, fps, warnings)
         if "motion_contract" in asset:
             ref = asset["motion_contract"]
             contract_path = confined(root, ref["path"], True)
@@ -807,7 +807,7 @@ def take_lock(lock, root, project):
         return
 
 
-FATAL_WARNINGS = {"clipped_word", "partial_segment", "subframe_word", "kinetic_requires_word_timing", "captions_without_timing",
+FATAL_WARNINGS = {"mask_gap", "clipped_word", "partial_segment", "subframe_word", "kinetic_requires_word_timing", "captions_without_timing",
                   "caption_layout_overflow", "caption_text_collision", "unbound_motion", "font_missing_glyphs"}
 
 
@@ -1000,7 +1000,7 @@ def render_preflight(project, root, deliverable_id, out_relative, mode="preview"
     blockers = final_blockers(plan["warnings"], seq)
     if mode != "preview":
         require(project.get("authorization"), "Record the user's existing instruction covering this final", "authorization_missing")
-        require(not blockers, f"Resolve caption/meaning/layout warnings before final ({d['id']}): " + blocker_detail(blockers), "qa_failed")
+        require(not blockers, f"Resolve blocking warnings before final ({d['id']}): " + blocker_detail(blockers), "qa_failed")
     output = confined_output(root, out_relative)
     require(not output.exists(), "Output directory already exists; use a new revision path")
     require(output != Path(root).resolve(), "Cannot overwrite project root")
@@ -1166,6 +1166,8 @@ def delivery_readiness(review, receipt=None):
     validate_review(review)
     if review["outcome"] != "pass":
         return {"status": "BLOCKED", "reason": review["outcome"]}
+    if receipt and any(w.get("code") == "mask_reuse" for w in receipt.get("warnings", [])) and review.get("mask_reuse_checked") is not True:
+        return {"status": "REVIEW_REQUIRED", "reason": "Check all unmasked uses of protected footage and record mask_reuse_checked"}
     complete = review.get("coverage") == "full" and review["picture_watched"] and (review["audio_heard"] or review.get("audio_intentionally_silent") is True)
     return {"status": "READY" if complete else "REVIEW_REQUIRED", "reason": "Recorded full review passed" if complete else "Passing sampled/incomplete review does not cover the full film"}
 
