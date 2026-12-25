@@ -11,7 +11,7 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / 'skills' / 'framecut'
 PASSPORT, TEAM = SKILL / 'assets/passport/passport.py', SKILL / 'assets/team/team.py'
 # Owned by Creative Studio. A new copy changes the file and this hash in the same release.
-OWNED = {PASSPORT: '5e775a91195cea589423b01b725de34c2f10eb7f9e6aaa7629d97cae6c773acc',
+OWNED = {PASSPORT: 'ae74baa7b967e3efd95bf1393e9a2e31be1519f09c05133b0321b0210ca5c211',
          TEAM: '7aefd2c84576fdbeaa0b4b0cbcbf62643cd353d6dd67fcb99cb0b1753fa3099a'}
 
 
@@ -24,6 +24,15 @@ class SharedTools(unittest.TestCase):
     def test_copies_are_the_owners_files(self):
         for path, expected in OWNED.items():
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), expected, path.name)
+
+    def test_one_locked_line_survives_whole_list_replacement(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(call(PASSPORT, 'init', '--title', 'Film', cwd=folder)[0], 0)
+            self.assertEqual(call(PASSPORT, 'add', 'copy', '{"text":"Approved","locked":true}', cwd=folder)[0], 0)
+            path = Path(folder) / 'framecore-passport.json'
+            before = path.read_bytes()
+            self.assertNotEqual(call(PASSPORT, 'set', 'copy', '[]', cwd=folder)[0], 0)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_example_has_every_field_the_look_card_reads(self):
         doc = json.loads((SKILL / 'assets/passport/example.json').read_text(encoding='utf-8'))

@@ -4,17 +4,19 @@ from fc_core import (event_start, fingerprint, identifier, integer, keys, ratio,
 from fc_time import trim_time
 
 EDIT_OPERATIONS = {'split_clip', 'trim_clip', 'move_clip', 'remove_clip', 'freeze_frame',
-                   'set_keyframes', 'set_speed_curve', 'set_effects', 'set_steady', 'set_framing'}
+                   'set_keyframes', 'set_speed_curve', 'set_effects', 'edit_mask', 'set_steady', 'set_framing'}
 
 
 def timeline_read(project, sequence_id=None):
+    from fc_mask import mask_targets
     sequences = [s for s in project['sequences'] if sequence_id is None or s['id'] == sequence_id]
     require(sequences or sequence_id is None, 'Unknown sequence')
     return {'project': project['id'], 'revision': project['revision'], 'project_hash': fingerprint(project),
             'sequences': [{'id': s['id'], 'fps': s['fps'], 'duration': s['duration'],
                            'lanes': {lane: [{**{k: copy.deepcopy(e[k]) for k in ('id', 'asset', 'duration', 'source_in', 'speed', 'speed_curve', 'freeze', 'text', 'anchor') if k in e},
                                              'start': event_start(e, s), 'locked': e['id'] in project.get('locks', []),
-                                             'animated': bool(e.get('keyframes')), 'effects': e.get('effects', [])}
+                                             'animated': bool(e.get('keyframes')), 'effects': copy.deepcopy(e.get('effects', [])),
+                                             **({'mask_targets': mask_targets(project, s['id'], e)} if any('mask' in fx for fx in e.get('effects', [])) else {})}
                                             for e in sorted(s.get(lane, []), key=lambda e: (event_start(e, s), e['id']))]
                                      for lane in ('clips', 'audio', 'overlays', 'texts')}} for s in sequences]}
 
@@ -91,6 +93,11 @@ def apply_edit(project, op):
     matches = [e for lane in ('clips', 'audio', 'overlays', 'texts') for e in seq.get(lane, []) if e['id'] == op.get('id')]
     require(len(matches) == 1, 'Unknown event ID')
     clip = matches[0]
+    if kind == 'edit_mask':
+        from fc_mask import edit_mask
+        require(clip in seq['clips'] or clip in seq.get('overlays', []), 'A mask needs a clip or overlay')
+        edit_mask(project, seq['id'], clip, value)
+        return
     if kind in ('set_keyframes', 'set_speed_curve', 'set_effects'):
         field = {'set_keyframes': 'keyframes', 'set_speed_curve': 'speed_curve', 'set_effects': 'effects'}[kind]
         clip[field] = copy.deepcopy(value)

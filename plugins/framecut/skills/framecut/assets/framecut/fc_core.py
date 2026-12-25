@@ -462,8 +462,16 @@ def apply_operations(project, operations):
     result = copy.deepcopy(project)
     invalidated = set()
     for op in operations:
-        keys(op, ("op", "sequence", "id", "value"), ("op", "value"))
+        keys(op, ("op", "sequence", "id", "value", "replace_masks_at"), ("op", "value"))
         kind = op["op"]
+        bulk = kind in ("set_effects", "replace_clip", "set_sequence", "set_overlays")
+        protected = None
+        if "replace_masks_at" in op:
+            require(bulk, "replace_masks_at applies only to whole-list edits")
+            require(op["replace_masks_at"] == fingerprint(result), "Read the current timeline before replacing masks", "stale_revision")
+        elif bulk:
+            from fc_mask import protected_effects
+            protected = protected_effects(result, op)
         from fc_edit import EDIT_OPERATIONS, apply_edit
         if kind in EDIT_OPERATIONS:
             apply_edit(result, op)
@@ -496,6 +504,9 @@ def apply_operations(project, operations):
                 seq["clips"][index] = op["value"]
             else:
                 raise FrameCutError("unsupported_operation", f"Unsupported edit operation: {kind}")
+        if protected:
+            require(not (protected - protected_effects(result, op)), "This edit would remove or change a hiding mask. "
+                    "Read the current timeline and use plan-mask for corrections.", "edit_conflict")
         invalidated.update(("projection", "render", "delivery"))
         if kind not in ("set_captions", "set_texts", "set_overlays", "set_brief", "set_authorization", "set_locks"):
             invalidated.update(("picture", "mix", "caption_timing", "interchange"))

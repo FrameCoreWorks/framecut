@@ -4,6 +4,10 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-25
 
+- FrameCut 0.26.3: fixes from the post-release review.
+
+## 2026-12-25
+
 - FrameCut 0.26.2: fixes to short overlays, music ducking, quote checks, review stills, the export timing check and render reuse.
 
 ## 2026-12-24

@@ -13,7 +13,6 @@ from fc_core import confined, file_hash, plugin_version, read_json, require
 from fc_render import verify_delivery
 
 
-OPERATIONS = ("brief", "analyze", "transcribe", "edit", "captions", "storyboard", "render", "review", "export")
 KINDS = {".mp4": "video", ".srt": "subtitles", ".vtt": "subtitles", ".ass": "subtitles", ".jpg": "image", ".png": "image", ".json": "data"}
 
 
@@ -34,6 +33,7 @@ def task_result(project, root, bundle, request=None, host=None):
         require(request.get("contract") == "framecore-task-request/1", "The request is not a framecore-task-request/1")
         require(asked.get("plugin") in (None, "framecut") and asked.get("capability") in (None, "framecut"),
                 "The request names another provider; FrameCut answers only framecut/framecut")
+        require(asked.get("operation") == "render", "task-result verifies a render bundle only. Use the requested operation's report.")
     verified = verify_delivery(project, root, bundle)
     folder = confined(root, bundle)
     receipt = read_json(folder / "receipt.json")
@@ -66,10 +66,9 @@ def task_result(project, root, bundle, request=None, host=None):
     unexecuted = [] if reviewed else [{"check": "visual_audio_review", "reason": "No picture/audio review is recorded for this bundle; run `review` after watching and listening."}]
     if readiness["status"] == "PREVIEW_ONLY":
         unexecuted.append({"check": "final_render", "reason": readiness["reason"]})
-    operation = asked.get("operation") if asked.get("operation") in OPERATIONS else "render"
     return {"contract": "framecore-task-result/1", "task_id": request.get("task_id"),
             "origin": request.get("origin", "standalone"), "requester": request.get("requester"), "owner": request.get("owner"),
-            "provider": {"plugin": "framecut", "version": plugin_version(), "capability": "framecut", "operation": operation,
+            "provider": {"plugin": "framecut", "version": plugin_version(), "capability": "framecut", "operation": "render",
                          "command": asked.get("command")},
             "status": status, "host": host or request.get("host") or platform.system().lower() or None,
             "model": request.get("model"), "inputs": inputs, "outputs": outputs,

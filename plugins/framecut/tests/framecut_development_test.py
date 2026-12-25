@@ -234,6 +234,14 @@ class Media(unittest.TestCase):
             fc_render.capabilities = real_caps
             fc_media._FILTERS.clear(); fc_media._FILTERS.update(real_filters)
 
+    def test_bundle_cannot_answer_a_transcription_request(self):
+        from fc_result import task_result
+        request = {'contract': 'framecore-task-request/1', 'task_id': 't', 'origin': 'studio',
+                   'requester': {'plugin': 'framecore-work-creative-studio'},
+                   'provider': {'plugin': 'framecut', 'capability': 'framecut', 'operation': 'transcribe'}}
+        with self.assertRaisesRegex(FrameCutError, 'render bundle only'):
+            task_result(self.p, self.root, 'cut', request)
+
     def test_task_result_answers_the_request_with_hashed_outputs(self):
         schema = json.loads((Path(__file__).resolve().parents[1]/'contracts/framecore-task.schema.json').read_text())
         def problems(value, node, where='$'):

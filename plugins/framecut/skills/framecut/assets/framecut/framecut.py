@@ -310,6 +310,11 @@ def main(argv=None):
             q.add_argument("--shape", choices=("ellipse", "box"), default="ellipse")
             q.add_argument("--feather", type=float, help="How far the edge fades, as a share of the shape's smaller side, 0 to 1 (default .08 to hide, .35 otherwise)")
             q.add_argument("--outside", action="store_true", help="The effect works everywhere but in the shape")
+            intent = q.add_mutually_exclusive_group()
+            intent.add_argument("--add", action="store_true", help="Add a separate target even for identical masks")
+            intent.add_argument("--retry", metavar="ID", help="Retry one target, preserving its earlier hiding outline")
+            intent.add_argument("--replace", metavar="ID", help="Replace only this target, releasing its old outline")
+            q.add_argument("--target-revision", help="Current target_revision from timeline-read or the last applied mask plan")
             q.add_argument("--stay", action="store_true", help="Do not follow: the shape stays where it was marked")
             q.add_argument("--folder", default="media/masks", help="Project-relative folder for the followed paths")
             q.add_argument("--sheet", help="New project-relative .jpg: twelve frames with the effect on, including those where the thing was not seen")
@@ -548,8 +553,9 @@ def main(argv=None):
                 target, operations = confined_output(root, args.out), confined_output(root, args.ops_out)
                 sheet = confined_output(root, args.sheet) if args.sheet else None
                 require(sheet is None or sheet.suffix.lower() in (".jpg", ".jpeg", ".png") and not sheet.exists(), "--sheet needs a new .jpg or .png path")
+                action = "add" if args.add else "retry" if args.retry is not None else "replace" if args.replace is not None else "auto"
                 result = plan_mask(project, args.sequence, args.clip, root, confined_output(root, args.folder), on, args.effect, params, args.at, args.shape, args.feather, args.outside,
-                                   not args.stay, args.python, sheet)
+                                   not args.stay, args.python, sheet, action=action, target_id=args.retry or args.replace, target_revision=args.target_revision)
                 atomic_json(target, result)
                 atomic_json(operations, result["operations"])
                 result = {**{k: v for k, v in result.items() if k != "operations"}, "path": args.out, "operations_path": args.ops_out, "sheet": args.sheet}

@@ -11,6 +11,15 @@ from fc_render import verify_video
 
 
 class DeliveryCadence(unittest.TestCase):
+    def test_uniform_picture_delayed_against_sound(self):
+        with tempfile.TemporaryDirectory() as folder:
+            film = Path(folder) / 'shift.mp4'
+            ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=2',
+                    '-f', 'lavfi', '-i', 'sine=r=48000:d=2', '-vf', 'setpts=PTS+6',
+                    '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-c:a', 'aac', str(film)])
+            with self.assertRaisesRegex(FrameCutError, 'start times'):
+                verify_video(film, {'fps': {'num': 30, 'den': 1}, 'duration': 60}, {'width': 160, 'height': 90})
+
     def test_one_late_picture_among_sixty(self):
         with tempfile.TemporaryDirectory() as folder:
             for name, num, den in [('late', 30, 1), ('even', 30, 1), ('fraction', 30000, 1001)]:

@@ -56,12 +56,17 @@ def resolve(applied, domain=None):
 
 def validate_effects(effects, domain):
     require(isinstance(effects, list) and len(effects) <= 16, 'At most 16 effects per event')
+    targets = set()
     for effect in effects:
         resolve(effect, domain)
         if 'mask' in effect:
             from fc_mask import validate_mask
             require(domain == 'picture', 'Only a picture effect can have a mask')
             validate_mask(effect['mask'])
+            if 'target_id' in effect['mask']:
+                target = effect['mask']['target_id']
+                require(target not in targets, 'Duplicate mask target ID', 'edit_conflict')
+                targets.add(target)
 
 
 def catalogue_info():

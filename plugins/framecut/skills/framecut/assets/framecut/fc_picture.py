@@ -145,7 +145,7 @@ def still_frames(raw, size, event, delivery, alpha):
     from fc_effects import moves
     source = pillow().frombytes('RGBA', size, raw)
     event = effective_event(event, delivery)
-    moving = moves(event.get('effects', []))
+    moving = moves(event.get('effects', [])) or bool(event.get('_masks'))
     placed = done = place_key = done_key = None
     for frame in range(event['duration']):
         v = parameters(event, frame)
@@ -163,6 +163,9 @@ def place(image, event, delivery, frame, v):
     from PIL import ImageOps
     from fc_effects import picture
     width, height = delivery['width'], delivery['height']
+    # A guessed position can expose the subject in a preview or a review still.
+    if event.get('_mask_gaps') and event['_mask_gaps'][frame]:
+        return Image.new('RGBA', (width, height), (0, 0, 0, 255))
     if image.mode != 'RGBA':
         image = image.convert('RGBA')
     x,y,w,h = event.get('crop', [0,0,1,1])
