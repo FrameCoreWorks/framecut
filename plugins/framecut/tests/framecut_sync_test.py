@@ -66,6 +66,24 @@ class Sync(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+    def test_drift_warning_is_relative_to_the_picture_and_the_continuous_voice(self):
+        seq = self.project['sequences'][0]
+        clips = [{'id': f'c{i}', 'asset': 'a', 'source_in': round(i * 200 / Fraction(self.project['assets']['a']['probe']['time_base'])),
+                  'start': i * 5000, 'duration': 5000} for i in range(3)]
+        assets = {k: {**a, 'probe': {**a['probe'], 'duration': 610}} for k, a in self.project['assets'].items()}
+        p = {**self.project, 'sequences': [{**seq, 'duration': 15000, 'clips': clips}], 'assets': assets}
+        for drift, expected in ((.0002, '+120.0'), (-.0002, '-120.0'), (0, None)):
+            rec = {'found': True, 'offset': 0, 'drift': drift}
+            found = {**self.found, 'recordings': {'rec': rec, 'b': rec}}
+            plan = plan_cameras(p, 'main', found, {}, 'rec')
+            self.assertEqual(len(plan['voice']), 1)
+            self.assertEqual(len(plan['warnings']), 2 if drift else 0)
+            if drift:
+                self.assertIn(expected + ' ms at the end', plan['warnings'][-1])
+            # Matching picture and sound clocks have no relative drift on a single take.
+            single = {**p, 'sequences': [{**seq, 'clips': [{**clips[0], 'duration': 15000}], 'duration': 15000}]}
+            self.assertEqual(plan_cameras(single, 'main', found, {'c0': 'b'}, 'rec')['warnings'], [])
+
     def test_the_transform_comes_back_and_a_delay_is_found(self):
         dice = random.Random(3)
         values = [dice.random() for _ in range(64)]
