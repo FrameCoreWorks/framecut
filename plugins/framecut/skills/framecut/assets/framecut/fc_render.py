@@ -721,8 +721,22 @@ def verify_video(path, seq, d, timeout=300):
     fps = ratio(seq["fps"])
     require(p.get("width") == d["width"] and p.get("height") == d["height"], "Output dimensions differ", "qa_failed")
     require(Fraction(p["fps"]) == fps, "Output frame rate differs", "qa_failed")
-    out, _ = run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "json", str(path)], timeout)
-    frames = int(json.loads(out)["streams"][0]["nb_read_frames"])
+    # Count the decoded frames and check their presentation times in the same pass.
+    # A single delayed picture can leave both the average rate and count unchanged.
+    out, _ = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts:frame_side_data=",
+                  "-of", "default=noprint_wrappers=1", str(path)], timeout)
+    step = 1 / (fps * Fraction(p["time_base"]))
+    frames, first, previous = 0, None, None
+    for match in re.finditer(r"^pts=(-?\d+)$", out, re.M):
+        pts = int(match[1])
+        if first is None:
+            first = pts
+        # Relative to the first PTS, rounding each endpoint can cost up to one tick.
+        error = abs((pts - first) * step.denominator - frames * step.numerator)
+        require((previous is None or pts > previous) and error <= step.denominator,
+                f"Off-grid presentation time at frame {frames}", "qa_failed")
+        previous = pts
+        frames += 1
     require(frames == seq["duration"], f"Expected {seq['duration']} frames, decoded {frames}", "qa_failed")
     _, errors = run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"], timeout)
     require(not errors.strip(), "Output decode errors", "qa_failed")
