@@ -190,6 +190,26 @@ class Media(unittest.TestCase):
 
     def tearDown(self):self.tmp.cleanup()
 
+    def test_crop_fade_and_unused_font_rebuild_only_the_affected_stages(self):
+        def movie(name):
+            result = render(self.p, self.root, 'wide', name)
+            return set(result['cache_built']), set(result['cache_hits'])
+        seq = self.p['sequences'][0]
+        clip = seq['clips'][0]
+        movie('original')
+        clip['crop'] = [0, 0, .8, .8]
+        built, hits = movie('cropped')
+        self.assertIn('visual', built)
+        self.assertIn('mix', hits)
+        clip['fade'] = .1
+        built, hits = movie('faded')
+        self.assertIn('mix', built)
+        self.assertIn('visual', hits)
+        seq['captions'] = {'enabled': False, 'font': 'DejaVu Serif'}
+        built, hits = movie('unused-font')
+        self.assertEqual(built, set())
+        self.assertTrue({'visual', 'mix'} <= hits)
+
     def test_ffmpeg_without_libass_renders_text_free_edits_and_names_the_gap(self):
         # Homebrew FFmpeg has no libass; only burned captions/titles need it (audit 2026-11-29).
         import fc_media, fc_render

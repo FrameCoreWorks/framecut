@@ -227,7 +227,7 @@ def join(parts, frames, fps, out, timeout):
 
 
 def clip_settings(asset, event, d, fps, alpha=False):
-    settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "transition", "bus")},
+    settings = {"source": asset["sha256"], "probe": asset["probe"], "event": {k: v for k, v in event.items() if k not in ("start", "anchor", "note", "gain_db", "mute", "fade", "transition", "bus")},
                 "width": d["width"], "height": d["height"], "fps": str(fps), "fit": event.get("fit", d.get("fit", "contain")), "alpha": alpha, "camera": asset.get("camera")}
     if d.get("master"):
         settings["master"] = True
@@ -611,7 +611,8 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
-    settings = {"events": [{**e, "resolved_start": event_start(e, seq)} for e in events],
+    # Crop belongs to the picture. Keep all timing, edge fades, gain curves and sound effects in the key.
+    settings = {"events": [{**{k: v for k, v in e.items() if k != "crop"}, "resolved_start": event_start(e, seq)} for e in events],
                 "assets": {e["asset"]: {"sha256": project["assets"][e["asset"]]["sha256"], "probe": project["assets"][e["asset"]]["probe"],
                                        **({"voice": project["assets"][e["asset"]]["voice"]["sha256"]} if project["assets"][e["asset"]].get("voice") else {})} for e in events},
                 "fps": str(fps), "samples": samples, "lufs": d.get("lufs"), "master": 2, "duck_default": DEFAULT_DUCK_DB,
@@ -1016,7 +1017,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
     from fc_effects import catalogue_info
     env["effect_catalogue_hash"] = catalogue_info()["catalogue_hash"]
     env["adapter_hash"] = fingerprint({p.name: file_hash(p) for p in Path(__file__).parent.glob('*.py')})
-    if shutil.which("fc-match"):
+    if ass_events(plan["ass"]) and shutil.which("fc-match"):
         font_file = run(["fc-match", "-f", "%{file}", seq.get("captions", {}).get("font", "DejaVu Sans")], 10)[0].strip()
         if Path(font_file).is_file():
             env["font"] = {"requested": seq.get("captions", {}).get("font", "DejaVu Sans"), "sha256": file_hash(font_file)}
