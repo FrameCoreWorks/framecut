@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import re
 import shutil
 import subprocess
 import textwrap
@@ -24,8 +25,20 @@ def ends_sentence(text):
     return text[-1:] in ".!?…" and text.lower().lstrip("„\"'(") not in TITLES if text else False
 
 
-def caption_language(project):
-    return str((project.get("brief") or {}).get("language", "en")).lower().replace("_", "-").split("-")[0]
+def primary_language(tag):
+    code = tag.strip().lower().replace("_", "-").split("-")[0] if isinstance(tag, str) else ""
+    return code if code not in ("", "auto", "und") else "unknown"
+
+
+def caption_language(project, words=()):
+    """An agreed target takes precedence over the language of the projected speech."""
+    brief = project.get("brief") or {}
+    for key in ("caption_language", "language"):
+        target = primary_language(brief.get(key))
+        if target != "unknown":
+            return target
+    languages = {primary_language(project["analyses"][a].get("language")) for a in {w["asset"] for w in words}}
+    return languages.pop() if len(languages) == 1 else "unknown"
 
 
 class WordTimes:
@@ -50,13 +63,16 @@ def project_captions(project, seq):
     fps = ratio(seq["fps"])
     style = seq.get("captions", {})
     result, warnings = [], []
-    events = seq["clips"]
+    events = [e for e in [*seq["clips"], *seq.get("audio", [])] if not e.get("freeze")]
     if "sources" in style:
-        events = [e for e in [*seq["clips"], *seq.get("audio", [])] if e["id"] in style["sources"]]
+        events = [e for e in events if e["id"] in style["sources"]]
+    else:
+        # Resolve again after every edit. Pinning recorder IDs here would lose later dialogue.
+        events = [e for e in events if not e.get("mute") and e.get("bus", "dialogue") == "dialogue"]
+        # Keep authored transcripts on silent pictures when the edit has no dialogue track.
+        events = [e for e in events if project["assets"][e["asset"]]["probe"].get("has_audio", True)] or events
     times = {}
     for clip in events:
-        if clip.get("freeze"):
-            continue
         analysis = project["analyses"].get(clip["asset"], {})
         units = analysis.get("words", []) or analysis.get("segments", [])
         kind = "word" if analysis.get("words") else "segment"
@@ -96,7 +112,7 @@ def project_captions(project, seq):
         warnings.append({"code": "kinetic_requires_word_timing", "message": "Keep sentence mode or supply checked word timing; no fabricated word alignment."})
     groups, current = [], []
     owner = caption_owner()
-    language = caption_language(project)
+    language = caption_language(project, result)
     seconds = float(fps)
     heard = lambda x: {"word": x["text"], "start": x["start"] / seconds, "end": x["end"] / seconds}
     too_long = lambda group, incoming: (len(group) >= style.get("max_words", 6) or len(" ".join(x["text"] for x in group) + " " + incoming["text"]) > 70)
@@ -116,7 +132,7 @@ def project_captions(project, seq):
     if current:
         groups.append(current)
     return {"project_revision": project["revision"], "sequence": seq["id"], "fps": seq["fps"], "words": result,
-            "groups": groups, "warnings": warnings, "source_mapping_hash": fingerprint(result)}
+            "groups": groups, "language": language, "warnings": warnings, "source_mapping_hash": fingerprint(result)}
 
 
 def missing_glyphs(font, text):
@@ -180,13 +196,34 @@ def subtitle_cues(projection):
              "text": " ".join(w["text"] for w in g)} for g in projection["groups"]]
 
 
-def sidecars(projection, language="en"):
+def caption_change_warnings(groups, cues, language):
+    """Compare each displayed cue with its own source words, including repeated uses after cuts."""
+    def numbers(text):
+        return re.findall(r"[+-]?\d+(?:\.\d+)?", text.replace("−", "-").replace(",", "."))
+
+    for i, (group, cue) in enumerate(zip(groups, cues), 1):
+        source = " ".join(str(w.get("verbatim") or w["text"]) for w in group)
+        shown = " ".join(cue["text"].split())
+        if source == shown:
+            continue
+        where = f'cue {i} ({caption_owner().stamp(cue["start_ms"], "srt")})'
+        if numbers(source) != numbers(shown):
+            yield f'{where}: check changed numbers. Transcript "{source}", caption "{shown}"'
+        if language in ("pl", "unknown") and len(re.findall(r"\bnie\b", source, re.I)) > len(re.findall(r"\bnie\b", shown, re.I)):
+            yield f'{where}: check for a dropped "nie". Transcript "{source}", caption "{shown}"'
+
+
+def sidecars(projection, language=None):
+    language = primary_language(language or projection.get("language"))
     owner = caption_owner()
     cues = subtitle_cues(projection)
     for cue in cues:
         cue["text"] = owner.break_lines(cue["text"], language) or cue["text"]
-    return {"srt": owner.write(cues, "srt"), "vtt": owner.write(cues, "vtt"),
-            "qa": owner.check(cues, language=language, fps=float(ratio(projection["fps"]))) if cues else {"status": "no_captions", "cues": 0}}
+    qa = {"status": "no_captions", "cues": 0}
+    if cues:
+        qa = owner.check(cues, language=language, fps=float(ratio(projection["fps"])))
+        qa["warnings"].extend(caption_change_warnings(projection["groups"], cues, language))
+    return {"srt": owner.write(cues, "srt"), "vtt": owner.write(cues, "vtt"), "qa": qa}
 
 
 def ass_color(c):
@@ -226,7 +263,7 @@ Style: Text,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,1
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines, layout = [], []
-    language = caption_language(project)
+    language = projection.get("language") or caption_language(project)
     if asked < floor and cap.get("enabled", False):
         layout.append({"code": "caption_size_raised", "asked": asked, "used": floor})
     def emit(start, end, style, content, layer=0):

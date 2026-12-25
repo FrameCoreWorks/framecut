@@ -663,12 +663,9 @@ class Return:
                     new.pop("start")
                     new["anchor"] = copy.deepcopy(old["anchor"])
         captions = self.new.get("captions")
-        if captions is not None and ("sources" in captions or self.replaced):
+        if captions is not None and "sources" in captions:
             here = [e["id"] for lane in ("clips", "audio") for e in self.new[lane]]
-            if "sources" in captions:
-                wanted = {new["id"] for old in captions["sources"] for _, new in self.pieces.get(old, [])}
-            else:
-                wanted = {c["id"] for c in self.new["clips"]}
+            wanted = {new["id"] for old in captions["sources"] for _, new in self.pieces.get(old, [])}
             wanted = {i for i in wanted if i not in self.replaced} | {s for i, sounds in self.replaced.items() if i in wanted for s in sounds}
             captions["sources"] = [i for i in here if i in wanted]
         for lane in ("overlays", "audio", "texts"):

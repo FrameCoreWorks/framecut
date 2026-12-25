@@ -419,10 +419,12 @@ def draw_sheets(cells, folder, prefix, ffmpeg):
 STEP = .02
 
 
-def sound_levels(source, stream, seconds, run):
+def sound_levels(source, stream, seconds, run, origin=None):
     """RMS level in dBFS for every 20 ms."""
-    out, _ = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-i", str(source), "-t", str(seconds), "-map", f"0:{stream}",
-                  "-af", "asetpts=PTS-STARTPTS,aresample=16000,aformat=channel_layouts=mono,asetnsamples=n=320,"
+    from fc_audio import audio_window
+    clock = "asetpts=PTS-STARTPTS,aresample=16000" if origin is None else ",".join(audio_window(origin, seconds, 16000))
+    out, _ = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-copyts", "-i", str(source), "-t", str(seconds), "-map", f"0:{stream}",
+                  "-af", f"{clock},aformat=channel_layouts=mono,asetnsamples=n=320,"
                   "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-",
                   "-f", "null", "-"], max(60, int(seconds * 2)))
     return [max(-100.0, float(v)) if v != "-inf" else -100.0 for v in re.findall(r"RMS_level=(-?[\d.]+|-inf|nan)", out.replace("=nan", "=-inf"))]

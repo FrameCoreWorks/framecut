@@ -110,13 +110,15 @@ def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS):
         Path(progress).unlink(missing_ok=True)
 
 
-def probe(path):
+def probe(path, audio_index=None):
     path = Path(path).resolve()
     require(path.is_file() and path.stat().st_size <= 50 * 1024**3, "Missing file or source exceeds 50 GiB", "resource_limit")
     raw = json.loads(run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_streams", "-show_format", "-of", "json", str(path)], 60)[0])
     streams = raw.get("streams", [])
     visual = next((s for s in streams if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
-    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    tracks = [s for s in streams if s.get("codec_type") == "audio"]
+    audio = next((s for s in tracks if audio_index is None or s["index"] == audio_index), None)
+    require(audio_index is None or (type(audio_index) is int and audio), f"No audio stream at index {audio_index}")
     require(visual or audio, "No playable video or audio stream")
     main = visual or audio
     tb = Fraction(main.get("time_base", "1/1000"))
@@ -132,6 +134,8 @@ def probe(path):
               "video_index": visual["index"] if visual else None, "streams": streams,
               "format_start": raw.get("format", {}).get("start_time", "0"),
               "timestamp_policy": "decode relative to selected stream start; preserve source PTS, never use nominal source frame index"}
+    if len(tracks) > 1 or audio_index is not None:
+        result["audio_selection"] = "explicit" if audio_index is not None else "first_audio"
     if visual:
         require(0 < visual.get("width", 0) <= 16384 and 0 < visual.get("height", 0) <= 16384,
                 "Source picture has no decodable size or exceeds 16K", "resource_limit")
@@ -145,11 +149,11 @@ def probe(path):
     return result
 
 
-def ingest(root, relative, asset_id, rights="unknown", provenance="user-supplied"):
+def ingest(root, relative, asset_id, rights="unknown", provenance="user-supplied", audio_index=None):
     identifier(asset_id)
     path = confined(root, relative, True)
     before = path.stat()
-    p = probe(path)
+    p = probe(path, audio_index)
     digest = file_hash(path)
     after = path.stat()
     # The stored probe and hash must describe the same bytes.
@@ -267,7 +271,7 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
         result["decoded_pts_file"] = "source-pts.json"
     result["silence_gate"] = None
     if asset["probe"].get("has_audio"):
-        levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run)
+        levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run, source_clock(asset)[1])
         result["silences"], result["silence_gate"] = fc_shots.pauses(levels, length)
         for shot in result.get("shots", []):
             shot["level_db"] = fc_shots.level_between(levels, shot["start"], shot["end"])
@@ -325,7 +329,7 @@ def model_language_check(model, language):
             "speech in another language will come out as English guesses") if language == "auto" else None
 
 
-def fit_recogniser_words(source, asset, data):
+def fit_recogniser_words(source, asset, data, *, decoded=False):
     """Recogniser word times (`asr_word`) moved onto the measured sound and inside the file; other timing is left alone."""
     length, words = asset["probe"]["duration"], data.get("words") or []
     data = dict(data, segments=[dict(s, end=min(s["end"], length)) if isinstance(s.get("end"), (int, float)) else s
@@ -334,12 +338,24 @@ def fit_recogniser_words(source, asset, data):
             or not all(isinstance(w.get(k), (int, float)) for w in words for k in ("start", "end")):
         return data
     from fc_speech import fit_to_sound
-    levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run)
+    levels = (fc_shots.sound_levels(source, 0, length, run) if decoded else
+              fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run, source_clock(asset)[1]))
     data["words"], lost = fit_to_sound(words, fc_shots.pauses(levels, length, .2)[0], length)
     data["limitations"] = [*data.get("limitations", []), "Word edges beside a pause were moved onto the measured sound; edges inside running speech stay estimates."]
     if lost:
         data["limitations"].append(f"{lost} word(s) the recogniser placed after the end of the file were left out")
     return data
+
+
+def speech_wav(source, asset, wav, timeout):
+    """Give recognition and alignment the same samples, with zero at the first picture."""
+    from fc_audio import audio_window
+    p = asset["probe"]
+    clock = []
+    if "duration" in p:
+        clock = ["-af", ",".join(audio_window(source_clock(asset)[1], Fraction(str(p["duration"])), 16000))]
+    ffmpeg(["-copyts", "-i", str(source), "-map", f"0:{p['audio_index']}", "-vn", *clock,
+            "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
 
 
 def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False):
@@ -352,11 +368,11 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
     require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     with tempfile.TemporaryDirectory(prefix="framecut-asr-") as tmp:
         wav = Path(tmp) / "audio.wav"
-        ffmpeg(["-i", str(source), "-map", f"0:{asset['probe']['audio_index']}", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
+        speech_wav(source, asset, wav, timeout)
         # Fixed worker, not a user-authored Python expression. Explicit runtime can be an isolated environment.
         out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, "words" if word_times else "segments"], timeout)
         data = json.loads(out.strip().splitlines()[-1])
-    data = fit_recogniser_words(source, asset, data)
+        data = fit_recogniser_words(wav, asset, data, decoded=True)
     data.update(model_hash=file_hash(model), source_hash=asset["sha256"])
     result = transcript_import(asset, data)
     if language_warning:
@@ -390,7 +406,7 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
     require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     with tempfile.TemporaryDirectory(prefix="framecut-align-") as tmp:
         wav, rough, out = Path(tmp) / "audio.wav", Path(tmp) / "words.json", Path(tmp) / "aligned.json"
-        ffmpeg(["-i", str(source), "-map", f"0:{asset['probe']['audio_index']}", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
+        speech_wav(source, asset, wav, timeout)
         rough.write_text(json.dumps([{"text": words[i]["text"], "start": words[i]["start"], "end": words[i]["end"]} for i in timed],
                                     ensure_ascii=False), encoding="utf-8")
         run([str(Path(python).absolute()), str(Path(__file__).resolve().parent / "ctc_align.py"), str(wav), str(rough),

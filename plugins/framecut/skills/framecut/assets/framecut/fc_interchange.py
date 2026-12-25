@@ -254,6 +254,8 @@ class Edit:
                 origin = Fraction(asset["probe"]["start_pts"]) * Fraction(asset["probe"]["time_base"])
                 seconds = max(Fraction(0), begin + origin - Fraction(str(stream.get("start_time") or 0)))
                 file = self.file("voice:" + e["asset"], asset["voice"]["path"], seconds=Fraction(str(asset["probe"]["duration"])), channels=self.channels(asset))
+            elif sum(s.get("codec_type") == "audio" for s in asset["probe"].get("streams", [])) > 1:
+                self.lose(f'Check {asset["path"]} in the editor. FrameCut uses audio stream {asset["probe"]["audio_index"]} (FFprobe index).')
             piece = self.piece(e, file, start, seconds, mix=mix, level=curve)
             tracks = lanes.setdefault(bus, [[]])
             for track in tracks:
@@ -287,7 +289,7 @@ class Edit:
             self.lose("Titles are markers with their exact words and length; set them in the editor, or lay the film without words (render --mode master) beside it.")
         if self.seq.get("captions", {}).get("enabled"):
             from fc_captions import project_captions, sidecars
-            text = sidecars(project_captions(self.project, self.seq), self.project.get("brief", {}).get("language", "en"))["srt"]
+            text = sidecars(project_captions(self.project, self.seq))["srt"]
             (self.folder / "captions.srt").write_text(text, encoding="utf-8")
             self.lose("Captions go along as captions.srt; their styling is set in the editor.")
 

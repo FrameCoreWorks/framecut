@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.26.5 (2026-12-25)
+
+Trigger: items C1 and C2 of the plugin audit.
+
+- Captions come from the recording that carries the speech, and a chosen audio stream of a file is used with its own timing.
+- Caption checks warn about lines too fast for the language, a changed number or a dropped "nie"; they do not block the render.
+
 ## 0.26.4 (2026-12-25)
 
 Trigger: item A10 of the plugin audit.

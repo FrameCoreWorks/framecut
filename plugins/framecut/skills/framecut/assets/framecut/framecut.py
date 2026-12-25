@@ -198,6 +198,7 @@ def main(argv=None):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
             q.add_argument("--media", required=True, help="Path relative to the project root")
+            q.add_argument("--audio-index", type=int, help="Agreed absolute FFprobe stream index for speech and the mix")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
             q.add_argument("--base-revision", type=int, required=True)
@@ -429,7 +430,7 @@ def main(argv=None):
             if cmd == "validate": result = {"status": "PASS", "revision": project["revision"], "project_hash": fingerprint(project)}
             elif cmd == "ingest":
                 require(args.asset not in project["assets"], "Asset ID already exists; preserve immutable source identities")
-                project["assets"][args.asset] = ingest(root, args.media, args.asset, args.rights, args.provenance)
+                project["assets"][args.asset] = ingest(root, args.media, args.asset, args.rights, args.provenance, args.audio_index)
                 result = commit_revision(path, project, args.base_revision, "ingest source")
             elif cmd == "analyze":
                 require(1 <= args.max_seconds <= 21600 and 1 <= args.thumbnails <= 64, "Analysis bounds invalid")

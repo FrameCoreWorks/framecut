@@ -25,24 +25,25 @@ def gain_expression(event, fps):
     return f"volume='pow(10,({expr})/20)':eval=frame"
 
 
+def audio_window(start, length, rate):
+    """Keep the source clock through the cut. Fill late starts and timestamp gaps once, before retiming."""
+    return [f'atrim=start={float(start):.9f}:end={float(start + length):.9f}',
+            f'asetpts=PTS-({float(start):.9f})/TB', f'aresample={rate}:async=1:first_pts=0']
+
+
 def varispeed(root, asset, event, fps, cache):
     from fc_voice import sound_of
     from fc_media import ffmpeg
-    from fc_render import decimal
     settings = {'source': asset['sha256'], 'probe': asset['probe'], **({'voice': asset['voice']['sha256']} if asset.get('voice') else {}), 'event': {k:event[k] for k in ('source_in','source_remainder','duration','speed_curve') if k in event}, 'fps':str(fps), 'audio_policy':'continuous-varispeed-pitch-follows-speed'}
     def build(out):
         relative, length = span_seconds(asset,event,fps)
         _,origin = source_clock(asset)
         start = relative+origin
-        audio_stream = next(s for s in asset['probe']['streams'] if s['index']==asset['probe']['audio_index'])
-        delay = max(Fraction(0),Fraction(audio_stream.get('start_time','0'))-start)
         samples = round_boundary(Fraction(event['duration'])/fps*48000)
         source = out.with_name('source.pcm')
         n_source = math.ceil(length*48000)+2
         sound, stream, onto_clock = sound_of(root, asset)
-        filters = [*onto_clock, f'atrim=start={decimal(start)}:duration={decimal(length)}','asetpts=PTS-STARTPTS','aresample=48000','aformat=channel_layouts=stereo']
-        if delay:
-            filters.append(f'adelay={round_boundary(delay*48000)}S:all=1')
+        filters = [*onto_clock, *audio_window(start, length, 48000), 'aformat=channel_layouts=stereo']
         filters += [f'apad=whole_len={n_source}',f'atrim=end_sample={n_source}']
         ffmpeg(['-copyts','-protocol_whitelist','file,pipe','-i',str(sound),
                 '-map',f'0:{stream}','-af',','.join(filters),'-c:a','pcm_s32le','-f','s32le',str(source)],cache.timeout)
