@@ -542,7 +542,7 @@ python3 framecut.py backtime-music job/project.json --sequence main --asset musi
 python3 framecut.py qa-frames job/project.json --bundle renders/r7 --out qa/r7
 ```
 
-`fit-music` keeps the opening and ending and fits the song from `--start-frame` to `--end-frame` (default the whole sequence). It can skip bars or repeat them, comparing chords and levels for four beats on each side. A small speed adjustment can cover the rest. `--stretch` accepts 0 to 4 percent and defaults to 2. Pitch changes with speed. Check `ends_early_seconds` and, on a partial map, which bars were actually available.
+`fit-music` aims to keep the opening and ending while fitting the song from `--start-frame` to `--end-frame` (default the whole sequence). It can skip bars or repeat them, comparing chords and levels for four beats on each side. A small speed adjustment can cover the rest. `--stretch` accepts 0 to 4 percent and defaults to 2. Pitch changes with speed. Check `ends_early_seconds` and, on a partial map, which bars were actually available. A `tail_clipped` warning means that the allowed speed and whole frames leave some of the last sound out. Listen there and consider another length or back-time the ending.
 
 Review `replaced` before applying either plan. Both replace the audio event named by `--id` (default `music`) and follow its numbered pieces while the original crossfades and recording match. Check for detached pieces after hand edits. Use a fresh `--id` to keep the existing cue.
 

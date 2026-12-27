@@ -132,6 +132,43 @@ class FitMusic(unittest.TestCase):
         self.assertEqual(plan['joins'], [])
         self.assertAlmostEqual(plan['speed_percent'], 101, delta=.1)
 
+    def test_rounding_the_rate_cannot_take_the_last_frame_of_a_song(self):
+        from fc_core import span_seconds
+        p = json.loads(json.dumps(self.project))
+        seq = p['sequences'][0]
+        seq.update(fps={'num': 25, 'den': 1}, duration=1600)
+        seq['clips'][0]['duration'] = 1600
+        asset = p['assets']['song']
+        asset['probe']['duration'] = 12.4
+        # At 98.4127% the end would pass the file boundary by just 0.2 microseconds.
+        # Also exercise an early ending, where 317 frames cannot fit the speed limit.
+        for slot, length in [(315, 315), (400, 316)]:
+            plan = plan_fit(p, 'main', 'song', self.root / 'song.wav', 12.4, self.grid, start_frame=9, end_frame=slot + 9, most=0)
+            event, = plan['operations'][0]['value']
+            self.assertEqual((event['start'], event['duration']), (9, length))
+            self.assertEqual(sum(span_seconds(asset, event, Fraction(25))), Fraction(62, 5))
+            self.assertAlmostEqual(plan['ends_early_seconds'], (slot - length) / 25)
+            self.assertLessEqual(abs(plan['speed_percent'] - 100), 2)
+
+    def test_report_when_zero_stretch_leaves_no_room_for_the_last_fraction_of_a_frame(self):
+        p = json.loads(json.dumps(self.project))
+        p['assets']['song']['probe']['duration'] = 12.41
+        plan = plan_fit(p, 'main', 'song', self.root / 'song.wav', 12.41, self.grid, end_frame=380, most=0, stretch=0)
+        self.assertEqual(plan['speed_percent'], 100)
+        self.assertEqual(plan['operations'][0]['value'][0]['duration'], 372)
+        self.assertTrue(any(w.startswith('tail_clipped:') and '10.0 ms' in w for w in plan['warnings']))
+
+    def test_splice_clocks_keep_the_last_source_sample_even_on_coarse_camera_ticks(self):
+        from fc_core import span_seconds
+        p = json.loads(json.dumps(self.project))
+        asset = p['assets']['song']
+        asset['probe'].update(duration=self.ending, time_base='1/25', start_pts=14, clock={'num': 1, 'den': 25})
+        for seconds in (26, 58):
+            plan = self.plan(seconds, p)
+            self.assertGreaterEqual(len(plan['joins']), 1)
+            tail = plan['operations'][0]['value'][-1]
+            self.assertAlmostEqual(float(sum(span_seconds(asset, tail, Fraction(30)))), self.ending, places=6)
+
     def test_a_partial_map_limits_join_search_but_the_song_keeps_its_ending(self):
         import fc_fit
         from unittest.mock import patch
