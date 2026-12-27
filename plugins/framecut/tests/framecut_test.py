@@ -302,6 +302,29 @@ class Media(unittest.TestCase):
 
     def tearDown(self): self.tmp.cleanup()
 
+    def test_cli_hashes_once_on_compile_and_again_after_preview(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        from framecut import main
+        project = self.root / 'project.json'
+        commit_revision(project, self.p, 1, 'assemble')
+        media = self.root / 'source.mp4'
+        for cmd, out, args, count in [('compile', 'cut.json', [], 1), ('preview-frame', 'cut.png', ['--frame', '0'], 2)]:
+            with patch('fc_core.file_hash', wraps=file_hash) as hashes, redirect_stdout(io.StringIO()):
+                self.assertEqual(main([cmd, str(project), '--deliverable', 'wide', '--out', out, *args]), 0)
+            self.assertEqual(sum(call.args == (media.resolve(),) for call in hashes.call_args_list), count)
+        stat = media.stat()
+        data = media.read_bytes()
+        media.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        for cmd, args in [('compile', []), ('preview-frame', ['--frame', '0']), ('render', ['--estimate']),
+                          ('render', ['--foreground']), ('storyboard', []), ('check-legibility', [])]:
+            with redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main([cmd, str(project), '--deliverable', 'wide', '--out', 'other.png', *args]), 2)
+            self.assertEqual(json.loads(error.getvalue())['error']['code'], 'stale_source')
+            self.assertFalse((self.root / 'other.png').exists())
+
     def test_camera_plan_follows_recorder_without_pinning_sources(self):
         from fc_assembly import plan_assembly
         from fc_sync import plan_cameras

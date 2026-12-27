@@ -455,7 +455,11 @@ def main(argv=None):
             require(not path.is_symlink() and path.parent.resolve() == path.parent, "Project path contains a symlink")
             root, project = path.parent, read_json(path)
             cmd = args.command
-            validate(project, root if not cmd.startswith("job-") else None, not cmd.startswith("job-"))
+            # Compilation and export check every source before using media. Keep the independent
+            # post-render / pre-publication check, even if file sizes and timestamps have not changed.
+            job = cmd.startswith("job-")
+            checks_sources = cmd in ("compile", "preview-frame", "storyboard", "check-legibility", "export") or (cmd == "render" and not args.estimate)
+            validate(project, None if job else root, not job and not checks_sources)
             if cmd != "ingest" and getattr(args, "asset", None) not in (None, "all", *project["assets"]):
                 raise FrameCutError("invalid_input", f"No asset {args.asset!r} in this project; it has: {', '.join(project['assets']) or 'none yet, add one with ingest'}")
             if cmd == "validate": result = {"status": "PASS", "revision": project["revision"], "project_hash": fingerprint(project)}
