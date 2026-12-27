@@ -16,7 +16,7 @@ from fc_core import atomic_json, confined, event_start, identifier, keys, ratio,
 from fc_time import source_offset, visible_clips
 
 SAME = .6           # share of the shorter film made of the same source seconds
-ORDER = .6          # share of shared shots that keep their order
+ORDER = .6          # share of matched pairs in order, weighted by the duration in common
 CELLS = 24          # pictures on one candidate's sheet
 
 
@@ -67,18 +67,21 @@ def _same_shot(a, b):
 
 
 def _shared_order(a, b):
-    """Pair each return of a motif with its next unused appearance, then count pairs in the same order."""
+    """Compare two shared source moments in distinct shots. A flash carries less weight than a whole exchange."""
     remaining = dict(enumerate(b))
     positions = []
     for shot in a:
         match = next((i for i, other in remaining.items() if _same_shot(shot, other)), None)
         if match is not None:
-            positions.append(match)
-            del remaining[match]
-    n = len(positions)
-    if n < 2:
-        return None
-    return round(sum(x < y for x, y in combinations(positions, 2)) / (n * (n - 1) // 2), 2)
+            other = remaining.pop(match)
+            common = min(shot["to"], other["to"]) - max(shot["from"], other["from"])
+            positions.append((match, common))
+    same = total = 0.
+    for (i, first), (j, second) in combinations(positions, 2):
+        total += first * second
+        if i < j:
+            same += first * second
+    return round(same / total, 2) if total else None
 
 
 def compare_edits(project, names):

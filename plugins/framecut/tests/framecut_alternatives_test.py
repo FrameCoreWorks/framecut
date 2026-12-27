@@ -133,6 +133,15 @@ class Compare(unittest.TestCase):
         result = compare_edits(films(a=loops, b=loops), ["a", "b"])["pairs"][0]
         self.assertEqual((result["shared_order"], result["same_ending"]), (1, True))
 
+    def test_brief_shared_flashes_do_not_hide_a_reversal_of_both_long_passages(self):
+        a, b, *flashes = [{"duration": n, "source_in": i * 400} for i, n in enumerate([250, 250, 5, 5, 5, 5])]
+        for n in (0, 1, 4):
+            p = films(one=[a, b, *flashes[:n]], two=[b, a, *flashes[:n]])
+            for order in (["one", "two"], ["two", "one"]):
+                pair = compare_edits(p, order)["pairs"][0]
+                self.assertEqual((pair["verdict"], pair["shared_footage"]), ("another_order", 1))
+                self.assertLess(pair["shared_order"], .15)
+
     def test_a_hold_is_one_specific_picture_not_all_the_seconds_after_it(self):
         held = {"source_in": 0, "duration": 200, "freeze": True}
         for change, overlap in (({"duration": 25}, 1), ({"source_in": 50}, 0), ({"freeze": False}, 0)):
