@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.29.1 (2026-12-27)
+
+Trigger: the second half of the owner's 2026-12-27 request, found by cutting the same real and generated films again with 0.29.0.
+
+**Music**
+
+- `fit-music` keeps the last hit of a song, replaces only its own earlier pieces and leaves other sounds alone; both music planners name the tracks that really overlap and give a ready dry run.
+- The song's ending is found on the track that will play, also in a file with several tracks. `check-music` counts beats through a change of tempo and follows a performance whose sound stays with the picture.
+- A sound placed between two camera frames starts on time instead of up to a frame early.
+
+**Words and pictures**
+
+- A word without a time stays in the quote and is marked, so a missing "not" cannot turn a sentence around unnoticed.
+- `check-heard` and `check-speech` name the cut that clipped or changed a line. `check-edit` points at a listener shown under the wrong words, and measures silence on the sound that will be heard.
+- A caption that would flash too briefly joins its neighbour when both still fit; an explicit `max_words` stays a strict limit.
+- Damaged MPEG-4 AVI recordings decode the same way every time, with fewer broken faces.
+
+**Speed, same result**
+
+- Measured on this engine's own test material, processor time: a repeated speech check of a 20-minute recording 2.45 to 0.26 s, text beside 800 cuts 4.6 to 0.3 s, 64 short sounds 3.8 to 0.6 s, a retimed two-minute stereo clip 6.8 to 0.9 s, joins to listen to 9.9 to 2.9 s. The face check of 80 shots needs about a third of the memory.
+
+**Not tested:** people have not listened to the music joins or judged the edits; Windows, and an editing program opening the timeline.
+
 ## 0.29.0 (2026-12-27)
 
 Trigger: the owner's request to deepen FrameCut, speed up its engine and make its edits less alike. An audit ran real and damaged recordings, long interviews and seven kinds of film through 0.28.0 and fixed what failed.

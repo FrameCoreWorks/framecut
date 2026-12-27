@@ -4,6 +4,7 @@ The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut
 
 ## 2026-12-27
 
+- FrameCut 0.29.1: music that keeps its last hit and replaces only itself, checks that point at the right cut, and much faster reviews of long recordings.
 - FrameCut 0.29.0: a first cut that fits the kind of film, pictures over unbroken speech, a song removed from under an old interview, damaged recordings found early, and faster checks and boards.
 
 ## 2026-12-25
