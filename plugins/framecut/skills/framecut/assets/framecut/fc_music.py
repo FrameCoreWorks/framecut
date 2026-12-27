@@ -246,10 +246,16 @@ def previous_music(seq, event_id):
     return list(remaining.values()), replaced
 
 
+def _sounds(project, seq, remaining):
+    for event in [*seq["clips"], *remaining]:
+        if not event.get("mute") and not event.get("freeze") and project["assets"][event["asset"]]["probe"].get("has_audio"):
+            yield event
+
+
 def music_overlaps(project, seq, remaining, start, end):
     """Check the proposed cue against existing music on the picture and the independent audio lane."""
-    for event in [*seq["clips"], *remaining]:
-        if event.get("bus") != "music" or event.get("mute") or event.get("freeze") or not project["assets"][event["asset"]]["probe"].get("has_audio"):
+    for event in _sounds(project, seq, remaining):
+        if event.get("bus") != "music":
             continue
         at = event_start(event, seq)
         if at < end and at + event["duration"] > start:
@@ -279,9 +285,12 @@ def check_music(project, sequence_id, grid):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     fps = ratio(seq["fps"])
-    tracks = {e["asset"] for e in seq.get("audio", []) if not e.get("mute")}
+    sounds = list(_sounds(project, seq, seq.get("audio", [])))
+    tracks = {e["asset"] for e in sounds}
     matches = {name for name in tracks if same_track(project["assets"][name], grid)}
-    playing = [e for e in seq.get("audio", []) if not e.get("mute") and e["asset"] in matches]
+    playing = [e for e in sounds if e["asset"] in matches]
+    # An explicit score takes precedence over a sting or camera sound cut from the same recording.
+    playing = [e for e in playing if e.get("bus") == "music"] or playing
     require(playing, "The song of this beats file does not play in the sequence. Run beats on the selected track.", "stale_source")
     songs = []
     score = Song(grid, fps)

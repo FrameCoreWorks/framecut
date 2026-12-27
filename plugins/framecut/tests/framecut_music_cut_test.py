@@ -306,6 +306,32 @@ class Checking(Base):
         with self.assertRaises(FrameCutError):
             self.check([40, 40], g={**grid(), "source_hash": "f" * 64})
 
+    def test_review_a_recorded_performance_under_silent_cutaways(self):
+        g = grid(bpm=120, first=0)
+        p = project()
+        p["assets"]["cam"]["sha256"] = SONG
+        p["assets"]["cam"]["probe"]["has_audio"] = True
+        seq = dict(id="live", duration=200, fps={"num": 25, "den": 1},
+                   clips=[dict(id="stage", asset="cam", duration=200, start=0, source_in=50000)],
+                   overlays=[dict(id="hands", asset="short", start=50, duration=50, mute=True, rect=[0, 0, 1, 1])])
+        p, _ = apply_operations(p, [{"op": "add_sequence", "value": seq}])
+        report = check_music(p, "live", g)
+        self.assertEqual([(c["clip"], c["frame"], c["bar"]) for c in report["cuts"]], [("hands", 50, 3), ("stage", 100, 4)])
+        self.assertEqual([s["beats"] for s in report["shot_beats"]], [4, 4, 8])
+        shot = p["sequences"][0]["clips"][0]
+        for field in ("mute", "freeze"):
+            shot[field] = True
+            with self.assertRaises(FrameCutError):
+                check_music(p, "live", g)
+            del shot[field]
+
+    def test_a_sting_cut_from_the_same_file_cannot_move_the_score(self):
+        g = grid(bpm=120, first=0)
+        p, _ = apply_operations(project(), self.plan(*[{"asset": "cam", "in": 0, "bars": 1} for _ in range(3)], g=g)["operations"])
+        original = check_music(p, "main", g)
+        p["sequences"][0]["audio"].insert(0, dict(id="accent", asset="song", start=0, duration=60, source_in=123456, bus="sfx"))
+        self.assertEqual(check_music(p, "main", g), original)
+
 
 class CommandLine(unittest.TestCase):
     def test_the_map_and_click_follow_the_selected_microphone_and_its_late_start(self):
