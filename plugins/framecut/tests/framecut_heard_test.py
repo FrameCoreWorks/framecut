@@ -84,6 +84,21 @@ class Heard(unittest.TestCase):
         found, _ = fc_heard.voice_at_cuts(p, self.root, 'main')
         self.assertEqual([f['at_seconds'] for f in found], [.4, .44])
 
+    def test_planned_words_follow_a_speed_change_inside_the_shot(self):
+        p = self.project((0, 4.0))
+        seq = p['sequences'][0]
+        seq['clips'][0]['speed_curve'] = [{'frame': 0, 'speed': {'num': 1, 'den': 2}},
+                                          {'frame': 100, 'speed': {'num': 3, 'den': 2}}]
+        planned = fc_heard.planned_words(p, seq)
+        # 0.5x to 1x over the first two seconds consumes 1.5 source seconds.
+        self.assertEqual(planned[1]['text'], 'two')
+        self.assertAlmostEqual(planned[1]['at'], 2.0)
+
+    def test_a_word_entered_halfway_cannot_play_before_the_film(self):
+        p = self.project((.24, 1.2))
+        word, = fc_heard.planned_words(p, p['sequences'][0])
+        self.assertEqual((word['text'], word['at']), ('one', 0))
+
     def test_planned_words_know_the_join_they_stand_beside(self):
         project = self.project((0, 1.2), (3.0, 5.8))
         planned = fc_heard.planned_words(project, project["sequences"][0])

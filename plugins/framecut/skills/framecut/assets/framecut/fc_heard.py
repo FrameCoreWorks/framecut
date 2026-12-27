@@ -11,6 +11,7 @@ import fc_shots
 from fc_core import confined, event_start, file_hash, fingerprint, ratio, read_json, require, source_clock, span_seconds
 from fc_media import probe, run, transcribe
 from fc_speech import FILLERS, _bare, _is, _keeps
+from fc_time import timeline_offset
 
 STEP = fc_shots.STEP
 NEAR_LOUD = 10.0        # decibels under this recording's loud voice; a cut inside a held sound stays above it on both sides
@@ -71,10 +72,9 @@ def voice_at_cuts(project, root, sequence_id):
 
 def planned_words(project, seq):
     """The project's words where the film plays them, with the join each one stands beside."""
-    words, events = [], _events(project, seq)
+    words, events, fps = [], _events(project, seq), ratio(seq["fps"])
     for n, event in enumerate(events):
         source = [w for w in project["analyses"][event[0]["asset"]].get("words", []) if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))]
-        pace = event[4] / max(1e-6, event[2] - event[1])
         inside = [w for w in source if event[1] <= (w["start"] + w["end"]) / 2 < event[2]]
         opens = _joined(events[n - 1] if n else None, event)
         closes = _joined(event, events[n + 1] if n + 1 < len(events) else None)
@@ -84,7 +84,8 @@ def planned_words(project, seq):
                 beside = "after"
             if i >= len(inside) - BESIDE and not closes and (beside is None or len(inside) - 1 - i < i):
                 beside = "before"
-            words.append({"text": w["text"], "at": event[3] + (w["start"] - event[1]) * pace, "event": event[0]["id"], "beside": beside,
+            offset = timeline_offset(event[0], max(0, w["start"] - event[1]), fps)
+            words.append({"text": w["text"], "at": event[3] + float(offset / fps), "event": event[0]["id"], "beside": beside,
                           "cut": event[3] if beside == "after" else event[3] + event[4]})
     return sorted(words, key=lambda w: w["at"])
 
