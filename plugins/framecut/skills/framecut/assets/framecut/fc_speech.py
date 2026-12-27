@@ -4,6 +4,7 @@
 `check_speech` reads a sequence back as the viewer will hear it and names joins that change what a person said.
 Both compare text and times only. They choose nothing: which take is better is a matter of listening."""
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 from fractions import Fraction
 
@@ -37,6 +38,8 @@ LEANS = {"en": "but because or he she they him her them this these those which t
 
 
 def _bare(token):
+    if token.isalnum():
+        return token
     if any(c.isdigit() for c in token):
         # A leading sign, decimal point or currency symbol is part of a value, even inside quotation marks.
         return token.lstrip(" \t\n\"'“‘„«([{:").rstrip(" \t\n\"'”’»)]}.,:;!?…")
@@ -120,28 +123,45 @@ def _plain(sentence, language):
     return [_bare(t).casefold() for t in sentence["text"].split() if _bare(t) and not _is(FILLERS, language, t)]
 
 
-def _alike(first, second, first_unfinished):
-    if min(len(first), len(second)) >= 4 and SequenceMatcher(None, first, second, autojunk=False).ratio() >= TAKE_ALIKE:
+def _alike(first, second, first_unfinished, counts, other):
+    # Even in the best order, the matcher can never pair more than the shared word occurrences.
+    common = sum(min(n, other.get(w, 0)) for w, n in counts.items())
+    if min(len(first), len(second)) >= 4 and 2 * common / (len(first) + len(second)) >= TAKE_ALIKE \
+            and SequenceMatcher(None, first, second, autojunk=False).ratio() >= TAKE_ALIKE:
         return True
     # A broken start: the speaker stopped and began the same line again.
-    head = second[:len(first)]
-    return first_unfinished and 3 <= len(first) <= len(second) and SequenceMatcher(None, first, head, autojunk=False).ratio() >= 0.8
+    return first_unfinished and 3 <= len(first) <= len(second) and common / len(first) >= .8 \
+        and SequenceMatcher(None, first, second[:len(first)], autojunk=False).ratio() >= .8
 
 
 def _takes(sentences, language):
     plain = [_plain(s, language) for s in sentences]
+    counts = [Counter(words) for words in plain]
     group = list(range(len(sentences)))
+
+    def leader(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+
     for i, first in enumerate(sentences):
+        current = leader(i)
         for j in range(i + 1, len(sentences)):
             second = sentences[j]
             if second["start"] - first["end"] > TAKE_WINDOW:
                 break
-            if first["speaker"] == second["speaker"] and _alike(plain[i], plain[j], first["unfinished"]):
-                old, new = group[j], group[i]
-                group = [new if g == old else g for g in group]
+            if first["speaker"] != second["speaker"]:
+                continue
+            other = leader(j)
+            if other != current and _alike(plain[i], plain[j], first["unfinished"], counts[i], counts[j]):
+                group[other] = current  # Keep the first line's group, including when two groups meet.
+    groups = {}
+    for i in range(len(sentences)):
+        groups.setdefault(leader(i), []).append(i)
     takes = []
-    for root in sorted(set(group)):
-        members = [i for i, g in enumerate(group) if g == root]
+    for root in sorted(groups):
+        members = groups[root]
         if len(members) < 2:
             continue
         complete = [i for i in members if not sentences[i]["unfinished"]]

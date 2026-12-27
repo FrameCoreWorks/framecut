@@ -127,6 +127,20 @@ class Reading(unittest.TestCase):
         r = read_speech(analysis(talk("Yes.", 1.0, "Yes.", 1.0, "Thank you.", 1.0, "Thank you.")))
         self.assertEqual(r["takes"], [])
 
+    def test_overlapping_take_groups_keep_order_and_repeated_words_count(self):
+        r = read_speech(analysis(talk("We keep the fifth apple.", "Go go go home now.",
+                                      "We keep a red apple.", "Go go go home now.", "We keep the red apple.")))
+        self.assertEqual([t["sentences"] for t in r["takes"]], [["s002", "s004"], ["s001", "s003", "s005"]])
+        self.assertIsNone(r["takes"][1]["hear_first"])
+
+    def test_repeated_lines_do_not_require_every_pair_to_be_compared(self):
+        from difflib import SequenceMatcher
+        from unittest.mock import patch
+        with patch("fc_speech.SequenceMatcher", wraps=SequenceMatcher) as comparisons:
+            r = read_speech(analysis(talk(*(["We left the gate open."] * 80))))
+        self.assertEqual(len(r["takes"][0]["sentences"]), 80)
+        self.assertLessEqual(comparisons.call_count, 160)
+
     def test_a_broken_start_is_joined_to_its_full_take(self):
         r = read_speech(analysis(talk("The first thing we did was", 1.0, "The first thing we did was buy an old van.")))
         self.assertEqual(len(r["takes"]), 1)
