@@ -191,6 +191,34 @@ class LongFilm(unittest.TestCase):
         self.assertGreaterEqual(len(samples(self.root / 'out/tail/video.mp4')) // 2, expected - 48)
         self.assertEqual(len(samples(self.root / 'out/tail/master.mov')) // 2, expected)
 
+    def test_preview_reuses_only_the_measured_aac_that_passes(self):
+        project = self.film([self.clip('c', 0, 51, 0)])
+        project['id'] = 'aac'
+        project['deliverables'][0]['lufs'] = -18
+
+        def preview(name, peak):
+            with mock.patch.object(fc_render, 'true_peak', return_value=peak) as measure, \
+                    mock.patch.object(fc_render, 'ffmpeg', wraps=ffmpeg) as calls:
+                result = fc_render.render(project, self.root, 'wide', 'out/' + name)
+            mux = next(call.args[0] for call in calls.call_args_list if 'video.mp4' == call.args[0][-1])
+            source = Path(mux[mux.index('-i', mux.index('-i') + 1) + 1])
+            if peak <= -.6:
+                self.assertEqual(source, measure.call_args.args[0])
+                self.assertEqual(mux[mux.index('-c:a') + 1], 'copy')
+            else:
+                self.assertEqual(source.suffix, '.wav')
+                self.assertEqual(mux[mux.index('-b:a') + 1], '320k')
+            return json.loads((self.root / result['receipt']).read_text())
+
+        first = preview('one', -2)
+        self.assertIn('aac', first['cache_built'])
+        again = preview('again', -2)
+        self.assertIn('aac', again['cache_hits'])
+        self.assertEqual(first['files']['video.mp4'], again['files']['video.mp4'])
+        trial, = (self.root / '.framecut/aac/cache').glob('*.m4a')
+        trial.write_bytes(b'damaged')
+        self.assertIn('aac', preview('higher', 1)['cache_built'])
+
     def test_the_disk_budget_grows_with_the_film_unless_the_user_sets_one(self):
         project = self.film([self.clip('c', 0, 50, 0)])
         seq = project['sequences'][0]

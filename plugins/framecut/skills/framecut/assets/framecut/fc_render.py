@@ -591,12 +591,21 @@ def true_peak(path, timeout):
     return float(found[-1])
 
 
-def sound_rate(audio, work, timeout):
+def encode_trial(audio, trial, timeout):
+    # Keep the edit list on the sample clock. An intermediate millisecond rounding
+    # can change the duration of the last packet when it is copied into the MP4.
+    ffmpeg(["-y", "-i", str(audio), "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movie_timescale", "48000", str(trial)], timeout)
+
+
+def sound_rate(audio, work, timeout, *, trial=None):
     """192k, or 320k when the AAC encoder would lift a sharp hit over the ceiling, which at 192k can be by 3 dB."""
-    trial = Path(work) / "sound-trial.m4a"
-    ffmpeg(["-y", "-i", str(audio), "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(trial)], timeout)
-    peak = true_peak(trial, timeout)
-    trial.unlink()
+    if trial is None:
+        trial = Path(work) / "sound-trial.m4a"
+        encode_trial(audio, trial, timeout)
+        peak = true_peak(trial, timeout)
+        trial.unlink()
+    else:
+        peak = true_peak(trial, timeout)
     return "192k" if peak <= -.6 else "320k"
 
 
@@ -1046,6 +1055,11 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         mix_info = audio.with_suffix(".loudnorm.json")
         mastered = read_json(mix_info) if mix_info.is_file() else {}
         stems = {bus: soundtrack(root, project, seq, d, cache, bus, mastered.get("gain_db", 0.0)) for bus in STEMS} if mode == "master" else {}
+        # The ProRes outputs need the uncompressed mix. Otherwise the measured
+        # track can go straight into the MP4, even after a picture-only revision.
+        trial = None
+        if mode != "master" and d.get("lufs") is not None:
+            trial = cache.stage("aac", {"mix": file_hash(audio)}, ".m4a", lambda out: encode_trial(audio, out, timeout))
         mark = timed("audio", mark)
         layers = [(e, ready[e["id"]]) for e in seq.get("overlays", [])]
         if len(layers) > MOST_INPUTS:
@@ -1055,8 +1069,10 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".framecut-render-", dir=output.parent) as tmp:
             work = Path(tmp)
-            rate = sound_rate(audio, work, timeout) if d.get("lufs") is not None else "192k"
-            args = ["-i", str(picture), "-i", str(audio)]
+            rate = sound_rate(audio, work, timeout, trial=trial) if d.get("lufs") is not None else "192k"
+            copy_trial = trial is not None and rate == "192k"
+            args = ["-i", str(picture), "-i", str(trial if copy_trial else audio)]
+            codec = ["-c:a", "copy", "-b:a", rate] if copy_trial else ["-c:a", "aac", "-b:a", rate, "-ar", "48000"]
             from fc_picture import TAGGED, TO_RGB
             graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
             last = "v0"
@@ -1081,7 +1097,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
                 "-vendor", "apl0", "-c:a", "pcm_s24le", "-ar", "48000", *tags, name)]
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0",
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
-                    "-c:a", "aac", "-b:a", rate, "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
+                    *codec, "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
             (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
             mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
