@@ -38,9 +38,9 @@ What footage do you have and what should come out of it?
 
 ## The path
 
-Follow the steps that serve this job. Open the page for the current step.
+Every job walks this path; a small job skips steps, never the order. Open the page of the step you are in, not all of them.
 
-Run `python3 assets/framecut/framecut.py capabilities` before editing. Examples start at this skill. Resolve the script here and `job/` in the user's workspace. Use these commands even for a short reel so its framing, word edges and joins can be checked and revised. If the engine lacks an operation, say what you did outside it.
+Run `python3 assets/framecut/framecut.py capabilities` before editing. Examples start at this skill. Resolve the script here and `job/` in the user's workspace. **The commands are the edit**, for a short reel too: a filter script, transcriber, beat or shot finder of your own skips the checks for a face outside the crop, a clipped word, a jump inside a take and writing over a face, and leaves no project to correct later. Write your own only for a thing no command does, and say so in the answer. First steps for one person talking: `ingest`, `transcribe --word-times`, `read-speech`, `plan-assembly`, `plan-reframe`, `plan-punch-in`, `check-speech`, `render`.
 
 1. **Open the recordings.** For a new project run `python3 assets/framecut/framecut.py init job/project.json --id visit` with its own ID. Before any change get N from `python3 assets/framecut/framecut.py validate job/project.json`. Write the [selected paths, microphones and rights](assets/framecut/README.md#ingest-a-shoot-together) in `job/inputs.json`. Run `python3 assets/framecut/framecut.py ingest job/project.json --batch inputs.json --base-revision N` for new sources only.
 2. **Look and listen.** Confirm the camera profile before using `camera-colour`. A grey picture alone cannot identify log footage. Run `python3 assets/framecut/framecut.py analyze job/project.json --asset all --out analysis/all`. Resume in that folder to reuse verified work. Check `partial`, picture errors and omitted shots before choosing. Open the sheets and record what happens, including expressions and usable handles.

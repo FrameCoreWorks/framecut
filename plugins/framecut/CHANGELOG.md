@@ -15,6 +15,10 @@ Trigger: the owner's request to deepen FrameCut, speed up its engine and make it
 
 - `clean-voice --backing` takes a known song out from under an old interview, `--channel center` does it for some stereo recordings, and voices of different loudness are evened out inside one line. Both report how well the match held and refuse a poor one.
 - Two takes that say different things (another date, an added "not") are marked for a decision instead of being ranked. Words the recogniser could not time are shown, and pauses are not cut across them.
+- Music is mapped and checked on the track the editor selected, also in a file with several microphones, a delayed start or a cleaned voice. `check-music` follows a song that `fit-music` cut into pieces or sped up, and a map that covers only part of a long recording says so.
+- `fit-music` looks for a gap in the timed lyrics on both sides of a join and warns when the join still crosses a word. Comparing the joins took about a third of the processor time and a seventh of the memory in one 1,801-beat trial.
+- A short reply next to a pause keeps its own side of the pause: on six generated recordings 7 of 26 sentence starts were more than 0.5 s off before, none after.
+- `check-heard` compares the film with its render receipt first, and `check_wording` marks a similar but different word for a listen.
 - A cleaned voice is used for the transcript, alignment and checks. A sound on the last frame is no longer lost.
 - Short captions stay long enough to read when there is room; a title starts and ends on its own frame.
 

@@ -209,6 +209,14 @@ class FitMusic(unittest.TestCase):
 
     def test_from_the_command_line_with_the_joins_to_listen_to(self):
         self.assertEqual(cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'beats.json')[0], 0)
+        song = self.root / next(a['path'] for n, a in json.loads((self.root / 'project.json').read_text())['assets'].items() if n == 'song')
+        original = song.read_bytes()
+        song.write_bytes(original + b'changed')
+        code, told = cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'changed.json')
+        self.assertNotEqual(code, 0)
+        self.assertIn('stale_source', json.dumps(told))
+        self.assertFalse((self.root / 'changed.json').exists())
+        song.write_bytes(original)
         code, told = cli('fit-music', self.root / 'project.json', '--sequence', 'main', '--asset', 'song', '--beats', 'beats.json', '--end-frame', 780,
                          '--out', 'fit.json', '--ops-out', 'fit-ops.json', '--joins-out', 'joins.wav')
         self.assertEqual(code, 0, told)
