@@ -296,6 +296,8 @@ def main(argv=None):
         if name in ("verify", "review"): q.add_argument("--bundle", required=True)
         if name in ("check-speech", "check-music", "sound-cues", "check-edit", "check-colour"): q.add_argument("--sequence", required=True)
         if name == "check-edit":
+            from fc_craft import INTENTS
+            q.add_argument("--intent", choices=INTENTS, help="Choose a moment to review for this film. Add --format for opening and hold length warnings.")
             q.add_argument("--analysis", help="Folder from analyze --asset all. Locate visible decoder errors in this edit.")
             q.add_argument("--format", choices=("short", "long"), help="What the lengths are measured against (default: short up to 90 seconds)")
             q.add_argument("--sheet", help="New project-relative .jpg: both sides of every join side by side")
@@ -586,7 +588,7 @@ def main(argv=None):
                 from fc_craft import check_edit
                 target = confined_output(root, args.sheet) if args.sheet else None
                 require(target is None or (target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists()), "--sheet needs a new .jpg or .png path")
-                result = check_edit(project, args.sequence, args.format, root, target, args.python, args.analysis)
+                result = check_edit(project, args.sequence, args.format, root, target, args.python, args.analysis, args.intent)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**{k: v for k, v in result.items() if k not in ("joins", "shot_seconds")}, "path": args.out}
             elif cmd == "plan-reframe":

@@ -490,7 +490,7 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 | --- | --- |
 | `picture_decode_error` | With `--analysis analysis/all` from `analyze --asset all`, a decoder warning intersects a visible shot, inset or freeze. Review `timeline_frames` from the first frame through the frame before the second number. A full opaque insert can hide the picture, leaving the soundtrack to check separately. See `limitations` for partial or missing scans. |
 | `slow_opening` | no new shot, text or overlay in the first 3 s (short) or 10 s (long) |
-| `long_hold` | more than 4 s (short) or 12 s (long) with nothing new and no keyed move; twice that while someone talks (needs a transcript with word times) |
+| `long_hold` | more than 4 s (short) or 12 s (long) between edits, text or overlay changes without a keyed move. Twice that for shots with mostly timed speech |
 | `repeated_footage` | the same source seconds shown twice, more than 1 s |
 | `looks_the_same` | two shots that are not neighbours with almost the same picture |
 | `jump_cut` | a hard cut that keeps almost the same framing; a piece of the same take at least 1.15 times closer or wider is noted as `new_size` instead |
@@ -499,6 +499,10 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 | `no_sound`, `silent_stretch` | nothing to hear for more than 1 s (short) or 3 s (long); a clip whose recording holds only digital silence counts as silent |
 | `sound_stops_at_every_cut` | clip sound changes on every cut and nothing runs across |
 | `text_too_short` | less than 0.5 s plus one second for 17 characters |
+
+Try `python3 framecut.py check-edit job/project.json --sequence main --intent interview --analysis analysis/all --out checks/edit.json --sheet checks/joins.jpg`. Use the folder from `analyze --asset all` if available. It adds `picture_decode_error` intervals for visible damage in this edit.
+
+Choose `--intent interview|event|tutorial|family|ad|documentary|music` from the brief. `review_point` gives a time, an observation and an alternative to try. For instance, a tutorial can use the largest shift in visible movement across a join to check whether viewers can still follow the step. The intent keeps timing measurements and practical warnings. To ask for `slow_opening` and `long_hold` as well, supply an explicit `--format`. Without an intent the usual length checks still run.
 
 `--format short|long` replaces the default (short up to 90 s). The sheet shows the last picture before and the first after every join as delivered, with a ring where something moves; `joins` in the JSON holds the same as numbers (`difference`, `light_change`, `motion_before`, `motion_after`, `eye_travel` in frame widths). Pictures need Pillow; without it the rest still runs and `limitations` says so. At most 240 shots are compared as pictures. Shots inside one source file that the edit does not split are seen as one shot. No finding does not mean a good film ([check the cut as an editor](../../references/editor-craft.md#check-the-cut-as-an-editor)).
 

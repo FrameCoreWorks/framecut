@@ -96,6 +96,51 @@ class Damage(unittest.TestCase):
         self.assertIn('no matching', self.review()[1][0])
 
 
+class Intent(unittest.TestCase):
+    def setUp(self):
+        self.p = project({"duration": 250}, words=[{"start": .4, "end": .85}, {"start": 3.65, "end": 4.3}],
+                         overlays=[{"id": "view", "asset": "spare", "start": 100, "duration": 35, "rect": [0, 0, 1, 1]}],
+                         texts=[{"id": "offer", "text": "Look inside", "anchor": {"clip": "c1", "offset": 218}, "duration": 10}])
+        self.p["assets"]["spare"]["sha256"] = "b" * 64
+
+    def test_same_material_different_measured_choices(self):
+        for intent, at, evidence in (("interview", 4, "Dialogue track c1"), ("event", 0, "camera sound"),
+                                     ("tutorial", 4, "view"), ("family", .85, "2.80 s"), ("ad", 8.72, "offer"),
+                                     ("documentary", 4, "spare"), ("music", 5.4, "4.6 s")):
+            with self.subTest(intent=intent):
+                r = check_edit(self.p, "main", intent=intent)
+                self.assertEqual(codes(r), ["text_too_short"])
+                self.assertFalse(r["length_checks"])
+                self.assertEqual(r["review_point"]["at_seconds"], at)
+                self.assertIn(evidence, r["review_point"]["observation"])
+                self.assertTrue(r["review_point"]["try"])
+
+    def test_explicit_format_also_checks_length_and_no_intent_keeps_defaults(self):
+        self.assertIn("slow_opening", codes(check_edit(self.p, "main")))
+        self.assertIn("slow_opening", codes(check_edit(self.p, "main", "short", intent="interview")))
+        with self.assertRaises(FrameCutError):
+            check_edit(self.p, "main", intent="typo")
+
+    def test_independent_recordist_and_a_song_that_leaves_before_the_picture(self):
+        seq = self.p["sequences"][0]
+        seq["clips"][0]["mute"] = True
+        seq["audio"] = [{"id": "mic", "asset": "cam", "start": 25, "duration": 225},
+                        {"id": "song", "asset": "song", "bus": "music", "anchor": {"clip": "c1", "offset": 50}, "duration": 150}]
+        for intent, at, evidence in (("event", 1, "mic"), ("music", 8, "2.0 s before")):
+            point = check_edit(self.p, "main", intent=intent)["review_point"]
+            self.assertEqual(point["at_seconds"], at)
+            self.assertIn(evidence, point["observation"])
+
+    def test_missing_speech_times_and_silent_picture_do_not_invent_a_pause_or_room_tone(self):
+        self.p["analyses"]["cam"]["words"].append({"text": "Lost"})
+        self.assertNotIn("gap", check_edit(self.p, "main", intent="family")["review_point"]["observation"])
+        self.p["sequences"][0]["clips"][0]["mute"] = True
+        for intent in ("family", "event", "documentary", "interview"):
+            r = check_edit(self.p, "main", intent=intent)
+            self.assertIn("no_sound", codes(r))
+            self.assertNotIn("camera sound", r["review_point"]["observation"])
+
+
 class Numbers(unittest.TestCase):
     def test_a_cutaway_changes_two_pictures_and_keeps_the_live_voice(self):
         c = {'id': 'detail', 'asset': 'spare', 'source_in': 0, 'start': 25, 'duration': 40, 'rect': [0, 0, 1, 1]}
@@ -216,7 +261,7 @@ class Pictures(unittest.TestCase):
         assert run.returncode == 0, run.stderr
         return json.loads(run.stdout)
 
-    def check(self, name, *clips):
+    def check(self, name, *clips, intent=None):
         path = self.root / "project.json"
         saved = path.read_text()
         p = json.loads(saved)
@@ -229,9 +274,17 @@ class Pictures(unittest.TestCase):
         p["sequences"] = [{"id": "main", "fps": {"num": 25, "den": 1}, "duration": at, "clips": placed}]
         path.write_text(json.dumps(p))
         try:
-            return self.fc("check-edit", "--sequence", "main", "--out", f"{name}.json", "--sheet", f"{name}.jpg"), json.loads((self.root / f"{name}.json").read_text())
+            extra = ["--intent", intent] if intent else []
+            return self.fc("check-edit", "--sequence", "main", "--out", f"{name}.json", "--sheet", f"{name}.jpg", *extra), json.loads((self.root / f"{name}.json").read_text())
         finally:
             path.write_text(saved)
+
+    def test_tutorial_follows_the_largest_shift_in_movement(self):
+        r, full = self.check("lesson", (0.4, 40, {}), (4.4, 60, {}), (9, 35, {}), intent="tutorial")
+        self.assertEqual(r["review_point"], full["review_point"])
+        shift = max((j for j in full["joins"] if j["eye_travel"] is not None), key=lambda j: j["eye_travel"])
+        self.assertEqual(r["review_point"]["at_seconds"], shift["seconds"])
+        self.assertIn(str(shift["motion_after_at"]), r["review_point"]["observation"])
 
     def test_joins_are_measured_and_drawn(self):
         r, full = self.check("joins", (0.4, 40, {}), (4.4, 60, {}), (9, 35, {}))

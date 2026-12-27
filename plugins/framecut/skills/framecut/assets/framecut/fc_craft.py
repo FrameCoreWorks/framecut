@@ -15,6 +15,7 @@ from fc_core import FrameCutError, confined, event_start, file_hash, pace, ratio
 from fc_time import covers_picture, timeline_offset, visible_clips
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
+INTENTS = ("interview", "event", "tutorial", "family", "ad", "documentary", "music")
 # Seconds without a change of picture, text or camera, and seconds before the first change. Working limits, not norms.
 LIMITS = {"short": {"hold": 4.0, "opening": 3.0, "silence": 1.0}, "long": {"hold": 12.0, "opening": 10.0, "silence": 3.0}}
 TALKING = 2                     # a shot that is mostly speech may hold this many times longer
@@ -55,7 +56,11 @@ def _uncovered(spans, total):
     return gaps + ([(end, total)] if end < total else [])
 
 
-def measure(project, seq, kind, quiet=()):
+def _reading_seconds(event):
+    return READ_LEAD + len("".join(event["text"].split())) / READ_CHARS
+
+
+def measure(project, seq, kind, quiet=(), check_lengths=True):
     fps, total = ratio(seq["fps"]), seq["duration"]
     clips = visible_clips(project, seq)
     assets = project["assets"]
@@ -91,14 +96,15 @@ def measure(project, seq, kind, quiet=()):
     laid = [(event_start(e, seq), event_start(e, seq) + e["duration"]) for lane in ("overlays", "texts") for e in seq.get(lane, [])]
     changes = sorted({s["at"] for s in shots} | {f for pair in laid for f in pair if f < total} | {total})
     first = next((c for c in changes if c > 0), total)
-    if _seconds(first, fps) > limit["opening"] and total > first:
-        report("slow_opening", f"Nothing new appears for the first {_seconds(first, fps)} s; the strongest moment, a question or a change belongs before {limit['opening']:g} s", [clips[0]["id"]])
-    for a, b in zip(changes, changes[1:]):
+    if check_lengths and _seconds(first, fps) > limit["opening"] and total > first:
+        report("slow_opening", f"The first edit or change of text or overlay is at {_seconds(first, fps)} s. Check what happens inside the opening shot before trimming it.", [clips[0]["id"]])
+    intervals = zip(changes, changes[1:]) if check_lengths else ()
+    for a, b in intervals:
         shot = next((s for s in reversed(shots) if s["at"] <= a), shots[0])
         moving = any(len({p["value"] for p in track}) > 1 for c in shot["clips"] for k, track in c.get("keyframes", {}).items() if k != "gain_db")
         allowed = limit["hold"] * (TALKING if any(_talks(project, c, fps) for c in shot["clips"]) else 1)
         if (b - a) / fps > allowed and not moving and not (a == 0 and "slow_opening" in [f["code"] for f in findings]):
-            report("long_hold", f"{shot['clips'][0]['id']} stands for {_seconds(b - a, fps)} s with nothing new ({_seconds(a, fps)}-{_seconds(b, fps)} s): shorten it, cut away, or let it stand on purpose", [shot["clips"][0]["id"]])
+            report("long_hold", f"{shot['clips'][0]['id']} holds for {_seconds(b - a, fps)} s ({_seconds(a, fps)}–{_seconds(b, fps)} s). Compare leaving at the end of the action with staying for the response.", [shot["clips"][0]["id"]])
 
     seen = []
     for e in [*clips, *(o for o in seq.get("overlays", []) if not covers_picture(o))]:
@@ -132,7 +138,7 @@ def measure(project, seq, kind, quiet=()):
         report("sound_stops_at_every_cut", f"The sound changes exactly on all {len(joins)} cuts: let a sound start before its picture or run on after it, and lay one sound under the whole scene")
 
     for e in seq.get("texts", []):
-        need = READ_LEAD + len("".join(e["text"].split())) / READ_CHARS
+        need = _reading_seconds(e)
         if e["duration"] / fps < need - .05:
             report("text_too_short", f"{e['id']} is on screen for {_seconds(e['duration'], fps)} s and needs about {need:.1f} s to be read", [e["id"]])
 
@@ -395,12 +401,88 @@ def picture_damage(project, seq, root, folder):
     return findings, sorted(limits)
 
 
-def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=None, analysis=None):
+def _review_point(project, seq, intent, shots, joins, quiet):
+    """One place to try an alternative. Separate what the timeline tells us from what still needs a viewing."""
+    fps = ratio(seq["fps"])
+    sounds = [e for e in [*seq["clips"], *seq.get("audio", [])] if e["id"] not in quiet
+              and not e.get("mute") and not e.get("freeze") and project["assets"][e["asset"]]["probe"].get("has_audio")]
+    dialogue = [(e, event_start(e, seq)) for e in sounds if e.get("bus", "dialogue") == "dialogue"]
+
+    def point(at, observation, trial):
+        return {"at_seconds": round(float(at), 3), "observation": observation, "try": trial}
+
+    def shot_at(s, trial):
+        tail = s["clips"][-1]
+        end = min(s["end"], tail["start"] + tail["duration"])
+        return point(s["at"] / fps, f"{s['clips'][0]['id']} holds for {_seconds(end - s['at'], fps)} s.", trial)
+
+    if intent == "interview":
+        for shot in shots[1:]:
+            for sound, start in dialogue:
+                if start < shot["at"] < start + sound["duration"]:
+                    return point(shot["at"] / fps, f"Dialogue track {sound['id']} runs across the change to {shot['clips'][0]['id']}.",
+                                 "Compare staying with the speaker through the thought with showing a simultaneous listener response. Keep the words fixed.")
+        return shot_at(shots[0], "Try hearing the next voice before seeing the speaker. Keep the question if the answer depends on it.")
+    if intent == "event":
+        enabled = {e["id"] for e in sounds}
+        camera = [e for e in seq["clips"] if e["id"] in enabled]
+        if camera:
+            e = camera[-1]
+            return point(e["start"] / fps, f"{e['id']} is the last shot with its camera sound enabled.",
+                         "Audition the room on its own. Let a sound from the peak lead into the picture or carry over what happened next.")
+        if dialogue:
+            e, start = max(dialogue, key=lambda item: item[1] + item[0]["duration"])
+            return point(start / fps, f"No camera track plays directly. Separate dialogue {e['id']} lasts {_seconds(e['duration'], fps)} s.",
+                         "Listen to this recording with the score down. Let a specific sound place us there before the wide view.")
+        return shot_at(shots[-1], "Check the recordings for a sound that places us there. Let the original response play before the exit.")
+    if intent == "tutorial":
+        moves = [j for j in joins if j["eye_travel"] is not None]
+        if moves:
+            j = max(moves, key=lambda j: j["eye_travel"])
+            return point(j["seconds"], f"The largest measured shift in movement is from {j['from']} {j['motion_before_at']} to {j['to']} {j['motion_after_at']} (x, y fractions).",
+                         "Follow the hand or control across this cut at normal speed. Keep the change and the resulting state visible together if you lose the step.")
+        return shot_at(min(shots, key=lambda s: s["end"] - s["at"]), "Try the step at normal speed. Can you see both the action and its result before moving on?")
+    if intent == "family":
+        from fc_sound import _spoken
+        spans, unknown = _spoken(project, seq, fps)
+        if len(spans) > 1 and not unknown:
+            a, b = max(((left[1], right[0]) for left, right in zip(spans, spans[1:])), key=lambda gap: gap[1] - gap[0])
+            return point(a, f"The longest gap between timed phrases lasts {b - a:.2f} s, until {b:g} s.",
+                         "Listen for a laugh, breath or hesitation. Try keeping the whole exchange before shortening the pause. A long hold can imply doubt.")
+        return shot_at(shots[-1], "Try leaving on a familiar gesture or a voice trailing off. Compare with ending on the last full line.")
+    if intent == "ad":
+        if seq.get("texts"):
+            e = max(seq["texts"], key=lambda e: event_start(e, seq))
+            return point(event_start(e, seq) / fps, f"Last title {e['id']} has {_seconds(e['duration'], fps)} s. Estimated reading time is {_reading_seconds(e):.1f} s.",
+                         "Watch muted once. Can you connect the proof in use to the next action? Try losing a competing claim before shortening the title.")
+        return shot_at(shots[0], "Watch muted. Compare leading on the result in use with showing the problem first. Which makes the benefit clear sooner?")
+    if intent == "documentary":
+        for shot in shots:
+            clip = shot["clips"][0]
+            for sound, start in dialogue:
+                if sound["asset"] != clip["asset"] and start <= shot["at"] < start + sound["duration"]:
+                    return point(shot["at"] / fps, f"Picture {clip['asset']} plays over dialogue from {sound['asset']}.",
+                                 "Verify when and where both were recorded. Check the full quote. If the image only illustrates it, label it or stay with the source.")
+        return shot_at(shots[0], "Compare the opening claim with its source in context. Keep the qualification and identify any reconstructed image.")
+    music = [e for e in sounds if e.get("bus") == "music"]
+    if music:
+        end = max(event_start(e, seq) + e["duration"] for e in music)
+        if end < seq["duration"]:
+            return point(end / fps, f"The last music track ends {_seconds(seq['duration'] - end, fps)} s before the film.",
+                         "Listen to the release. Compare ending with the last note with holding the picture into the room sound.")
+    longest = max(shots, key=lambda s: s["end"] - s["at"])
+    return shot_at(longest, "Listen through the phrase. Compare riding the performance past a downbeat with cutting on a new instrument. Use check-music for the offset if you have a beat map.")
+
+
+def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=None, analysis=None, intent=None):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
+    require(intent is None or intent in INTENTS, "Unknown editing intent")
+    check_lengths = kind is not None or intent is None
     kind = kind or ("short" if seq["duration"] / ratio(seq["fps"]) <= SHORT_FILM else "long")
     require(kind in LIMITS, "The format is short or long")
-    result, shots = measure(project, seq, kind, quiet_clips(project, root, seq) if root is not None else ())
+    quiet = quiet_clips(project, root, seq) if root is not None else ()
+    result, shots = measure(project, seq, kind, quiet, check_lengths)
     result["joins"], sheets, limitations = [], [], []
     if analysis is not None:
         damage, limits = picture_damage(project, seq, root, analysis)
@@ -429,6 +511,8 @@ def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=No
             if error.code != "missing_capability":
                 raise
             limitations.append(f"Closed eyes at the cuts were not looked for. {error}")
+    if intent:
+        result.update(intent=intent, length_checks=check_lengths, review_point=_review_point(project, seq, intent, shots, result["joins"], quiet))
     return {"status": "review_findings" if result["findings"] else "no_findings", "sequence": sequence_id, **result, "sheets": [str(p.relative_to(root)) for p in sheets], "limitations": limitations,
             "review": "Lengths and pictures measured, meaning not. Look at the joins sheet and settle each finding: fix it or say why it stays. Then judge what no number shows: "
                       "whether the first seconds make you stay, whether every shot earns its place, and whether the ending lands."}
