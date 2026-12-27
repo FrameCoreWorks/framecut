@@ -243,6 +243,35 @@ class Contract(unittest.TestCase):
         result=project_captions(p,seq)
         self.assertEqual(result['words'],[]); self.assertEqual(result['warnings'][0]['code'],'unknown_timing')
 
+    def test_sentence_captions_keep_short_whole_words_and_measured_source_times(self):
+        p = self.p
+        p['assets']['a'] = {'probe': {'time_base': '1/1000', 'start_pts': 0}}
+        seq = p['sequences'][0]
+        seq.update(fps={'num': 25, 'den': 1}, clips=[{'id': 'c', 'asset': 'a', 'start': 10, 'duration': 30, 'source_in': 0}])
+        times = [('Keep', .5, .53), ('it', .53, .8), ('a', .8, .81), ('secret', .81, 1.19), ('now', 1.19, 1.2)]
+        p['analyses']['a'] = {'words': [{'id': str(i), 'text': text, 'start': a, 'end': b}
+                                        for i, (text, a, b) in enumerate(times)]}
+        projection = project_captions(p, seq)
+        words = projection['words']
+        self.assertEqual([(w['text'], w['source_start'], w['source_end']) for w in words], times)
+        self.assertEqual([(w['start'], w['end']) for w in words], [(22, 23), (23, 30), (30, 31), (31, 39), (39, 40)])
+        self.assertEqual([w['code'] for w in projection['warnings']], ['word_one_frame'] * 3)
+        self.assertIn('Keep it a secret now', sidecars(projection)['srt'])
+        seq['captions'] = {'enabled': True, 'mode': 'kinetic'}
+        self.assertEqual([w['code'] for w in project_captions(p, seq)['warnings']], ['subframe_word'] * 3)
+
+    def test_a_frame_cannot_be_taken_from_another_single_frame_word(self):
+        p = self.p
+        p['assets']['a'] = {'probe': {'time_base': '1/25', 'start_pts': 0}}
+        seq = p['sequences'][0]
+        seq.update(fps={'num': 25, 'den': 1}, clips=[{'id': 'c', 'asset': 'a', 'start': 0, 'duration': 4, 'source_in': 0}])
+        p['analyses']['a'] = {'words': [{'id': 'w', 'text': 'a', 'start': 0, 'end': .01},
+                                        {'id': 'x', 'text': 'bee', 'start': .01, 'end': .04},
+                                        {'id': 'y', 'text': 'flew.', 'start': .15, 'end': .3}]}
+        projection = project_captions(p, seq)
+        self.assertIn({'code': 'subframe_word', 'word': 'w', 'clip': 'c'}, projection['warnings'])
+        self.assertEqual([w['text'] for w in projection['words']], ['bee'])
+
     def test_child_timeout_is_bounded(self):
         with self.assertRaises(FrameCutError) as e: run([sys.executable,'-c','import time; time.sleep(5)'], .05)
         self.assertEqual(e.exception.code,'resource_limit')
@@ -272,6 +301,96 @@ class Media(unittest.TestCase):
         self.p['authorization']='Authorized synthetic test render'
 
     def tearDown(self): self.tmp.cleanup()
+
+    def test_planner_next_step_runs_from_another_folder_without_saving(self):
+        import io
+        import shlex
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from framecut import dry_run_command, main
+        project = self.root / "speaker's edit.json"
+        self.p['sequences'][0]['texts'] = []
+        atomic_json(project, self.p)
+        original = project.read_bytes()
+        atomic_json(self.root / 'notes.json', [{'start': .3, 'end': 1.3}])
+        atomic_json(self.root / 'shots.json', {'sequence': 'new', 'fps': 30, 'clips': [{'asset': 'a', 'in': 0, 'out': 2}]})
+        for command, args in [('plan-cuts', ['--sequence', 'main', '--silences', 'notes.json']),
+                              ('plan-assembly', ['--spec', str(self.root / 'shots.json')]),
+                              ('backtime-music', ['--sequence', 'main', '--asset', 'a', '--land-at', '2.5'])]:
+            with redirect_stdout(io.StringIO()) as out, patch('sys.platform', 'linux'):
+                self.assertEqual(main([command, str(project), *args, '--out', command + '.json', '--ops-out', command + ' joins.ops']), 0)
+            argv = shlex.split(json.loads(out.getvalue())['next'])
+            self.assertIn('--dry-run', argv)
+            result = subprocess.run(argv, cwd=self.root.parent, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(result.stdout)['status'], 'dry_run')
+            self.assertEqual(project.read_bytes(), original)
+        with patch('sys.platform', 'win32'):
+            self.assertIn("speaker''s edit.json'", dry_run_command(project, 1, 'joins.ops', 'assembly'))
+
+    def test_cli_hashes_once_on_compile_and_again_after_preview(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        from framecut import main
+        project = self.root / 'project.json'
+        commit_revision(project, self.p, 1, 'assemble')
+        media = self.root / 'source.mp4'
+        for cmd, out, args, count in [('compile', 'cut.json', [], 1), ('preview-frame', 'cut.png', ['--frame', '0'], 2)]:
+            with patch('fc_core.file_hash', wraps=file_hash) as hashes, redirect_stdout(io.StringIO()):
+                self.assertEqual(main([cmd, str(project), '--deliverable', 'wide', '--out', out, *args]), 0)
+            self.assertEqual(sum(call.args == (media.resolve(),) for call in hashes.call_args_list), count)
+        stat = media.stat()
+        data = media.read_bytes()
+        media.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        for cmd, args in [('compile', []), ('preview-frame', ['--frame', '0']), ('render', ['--estimate']),
+                          ('render', ['--foreground']), ('storyboard', []), ('check-legibility', [])]:
+            with redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main([cmd, str(project), '--deliverable', 'wide', '--out', 'other.png', *args]), 2)
+            self.assertEqual(json.loads(error.getvalue())['error']['code'], 'stale_source')
+            self.assertFalse((self.root / 'other.png').exists())
+
+    def test_batch_ingest_is_one_revision_with_per_source_choices(self):
+        import io
+        from contextlib import redirect_stdout
+        from framecut import main
+        project = self.root / 'project.json'
+        ffmpeg(['-i', str(self.source), '-map', '0:v', '-map', '0:a', '-map', '0:a', '-c', 'copy', str(self.root / 'multi.mp4')])
+        rows = [{'asset': 'angle', 'media': 'source.mp4'},
+                {'asset': 'mic', 'media': 'multi.mp4', 'rights': 'test use', 'provenance': 'recorder', 'audio_index': 2}]
+        atomic_json(self.root / 'inputs.json', rows)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(['ingest', str(project), '--batch', 'inputs.json', '--base-revision', '1',
+                                   '--rights', 'shared', '--provenance', 'camera']), 0)
+        self.assertEqual(json.loads(out.getvalue()), {'status': 'ingested', 'revision': 2, 'assets': ['angle', 'mic']})
+        self.assertEqual(read_json(project)['assets'], {
+            'angle': ingest(self.root, 'source.mp4', 'angle', 'shared', 'camera'),
+            'mic': ingest(self.root, 'multi.mp4', 'mic', 'test use', 'recorder', audio_index=2)})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['undo', str(project), '--revision', '1', '--base-revision', '2']), 0)
+        self.assertEqual(read_json(project)['assets'], {})
+        self.assertEqual(file_hash(self.source), file_hash(self.root / 'source.mp4'))
+
+    def test_one_bad_member_cannot_save_a_partial_import(self):
+        import io
+        from contextlib import redirect_stderr
+        from framecut import main
+        project = self.root / 'project.json'
+        original = project.read_bytes()
+        first = {'asset': 'angle', 'media': 'source.mp4'}
+        second = {'asset': 'other', 'media': 'source.mp4'}
+        for rows in ([], [first, first], [first, {**second, 'media': '../source.mp4'}],
+                     [first, {**second, 'audio_index': 0}], [first, {**second, 'right': 'typo'}]):
+            atomic_json(self.root / 'inputs.json', rows, overwrite=True)
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(['ingest', str(project), '--batch', 'inputs.json', '--base-revision', '1']), 2)
+            self.assertEqual(json.loads(err.getvalue())['status'], 'error')
+            self.assertEqual(project.read_bytes(), original)
+        atomic_json(self.root / 'inputs.json', [first], overwrite=True)
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['ingest', str(project), '--batch', 'inputs.json', '--base-revision', '0']), 2)
+        self.assertEqual(json.loads(err.getvalue())['error']['code'], 'stale_revision')
+        self.assertEqual(project.read_bytes(), original)
 
     def test_camera_plan_follows_recorder_without_pinning_sources(self):
         from fc_assembly import plan_assembly
@@ -335,6 +454,19 @@ class Media(unittest.TestCase):
                     self.assertTrue(any('audio stream 2' in issue for issue in export['losses']))
                 with self.assertRaises(FrameCutError):
                     ingest(self.root, name, 'invalid', audio_index=0)  # picture stream
+
+                # A cleaner side on the selected recorder's clock starts half a second into that stream.
+                voice = self.root / f'voice{index}.wav'
+                ffmpeg(['-f', 'lavfi', '-i', 'sine=r=48000:d=1.5', '-af', 'adelay=500', str(voice)])
+                asset['voice'] = {'path': voice.name, 'sha256': file_hash(voice)}
+                with patch('fc_media.run', worker):
+                    clean = transcribe(self.root, asset, sys.executable, model, 'pl', word_times=True)
+                self.assertAlmostEqual(clean['words'][0]['start'], 1.6, places=2)
+                self.assertEqual(clean['voice_hash'], file_hash(voice))
+                self.assertEqual(clean['source_hash'], asset['sha256'])
+                voice.write_bytes(b'changed')
+                with self.assertRaisesRegex(FrameCutError, 'voice changed'):
+                    transcribe(self.root, asset, sys.executable, model, 'pl', word_times=True)
 
     def test_a_gap_before_a_word_survives_import_and_playback(self):
         from fc_media import fit_recogniser_words

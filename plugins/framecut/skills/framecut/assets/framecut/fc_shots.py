@@ -17,10 +17,11 @@ import re
 import shutil
 from array import array
 from bisect import bisect_left
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
-from fc_core import file_hash, require
+from fc_core import FrameCutError, file_hash, require
 
 W, H = 64, 36
 FRAME = W * H * 3
@@ -45,15 +46,20 @@ class Frames:
         need = int(seconds * fps * FRAME * 1.1)
         require(shutil.disk_usage(folder).free > need, f"Shot analysis needs {need // 2**20} MB of temporary disk space; "
                 "free some or analyze a shorter stretch with --max-seconds", "resource_limit")
-        encode = ["-fps_mode", "passthrough", "-enc_time_base", f"1:{CLOCK}"]
+        # -t belongs to one output. Limit both or the timestamp file will decode
+        # the entire recording even for a short look at the start.
+        encode = ["-t", str(seconds), "-fps_mode", "passthrough", "-enc_time_base", f"1:{CLOCK}"]
         try:
-            run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source), "-t", str(seconds), "-filter_complex",
-                 f"[0:{stream}]setpts=PTS-STARTPTS,scale={W}:{H}:flags=area,format=rgb24,split[a][b]",
-                 "-map", "[a]", *encode, "-f", "rawvideo", str(self.raw), "-map", "[b]", *encode, "-f", "framecrc", str(clock)], max(60, int(seconds * 3)))
-            lines = [line.split(",") for line in clock.read_text().splitlines() if line and not line.startswith("#")]
+            _, errors = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source),
+                             "-filter_complex", f"[0:{stream}]setpts=PTS-STARTPTS,scale={W}:{H}:flags=area,format=rgb24,split[a][b]",
+                             "-map", "[a]", *encode, "-f", "rawvideo", str(self.raw),
+                             "-map", "[b]", *encode, "-f", "framecrc", str(clock)], max(60, int(seconds * 3)))
+            self.errors = bool(errors.strip())
+            with clock.open() as rows:
+                self.times = [int(line.split(",", 3)[2]) / CLOCK for line in rows if line.strip() and not line.startswith("#")]
+            del self.times[self.raw.stat().st_size // FRAME:]
         finally:
             clock.unlink(missing_ok=True)
-        self.times = [int(line[2]) / CLOCK for line in lines][:self.raw.stat().st_size // FRAME]
         self.file = self.raw.open("rb")
         self.get, self.grey, self.even = (lru_cache(400)(f) for f in (self._get, self._grey, self._even))
 
@@ -261,6 +267,37 @@ def frame_rate(probe):
     return 25.0
 
 
+def picture_errors(source, probe, seconds, run):
+    """Only after a decode error. A predicted picture can carry damage until the next keyframe."""
+    unknown = [{"start": 0, "end": seconds, "until": "unlocated"}]
+    try:
+        listing, _ = run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-threads", "1",
+                          "-select_streams", str(probe["video_index"]), "-read_intervals", f"%+{seconds}",
+                          "-show_frames", "-show_log", "16", "-show_entries", "frame=key_frame,best_effort_timestamp:log=level",
+                          "-of", "compact", str(source)], max(60, int(seconds * 3)))
+    except FrameCutError as exc:
+        if exc.code not in ("render_failed", "resource_limit"):
+            raise
+        return unknown
+    windows, opened = [], None
+    tick = Fraction(probe["time_base"])
+    for line in re.finditer(r"^frame\|.*", listing, re.M):
+        row = line.group()
+        stamp = re.search(r"\|best_effort_timestamp=(-?\d+)", row)
+        if not stamp:
+            return unknown
+        at = round(float((int(stamp[1]) - probe["start_pts"]) * tick), 6)
+        if "|log|level=" in row:
+            if opened is None and at < seconds:
+                opened = max(0, at)
+        elif opened is not None and "|key_frame=1|" in row and opened < at <= seconds:
+            windows.append({"start": opened, "end": at, "until": "keyframe"})
+            opened = None
+    if opened is not None:
+        windows.append({"start": opened, "end": seconds, "until": "analysis_end"})
+    return windows or unknown
+
+
 def shot_list(source, probe, seconds, folder, run):
     """Changes, flashes and shots with their measured cards. Times are seconds from the first picture."""
     fps = frame_rate(probe)
@@ -290,7 +327,8 @@ def shot_list(source, probe, seconds, folder, run):
                 shots.append(card(len(shots) + 1, start, stop, times, length, steps, tones, moves))
             start = b
         return {"changes": [{"kind": k, "start": round(times[a], 3), "end": round(times[b], 3)} for k, a, b in changes],
-                "flashes": [round(times[a], 3) for a, _ in flashes], "shots": shots}, times
+                "flashes": [round(times[a], 3) for a, _ in flashes], "shots": shots,
+                "picture_errors": picture_errors(source, probe, seconds, run) if frames.errors else []}, times
     finally:
         frames.close()
 
@@ -333,7 +371,33 @@ def shape(probe):
     return 1 / ratio if round(abs(probe.get("rotation", 0))) % 180 == 90 else ratio
 
 
-def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None):
+def batch_stills(source, probe, samples, ffmpeg):
+    """One decode for a small, nearby set of pictures. Keep separate seeks for long or expensive reads."""
+    if not (3 <= len(samples) <= 16 and probe.get("start_pts") == 0 and probe.get("format_start") in ("0", "0.000000")
+            and sum(s.get("codec_type") == "video" for s in probe.get("streams", [])) == 1):
+        return False
+    end = max(float(t) for t, _, _ in samples)
+    if end > 30 or end * frame_rate(probe) * probe["width"] * probe["height"] > 20_000_000 * len(samples):
+        return False
+    graph = [f"[0:{probe['video_index']}]split={len(samples)}" + "".join(f"[p{i}]" for i in range(len(samples)))]
+    outputs = []
+    for i, (time, filters, path) in enumerate(samples):
+        graph.append(f"[p{i}]trim=start={time},trim=end_frame=1,{filters}[o{i}]")
+        outputs += ["-map", f"[o{i}]", "-frames:v", "1", str(path)]
+    try:
+        ffmpeg(["-i", str(source), "-filter_complex", ";".join(graph), *outputs], 60)
+        if all(path.is_file() for _, _, path in samples):
+            return True
+    except FrameCutError as exc:
+        if exc.code != "render_failed":
+            raise
+    # An older FFmpeg or a missing last picture may need individual seeks.
+    for _, _, path in samples:
+        path.unlink(missing_ok=True)
+    return False
+
+
+def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None, batch=True):
     """Labelled sheets of one source; every cell names its shot and source time. Adds `sharpness` to each card."""
     cells, omitted = [], 0
     for shot, wanted in zip(shots, pictures_per_shot(shots)):
@@ -343,19 +407,19 @@ def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None):
         first = bisect_left(times, shot["start"] - 5e-4)
         for i in sorted({first + min(shot["frames"] - 1, int((k + .5) * shot["frames"] / wanted)) for k in range(wanted)}):
             cells.append({"source": source, "probe": probe, "onto": onto, "shot": shot["shot"], "source_seconds": round(times[i], 3)})
-    sheets, detail = draw_sheets(cells, folder, "sheet", ffmpeg)
+    sheets, detail = draw_sheets(cells, folder, "sheet", ffmpeg, batch)
     for shot in shots:
         if shot["shot"] in detail:
             shot["sharpness"] = round(median(detail[shot["shot"]]), 1)
     return sheets, omitted
 
 
-def overview(entries, folder, ffmpeg):
+def overview(entries, folder, ffmpeg, prefix="overview"):
     """One set of sheets for many clips: `entries` are (asset id, source, probe, shots, onto); `onto` gives the filters for a size. Long shots show two pictures."""
     total = sum(len(shots) for _, _, _, shots, _ in entries)
     cells = [{"source": source, "probe": probe, "onto": onto, "asset": name, "shot": shot["shot"], "source_seconds": round(shot["start"] + share * shot["seconds"], 3)}
              for name, source, probe, shots, onto in entries for shot in shots for share in ((.25, .75) if shot["seconds"] >= 2 and total <= MAX_CELLS / 2 else (.5,))]
-    return draw_sheets(cells[:MAX_CELLS], folder, "overview", ffmpeg)[0], max(0, len(cells) - MAX_CELLS)
+    return draw_sheets(cells[:MAX_CELLS], folder, prefix, ffmpeg)[0], max(0, len(cells) - MAX_CELLS)
 
 
 def found_sheet(project, root, shots, target):
@@ -375,7 +439,7 @@ def found_sheet(project, root, shots, target):
         os.replace(Path(tmp) / sheets[0]["file"], target)
 
 
-def draw_sheets(cells, folder, prefix, ffmpeg):
+def draw_sheets(cells, folder, prefix, ffmpeg, single_source=False):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
     if not cells:
         return [], {}
@@ -388,18 +452,27 @@ def draw_sheets(cells, folder, prefix, ffmpeg):
     except TypeError:                   # Pillow before 10.1 has only the small bitmap font
         font = ImageFont.load_default()
     sheets, detail = [], {}
+    def sample(cell, n):
+        own = shape(cell["probe"])
+        fit = (width, max(2, round(width * own))) if own <= height / width else (max(2, round(height / own)), height)
+        filters = ",".join(cell["onto"](fit)) if cell["onto"] else f"scale={fit[0]}:{fit[1]}"
+        return f"{max(0, cell['source_seconds'] - .002):.4f}", filters, Path(folder) / f".cell-{n}.png"
+
     for page in range(0, len(cells), columns * rows):
         part = cells[page:page + columns * rows]
         used = min(columns, len(part))
         sheet = Image.new("RGB", (gap + used * (width + gap), gap + math.ceil(len(part) / columns) * (height + bar + gap)), (24, 24, 26))
         draw = ImageDraw.Draw(sheet)
+        samples = [sample(cell, n) for n, cell in enumerate(part)]
+        ready = single_source and batch_stills(part[0]["source"], part[0]["probe"], samples, ffmpeg)
         for n, cell in enumerate(part):
-            still, own = Path(folder) / ".cell.png", shape(cell["probe"])
-            fit = (width, max(2, round(width * own))) if own <= height / width else (max(2, round(height / own)), height)
-            ffmpeg(["-y", "-ss", f"{max(0, cell['source_seconds'] - .002):.4f}", "-i", str(cell["source"]), "-map", f"0:{cell['probe']['video_index']}",
-                    "-frames:v", "1", "-vf", ",".join(cell["onto"](fit)) if cell["onto"] else f"scale={fit[0]}:{fit[1]}", str(still)], 60)
+            seek, filters, still = samples[n]
+            if not ready:
+                ffmpeg(["-ss", seek, "-i", str(cell["source"]), "-map", f"0:{cell['probe']['video_index']}",
+                        "-frames:v", "1", "-vf", filters, str(still)], 60)
             with Image.open(still) as opened:
                 picture = opened.convert("RGB")
+            fit = picture.size
             still.unlink()
             edges = picture.convert("L").filter(ImageFilter.Kernel((3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), 1, 128))
             detail.setdefault(cell["shot"], []).append(ImageStat.Stat(edges.crop((1, 1, max(2, fit[0] - 1), max(2, fit[1] - 1)))).stddev[0])
@@ -419,10 +492,11 @@ def draw_sheets(cells, folder, prefix, ffmpeg):
 STEP = .02
 
 
-def sound_levels(source, stream, seconds, run, origin=None):
+def sound_levels(source, stream, seconds, run, origin=None, onto_clock=()):
     """RMS level in dBFS for every 20 ms."""
     from fc_audio import audio_window
     clock = "asetpts=PTS-STARTPTS,aresample=16000" if origin is None else ",".join(audio_window(origin, seconds, 16000))
+    clock = ",".join([*onto_clock, clock])
     out, _ = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-copyts", "-i", str(source), "-t", str(seconds), "-map", f"0:{stream}",
                   "-af", f"{clock},aformat=channel_layouts=mono,asetnsamples=n=320,"
                   "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-",

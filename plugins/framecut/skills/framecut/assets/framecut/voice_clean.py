@@ -28,6 +28,80 @@ def db(power):
     return 10 * np.log10(np.maximum(power, 1e-12))
 
 
+def backing_offset(source, music, guess):
+    """Look for the same waveform at several independent places. A beat or a held note alone repeats too often."""
+    step, radius = RATE // 2, 2 * RATE
+    first, end = max(0, -guess), min(len(music), len(source) - guess)
+    count = min(11, (end - first) // step)
+    if count < 3:
+        raise ValueError('Need at least 1.5 seconds of overlap with the backing track')
+    offsets = []
+    for start in np.linspace(first, end - step, count, dtype=int):
+        left = max(0, start + guess - radius)
+        audio = source[left:start + guess + step + radius]
+        part = music[start:start + step]
+        size = 1 << (len(audio) - 1).bit_length()
+        # Downweight dominant harmonics. Only compare positions with a full half-second of real overlap.
+        cross = np.fft.rfft(audio, size) * np.fft.rfft(part, size).conj()
+        corr = np.abs(np.fft.irfft(cross / np.sqrt(np.abs(cross) + 1e-9), size)[:len(audio) - step + 1])
+        at = int(corr.argmax())
+        peak = corr[at]
+        corr[max(0, at - 48):at + 49] = 0
+        if peak > 1.65 * max(1e-6, corr.max()):
+            offsets.append(int(left + at - start))
+    # At an edge a partial bar can match its reprise. Demand a consensus across the song.
+    lag = round(float(np.median(offsets))) if offsets else 0
+    matched = sum(abs(v - lag) <= 1 for v in offsets)
+    if matched < max(3, .8 * len(offsets)):
+        raise ValueError('No steady match within two seconds. Check --backing-at and use the same performance without edits or drift')
+    return lag, matched
+
+
+def remove_backing(source, music, target, guess):
+    """Cancel only a verified fixed mix. Work in short blocks even on a long interview."""
+    offset, matches = backing_offset(source, music, guess)
+    first, skip = max(0, offset), max(0, -offset)
+    length = min(len(source) - first, len(music) - skip)
+    step = RATE // 2
+    parts = []
+    for start in range(0, length, step):
+        n = min(step, length - start)
+        m = music[skip + start:skip + start + n]
+        a = source[first + start:first + start + n]
+        parts.append((m @ m, m @ a, a @ a))
+    power, shared, total = np.asarray(parts, dtype=float).T
+    gain = float(shared.sum() / max(1e-12, power.sum()))
+    fraction = gain * shared.sum() / max(1e-12, total.sum())
+    # A re-encode of the interview would match almost perfectly. A different mix can share just the drum track.
+    if not .02 < fraction < .98:
+        raise ValueError('Too little backing, or almost the whole recording would disappear. Use only the backing track')
+    reliable = np.abs(shared - gain * power) < .4 * abs(gain) * power
+    if power[reliable].sum() < .95 * power.sum():
+        raise ValueError('The backing level or mix changes. Use the original music at a steady level')
+    gain = float(shared[reliable].sum() / power[reliable].sum())
+    target[:] = source
+    # Leave uncertain parts alone. Ease into and out of each continuous run without moving a single sample.
+    edges = np.flatnonzero(np.diff(reliable.astype(int), prepend=0, append=0))
+    for lo, hi in edges.reshape(-1, 2):
+        a, b = lo * step, min(length, hi * step)
+        fade = min(HOP, (b - a) // 2)
+        for pos in range(a, b, 1 << 20):
+            stop = min(b, pos + (1 << 20))
+            target[first + pos:first + stop] -= gain * music[skip + pos:skip + stop]
+        if fade:
+            ramp_in = np.linspace(1, 0, fade, dtype=np.float32)
+            target[first + a:first + a + fade] += ramp_in * gain * music[skip + a:skip + a + fade]
+            target[first + b - fade:first + b] += ramp_in[::-1] * gain * music[skip + b - fade:skip + b]
+    # Require at least 100 ms in which the backing was clearly exposed and fell by 8 dB or more.
+    # A delayed second copy, for instance, can give a consistent match but leave an audible echo.
+    before = energies(source[first:first + length])
+    after = energies(target[first:first + length])
+    if np.count_nonzero((before > 1e-7) & (after < before * 10 ** (-8 / 10))) < 10:
+        raise ValueError('No clear passage of music could be removed. Check for a different mix or echo')
+    return dict(offset_samples=offset, gain=round(gain, 6), matched_sections=matches,
+                overlap_seconds=round(length / RATE, 3), listen_at=(first + int(np.argmax(power * reliable)) * step) / RATE)
+
+
 def quieten(source, target, strength, workers=1):
     """The model's voice with the room `strength` decibels lower goes to `target`; the energy of the bare voice in each 10 ms comes back."""
     import onnxruntime
@@ -163,14 +237,57 @@ def ramp(sound, target, gains, part=None):
         target[a:b] = sound[a:b] * g if part is None else sound[a:b] + part[a:b] * g
 
 
+def level_sections(voice, speech, lines):
+    """Detect sustained changes of level inside a line, even when the speakers leave no pause."""
+    width = 32  # two independent 320 ms measurements on either side of a possible handoff
+    sections = []
+    for a, b in lines:
+        if b - a < 4 * width:
+            sections.append((a, b))
+            continue
+        active = np.r_[0, np.cumsum(speech[a:b])]
+        power = np.r_[0, np.cumsum(np.where(speech[a:b], voice[a:b], 0), dtype=float)]
+        at = np.arange(2 * width, b - a - 2 * width + 1, 2)
+        def measure(start):
+            count = active[start + width] - active[start]
+            return db((power[start + width] - power[start]) / np.maximum(count, 1)), count
+        p, q, r, s = (measure(at + i * width) for i in (-2, -1, 0, 1))
+        enough = (np.minimum.reduce([x[1] for x in (p, q, r, s)]) >= 8) & (np.minimum(p[1] + q[1], r[1] + s[1]) >= 24)
+        change = np.maximum(np.minimum(p[0], q[0]) - np.maximum(r[0], s[0]),
+                            np.minimum(r[0], s[0]) - np.maximum(p[0], q[0]))
+        candidates = np.flatnonzero(enough & (change >= 9))
+        taken = np.zeros(b - a, bool)
+        edges = [a, b]
+        for i in candidates[np.argsort(-change[candidates])]:
+            t = int(at[i])
+            if not taken[t]:
+                edges.append(a + t)
+                taken[t - 2 * width:t + 2 * width] = True
+        # A single accent can dominate the power. Confirm on the typical
+        # speech in each whole section, and leave steady room noise alone.
+        if len(edges) > 2:
+            edges.sort()
+            stats = [db(np.percentile(voice[x:y][speech[x:y]], [10, 50, 90])) for x, y in zip(edges, edges[1:])]
+            for boundary, left, right in zip(edges[1:-1], stats, stats[1:]):
+                if abs(left[1] - right[1]) >= 8 and min(left[2] - left[0], right[2] - right[0]) >= 3:
+                    sections.append((a, boundary))
+                    a = boundary
+        sections.append((a, b))
+    return sections
+
+
 def ride(voice, speech, lines, most):
-    """The hand on the fader: decibels for each 10 ms that bring every line, and the parts of a long one, near the usual level."""
-    levels = np.array([db(voice[a:b][speech[a:b]].mean()) for a, b in lines])
-    lengths = np.array([speech[a:b].sum() for a, b in lines])
+    """One gain in dB per 10 ms, the sections used and their target level."""
+    sections = level_sections(voice, speech, lines) if most else lines
+    levels = np.array([db(voice[a:b][speech[a:b]].mean()) for a, b in sections])
+    lengths = np.array([speech[a:b].sum() for a, b in sections])
     order = np.argsort(levels)
     usual = levels[order][np.searchsorted(np.cumsum(lengths[order]), lengths.sum() / 2)]
+    if len(sections) > len(lines):
+        # Share the allowed move across both voices, even if one speaks for longer.
+        usual = np.mean(np.percentile(levels, [10, 90]))
     at, want = [], []
-    for (a, b), level in zip(lines, levels):
+    for a, b in sections:
         # Three seconds around each moment, only this line and only its speech.
         width = 301
         heard = np.convolve(np.pad(np.where(speech[a:b], voice[a:b], 0), width // 2), np.ones(width), 'valid')
@@ -179,7 +296,11 @@ def ride(voice, speech, lines, most):
         steps = np.r_[np.arange(a, b, 10), b - 1]
         at += steps.tolist()
         want += np.clip(usual - near[steps - a], -most, most).tolist()
-    return np.interp(np.arange(len(voice)), at, want), levels, float(usual)
+    gains = np.interp(np.arange(len(voice)), at, want)
+    if len(sections) > len(lines):
+        window = np.hanning(13)
+        gains = np.convolve(np.pad(gains, 6, mode='edge'), window / window.sum(), 'valid')
+    return gains, sections, float(usual)
 
 
 def hold_peaks(sound, target, ceiling):
@@ -211,12 +332,26 @@ def main(given, out, settings, report):
     work = [np.memmap(f'{out}.{n}', np.float32, 'w+', shape=size) for n in range(2)]
     result = np.memmap(out, np.float32, 'w+', shape=size)
     before = energies(source)
+    input_sound, backing = source, None
+    if 'backing' in told:
+        music = np.memmap(told['backing'], np.float32, 'r')
+        try:
+            backing = remove_backing(source, music, work[1], told['backing_at'])
+            # A real pan needs no delay. Reject nearly identical channels that would amplify small differences.
+            if told.get('center') and (backing['offset_samples'] or not .95 <= abs(backing['gain']) <= 5):
+                raise ValueError('No clear stereo pan')
+        except ValueError as error:
+            Path(report).write_text(json.dumps({'backing_error': str(error)}))
+            return
+        input_sound = work[1]
     if told['strength'] > 0:
-        bare = quieten(source, work[0], told['strength'], told.get('workers', 1))
+        bare = quieten(input_sound, work[0], told['strength'], told.get('workers', 1))
     else:
-        work[0][:], bare = source[:], before
+        work[0][:], bare = input_sound[:], energies(input_sound) if backing else before
     speech, lines = lines_of(bare)
     notes, facts = [], {'seconds': round(len(source) / RATE, 2), 'lines': len(lines), 'speech_share': round(float(speech.mean()), 2), 'before': picture(before, speech, lines)}
+    if backing:
+        facts['backing'] = backing
     if not lines:
         result[:] = source[:]
         facts.update(after=facts['before'], notes=['no_speech'], tone={}, s_softened=0, level_moves_db=[0, 0], gain_db=0)
@@ -244,7 +379,12 @@ def main(given, out, settings, report):
     else:
         facts['s_softened'] = 0
     level = energies(now)
-    gains, _, usual = ride(level, speech, lines, told['level'])
+    gains, sections, _ = ride(level, speech, lines, told['level'])
+    if len(sections) > len(lines):
+        starts = {a for a, _ in lines}
+        facts['level_changes_seconds'] = [round(a * HOP / RATE, 2) for a, _ in sections if a not in starts]
+        facts['before'] = picture(before, speech, sections)
+        lines = sections
     facts['level_moves_db'] = [round(float(gains.min()), 1), round(float(gains.max()), 1)]
     moved = level * 10 ** (gains / 10)
     make_up = LOUD - float(db(moved[speech].mean()))
@@ -258,6 +398,8 @@ def main(given, out, settings, report):
         notes.append('clipped')
     # Two passages for the ear: the line that was hardest to follow, and the loudest.
     facts['listen_at'] = round(lines[int(np.argmin([db(before[a:b][speech[a:b]].mean()) for a, b in lines]))][0] * HOP / RATE, 2)
+    if backing:
+        facts['listen_at'] = max(0, backing.pop('listen_at') - 4.5)
     facts['notes'] = notes
     result.flush()
     Path(report).write_text(json.dumps(facts))

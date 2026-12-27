@@ -4,13 +4,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parents[1] / "skills/framecut/assets/framecut"
 sys.path.insert(0, str(ENGINE))
 from fc_assembly import plan_assembly  # noqa: E402
 from fc_core import FrameCutError, apply_operations  # noqa: E402
-from fc_music import check_music  # noqa: E402
+from fc_music import Song, check_music  # noqa: E402
 
 SONG = "a" * 64
 
@@ -68,6 +69,21 @@ class SoundMap(Base):
 
 
 class Cutting(Base):
+    def test_count_matches_rounded_endpoints_even_with_a_lead_and_short_final_bar(self):
+        g = grid(bpm=180, bars=30, first=.01)
+        g["bars"][-1]["end"] = g["beats"][-1] + .005
+        for rate in (Fraction(2), Fraction(30000, 1001)):
+            song = Song(g, rate, start=Fraction(5, 3), lead=2)
+            marks = [b for b in song.beats if b < song.lines[-1] - Fraction(1, 100)] + song.lines[-1:]
+            for kind, times in (("bars", song.lines), ("beats", marks)):
+                frames = list(map(song.frame, times))
+                for at in (0, 1, 7, frames[-2]):
+                    left = [f for f in frames if f > at]
+                    for n in {1, len(left)} if left else ():
+                        self.assertEqual(song.end_of({kind: n}, at, "test"), left[n - 1])
+                    with self.assertRaises(FrameCutError):
+                        song.end_of({kind: len(left) + 1}, at, "test")
+
     def test_every_bar_cut_is_rounded_from_the_song_and_never_drifts(self):
         g = grid()
         r = self.plan(*[{"asset": "cam", "in": 1, "bars": 1} for _ in range(30)], music={"from_bar": 1}, g=g)
@@ -144,7 +160,7 @@ class Cutting(Base):
 
 
 class Checking(Base):
-    def check(self, lengths, start=0, source=None, g=None, fps=25):
+    def check(self, lengths, start=0, source=None, g=None, fps=25, **timing):
         g = g or grid()
         p = project()
         clips, at = [], 0
@@ -153,7 +169,7 @@ class Checking(Base):
             at += n
         source = g["bars"][0]["start"] if source is None else source
         p, _ = apply_operations(p, [{"op": "add_sequence", "value": {"id": "main", "fps": {"num": fps, "den": 1}, "duration": at, "clips": clips,
-                                     "audio": [{"id": "m", "asset": "song", "start": start, "duration": at - start, "source_in": round(source * 48000), "bus": "music"}]}}])
+                                     "audio": [{"id": "m", "asset": "song", "start": start, "duration": at - start, "source_in": round(source * 48000), "bus": "music", **timing}]}}])
         return check_music(p, "main", g)
 
     def bars(self, n, first=1):
@@ -199,6 +215,14 @@ class Checking(Base):
         f = next(f for f in r["findings"] if f["code"] == "section_without_cut")
         self.assertIn("B", f["message"])
 
+    def test_full_inserts_replace_hidden_cuts_and_return_to_the_song(self):
+        g = grid(bpm=120, first=0)
+        result = self.plan(*[{"asset": "cam", "in": 0, "beats": 2} for _ in range(4)], g=g,
+                           cutaways=[{"asset": "short", "id": "hands", "in": 0, "at": .84, "seconds": 1.36}])
+        p, _ = apply_operations(project(), result["operations"])
+        cuts = check_music(p, "main", g)["cuts"]
+        self.assertEqual([(c["clip"], c["frame"]) for c in cuts], [("hands", 21), ("c03", 55), ("c04", 75)])
+
     def test_the_same_length_over_and_over_is_mentioned(self):
         self.assertIn("even_rhythm", self.codes(self.check(self.bars(12))))
 
@@ -207,12 +231,92 @@ class Checking(Base):
         r = self.check([50 + b[0], b[1], b[2]], start=50)
         self.assertEqual([c["place"] for c in r["cuts"]], ["bar", "bar"])
 
+    def test_speed_and_a_fitted_song_report_lateness_in_picture_frames(self):
+        g = grid(bpm=120, first=0)
+        twice = {"num": 2, "den": 1}
+        for change in ({"speed": twice}, {"speed_curve": [{"frame": f, "speed": twice} for f in (0, 90)]}):
+            r = self.check([30, 32, 28], source=2, g=g, fps=30, **change)
+            self.assertEqual([(c["place"], c["off_frames"]) for c in r["cuts"]], [("bar", 0), ("late", 2)])
+            self.assertEqual(r["cuts"][0]["song_seconds"], 4)
+            self.assertEqual(r["shot_beats"][0]["beats"], 4)
+
+    def test_a_ramp_moves_the_half_beat_and_the_new_section(self):
+        g = grid(bpm=120, first=0, sections=((1, 4), (5, 40)))
+        curve = [{"frame": f, "speed": {"num": n, "den": 1}} for f, n in ((0, 1), (300, 2))]
+        r = self.check([150, 150], g=g, fps=30, speed_curve=curve)
+        cut, = r["cuts"]
+        self.assertEqual((cut["song_seconds"], cut["place"]), (6.25, "half_beat"))
+        self.assertEqual([s["beats"] for s in r["shot_beats"]], [12.5, 17.5])
+        self.assertIn("6.13 s", next(f["message"] for f in r["findings"] if f["code"] == "section_without_cut"))
+
+    def test_a_run_before_the_song_is_not_counted_in_beats(self):
+        result = self.check([25] * 12, start=250)
+        self.assertIsNone(result["shot_beats"][0]["beats"])
+        self.assertNotIn("even_rhythm", self.codes(result))
+        self.assertEqual(result["cuts"][0]["frame"], 250)
+
+    def test_check_includes_the_first_frame_of_each_new_music_piece(self):
+        g = grid(bpm=120, first=0)
+        plan = self.plan(*[{"asset": "cam", "in": 0, "bars": 1} for _ in range(3)], g=g)
+        p, _ = apply_operations(project(), plan["operations"])
+        first, = p["sequences"][0]["audio"]
+        parts = [{**first, "duration": 50}, {**first, "id": "tail", "start": 50, "duration": 100, "source_in": 4 * 48000}]
+        p, _ = apply_operations(p, [{"op": "set_audio", "sequence": "main", "value": parts}])
+        self.assertEqual([(row["frame"], row["bar"]) for row in check_music(p, "main", g)["cuts"]], [(50, 3), (100, 4)])
+
+    def test_repeated_music_shares_one_map_without_sharing_its_clock(self):
+        from unittest.mock import patch
+        import fc_music
+        g = grid(bpm=120, first=0)
+        p, _ = apply_operations(project(), self.plan(*[{"asset": "cam", "in": 0, "bars": 1} for _ in range(8)], g=g)["operations"])
+        first, = p["sequences"][0]["audio"]
+        parts = [{**first, "id": f"m{i}", "start": i * 50, "duration": 50, "source_in": (7 - i) * 2 * 48000} for i in range(8)]
+        p, _ = apply_operations(p, [{"op": "set_audio", "sequence": "main", "value": parts}])
+        with patch("fc_music._exact", wraps=fc_music._exact) as exact:
+            report = check_music(p, "main", g)
+        self.assertEqual([cut["bar"] for cut in report["cuts"]], list(range(7, 0, -1)))
+        self.assertEqual(exact.call_count, len(g["beats"]) + len(g["bars"]) + 1 + 2 * len(g["sections"]))
+
     def test_a_sequence_without_the_song_is_refused(self):
         with self.assertRaises(FrameCutError):
             self.check([40, 40], g={**grid(), "source_hash": "f" * 64})
 
 
 class CommandLine(unittest.TestCase):
+    def test_the_map_and_click_follow_the_selected_microphone_and_its_late_start(self):
+        from fc_core import file_hash
+        from fc_media import ffmpeg, ingest
+        from fc_music import same_track
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pulse = "0.8*sin(2*PI*60*t)*exp(-30*mod(t\\,0.5))"
+            ffmpeg(["-f", "lavfi", "-i", f"aevalsrc={pulse}:s=48000:d=10", str(root / "song.wav")])
+            ffmpeg(["-i", str(root / "song.wav"), "-af", "adelay=800", str(root / "direct.wav")])
+            ffmpeg(["-f", "lavfi", "-i", "color=gray:s=64x64:d=10.8:r=25",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=10.8", "-itsoffset", "0.8", "-i", str(root / "song.wav"),
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-c:a", "pcm_s16le", str(root / "show.mov")])
+            def fc(*args):
+                done = subprocess.run([sys.executable, str(ENGINE / "framecut.py"), args[0], str(root / "p.json"), *args[1:]],
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            fc("init", "--id", "concert")
+            fc("ingest", "--asset", "stage", "--media", "show.mov", "--audio-index", "2", "--base-revision", "1")
+            fc("ingest", "--asset", "direct", "--media", "direct.wav", "--base-revision", "2")
+            for name in ("stage", "direct"):
+                fc("beats", "--asset", name, "--click", name + "-click.wav", "--accents", "--out", name + ".json")
+            stage, direct = [json.loads((root / (name + ".json")).read_text()) for name in ("stage", "direct")]
+            self.assertEqual(stage["audio_index"], 2)
+            self.assertGreater(len(stage["beats"]), 10)
+            for key in ("beats", "accents", "bars"):
+                self.assertEqual(stage[key], direct[key])
+            self.assertEqual(file_hash(root / "stage-click.wav"), file_hash(root / "direct-click.wav"))
+            self.assertFalse(same_track(ingest(root, "show.mov", "other", audio_index=1), stage))
+            asset = ingest(root, "show.mov", "stage", audio_index=2)
+            self.assertFalse(same_track(asset, {"source_hash": asset["sha256"]}))
+            asset["voice"] = {"path": "song.wav", "sha256": file_hash(root / "song.wav")}
+            self.assertFalse(same_track(asset, stage))
+            self.assertTrue(same_track(asset, {**stage, "voice_hash": asset["voice"]["sha256"]}))
+
     def test_from_song_to_checked_cut(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -2,7 +2,7 @@
 
 Video editing for **Claude, Codex and ChatGPT**, maintained by FrameCore Works. FrameCut turns your own footage into a finished, reviewed film: it asks what the film is for, analyses the material, transcribes speech, shows the whole film as a storyboard, then cuts, captions, mixes and renders it. If you want to finish in another editing program, it hands over the list of cuts.
 
-**Current plugin version: 0.28.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
+**Current plugin version: 0.29.0.** FrameCut is a complete standalone plugin: it needs no other plugin, starts with its own short brief and takes a film from the footage to the delivered MP4 with subtitle files. It also works as the editing companion of [FrameCore Works Creative Studio](https://github.com/FrameCoreWorks/framecore-works-creative-studio) when both are installed: then Studio keeps the brief, idea, copy, board acceptance and delivery, and FrameCut does the analysis, edit, captions, mix, render and QA. The plugins talk through the shared `framecore-task-result/1` contract also used by FrameMotion, Toolbox and Open Assets.
 
 **Install:** paste this repository's link into your assistant and ask it to install FrameCut; see [Installation](INSTALL.md) for each host.
 
@@ -35,7 +35,7 @@ One film from public NASA footage: the rocket's slow drive to the launch pad, wi
 - [Installation](INSTALL.md) for Claude Code, the Claude apps, Codex and ChatGPT
 - [The skill](plugins/framecut/skills/framecut/SKILL.md), its [captions method](plugins/framecut/skills/framecut/captions/CAPTIONS.md) and [editor craft](plugins/framecut/skills/framecut/references/editor-craft.md)
 - [Plugin changelog](plugins/framecut/CHANGELOG.md)
-- [Development rules](AGENTS.md) and the latest [handover](docs/handover-2026-12-23.md)
+- [Development rules](AGENTS.md) and the latest [handover](docs/handover-2026-12-27.md)
 
 ## What it needs
 

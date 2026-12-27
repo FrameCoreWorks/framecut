@@ -17,7 +17,7 @@ from fc_media import ffmpeg, ingest  # noqa: E402
 from framecut import export_edit, project_init  # noqa: E402
 from fc_core import FrameCutError, apply_operations  # noqa: E402
 from fc_editor import audible_end  # noqa: E402
-from fc_fit import plan_fit  # noqa: E402
+from fc_fit import joins, plan_fit  # noqa: E402
 from framecut_music_map_test import RATE, hits  # noqa: E402
 from music_map import music_map  # noqa: E402
 
@@ -101,6 +101,17 @@ class FitMusic(unittest.TestCase):
             self.assertEqual(join['bars'] % 4, 0, join)
             self.assertEqual(join['verdict'], 'clean')
 
+    def test_tied_join_scores_keep_the_same_order_and_avoid_the_lyric_in_both_directions(self):
+        beats = [k / 2 for k in range(34)]
+        rows = [(None, [0.] * 6)] * len(beats)
+        for longer, first in ((False, [(13, 17), (17, 21), (21, 25), (8, 12)]),
+                              (True, [(17, 13), (21, 17), (25, 21), (12, 8)])):
+            edges = joins(rows, beats, 4, 1, [(4.45, 4.55)], longer)
+            self.assertEqual([e[2:] for e in edges[:4]], first)
+            self.assertEqual([abs(j - i) for _, _, i, j in edges], [n for n in range(4, 17, 2) for _ in range(2 if n == 16 else 4)])
+            self.assertTrue(all((j < i) == longer for _, _, i, j in edges))
+            self.assertTrue(all(cost >= .35 for cost, _, i, j in edges if 9 in (i, j)))
+
     def test_a_longer_song_repeats_bars_and_still_ends_itself(self):
         plan = self.plan(58)
         self.assertTrue(plan['joins'] and all(j['bars'] < 0 for j in plan['joins']))
@@ -121,6 +132,28 @@ class FitMusic(unittest.TestCase):
         self.assertEqual(plan['joins'], [])
         self.assertAlmostEqual(plan['speed_percent'], 101, delta=.1)
 
+    def test_a_partial_map_limits_join_search_but_the_song_keeps_its_ending(self):
+        import fc_fit
+        from unittest.mock import patch
+        grid = {**self.grid, 'beats': [b for b in self.grid['beats'] if b < 30], 'analyzed_seconds': 30}
+        with patch('fc_fit.portraits', wraps=fc_fit.portraits) as details, patch('fc_fit._floats', wraps=fc_fit._floats) as attacks:
+            plan = self.plan(34, grid=grid)
+        self.assertTrue(plan['joins'])
+        self.assertEqual((details.call_args.args[-1], attacks.call_args.args[-1]), (31, 31))
+        self.assertTrue(any(w.startswith('partial_map:') for w in plan['warnings']))
+        self.assertAlmostEqual(self.pieces(plan)[-1][3], self.ending, delta=.06)
+
+    def test_no_second_analysis_when_no_join_can_win(self):
+        from unittest.mock import patch
+        with patch('fc_fit.portraits', side_effect=AssertionError('unnecessary decode')):
+            for factor in (1.019, .981):
+                self.assertEqual(self.plan(self.ending / factor)['joins'], [])
+            self.assertEqual(self.plan(50, most=0)['joins'], [])
+            with self.assertRaisesRegex(FrameCutError, 'backtime-music'):
+                self.plan(20, most=0)
+            with self.assertRaisesRegex(FrameCutError, 'after the last mapped beat'):
+                self.plan(10, grid={**self.grid, 'beats': self.grid['beats'][:40]})
+
     def test_no_speed_change_when_the_editor_forbids_it(self):
         plan = self.plan(26, stretch=0)
         self.assertEqual(plan['speed_percent'], 100)
@@ -134,6 +167,28 @@ class FitMusic(unittest.TestCase):
         for join in self.plan(26, project)['joins']:
             for word in words:
                 self.assertFalse(word['start'] + .03 < join['leaves'] < word['end'] - .03 or word['start'] + .03 < join['enters'] < word['end'] - .03, join)
+
+    def test_the_whole_blend_clears_the_vocal_or_calls_for_a_listen(self):
+        plain = self.plan(26)
+        out, incoming = self.pieces(plain)
+        project = json.loads(json.dumps(self.project))
+        analysis = {'source_hash': project['assets']['song']['sha256']}
+        project['analyses']['song'] = analysis
+        # Both beats are clear. Only the incoming side of the fade touches a syllable.
+        word = {'id': 'w1', 'text': 'home', 'start': incoming[2] + .004, 'end': incoming[2] + .024}
+        analysis['words'] = [word]
+        moved = self.plan(26, project)
+        first, second = self.pieces(moved)
+        self.assertNotEqual(moved['joins'][0]['shift_frames'], 0)
+        self.assertAlmostEqual(second[3], incoming[3], places=4)
+        self.assertAlmostEqual(first[3] - out[3], second[2] - incoming[2], places=4)
+        overlap = (first[1] - second[0]) * moved['speed_percent'] / 100
+        self.assertTrue(second[2] + overlap <= word['start'] or second[2] >= word['end'])
+        analysis['words'] = [{**word, 'start': 0, 'end': self.ending}]
+        held = self.plan(26, project)
+        self.assertEqual(held['joins'][0]['timed_words'], ['home'])
+        self.assertNotEqual(held['joins'][0]['verdict'], 'clean')
+        self.assertTrue(any(w.startswith('vocal_join:') for w in held['warnings']))
 
     def test_a_song_without_a_beat_is_refused_with_the_other_way(self):
         with self.assertRaisesRegex(FrameCutError, 'backtime-music'):
@@ -154,6 +209,14 @@ class FitMusic(unittest.TestCase):
 
     def test_from_the_command_line_with_the_joins_to_listen_to(self):
         self.assertEqual(cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'beats.json')[0], 0)
+        song = self.root / next(a['path'] for n, a in json.loads((self.root / 'project.json').read_text())['assets'].items() if n == 'song')
+        original = song.read_bytes()
+        song.write_bytes(original + b'changed')
+        code, told = cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'changed.json')
+        self.assertNotEqual(code, 0)
+        self.assertIn('stale_source', json.dumps(told))
+        self.assertFalse((self.root / 'changed.json').exists())
+        song.write_bytes(original)
         code, told = cli('fit-music', self.root / 'project.json', '--sequence', 'main', '--asset', 'song', '--beats', 'beats.json', '--end-frame', 780,
                          '--out', 'fit.json', '--ops-out', 'fit-ops.json', '--joins-out', 'joins.wav')
         self.assertEqual(code, 0, told)

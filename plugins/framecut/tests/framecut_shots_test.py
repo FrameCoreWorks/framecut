@@ -149,6 +149,87 @@ class Analysis(unittest.TestCase):
         self.assertEqual(cli('analyze', '--asset', 'all', '--out', 'look')['assets'], report['assets'])
         self.assertEqual((self.root / 'look/one/analysis.json').stat().st_mtime_ns, before)
 
+    def test_partial_inspection_stops_the_timestamp_pass_too(self):
+        from fc_shots import Frames
+        from fc_media import run
+        source = self.root / 'long.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=5', str(source)], check=True)
+        counts = []
+        def measured(command, timeout):
+            out = run(command, timeout)
+            counts.append(sum(1 for line in Path(command[-1]).read_text().splitlines() if not line.startswith('#')))
+            return out
+        frames = Frames(source, 0, .6, 25, self.root, measured)
+        self.addCleanup(frames.close)
+        self.assertEqual(frames.times, [f / 25 for f in range(15)])
+        self.assertEqual(counts, [15])
+
+    def test_nearby_thumbnails_and_sheet_cells_match_individual_seeks(self):
+        from unittest.mock import patch
+        import fc_shots
+        import fc_media
+        for ext, flags in [('avi', ['-c:v', 'mpeg4', '-bf', '0']),
+                           ('mp4', ['-vf', "select='not(eq(mod(n,7),3))'", '-fps_mode', 'vfr', '-c:v', 'libx264'])]:
+            source = self.root / f'clip.{ext}'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30000/1001:d=3.2',
+                            *flags, str(source)], check=True)
+            asset = ingest(self.root, source.name, 'one')
+            with patch.object(fc_shots, 'batch_stills', return_value=False):
+                separate = inspect_media(self.root, asset, self.root / f'old-{ext}')
+            with patch.object(fc_media, 'ffmpeg', wraps=fc_media.ffmpeg) as commands:
+                together = inspect_media(self.root, asset, self.root / f'new-{ext}')
+            self.assertEqual(together, separate)
+            self.assertEqual(commands.call_count, 2)
+            self.assertTrue(all('-filter_complex' in call.args[0] for call in commands.call_args_list))
+            far = [(t, 'scale=300:168', self.root / f'{t}.png') for t in (1, 80, 300)]
+            self.assertFalse(fc_shots.batch_stills(source, asset['probe'], far, self.fail))
+
+    def test_only_complete_unchanged_analyses_and_overviews_are_reused(self):
+        from unittest.mock import patch
+        from framecut import analyze_all
+        from fc_core import FrameCutError
+        path = self.root / 'clip.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=1',
+                        '-f', 'lavfi', '-i', 'sine=d=1', '-map', '0', '-map', '1', '-map', '1', str(path)], check=True)
+        clip = ingest(self.root, path.name, 'one')
+        project = {'assets': {'one': clip}}
+        inspect = lambda count=1: analyze_all(self.root, project, 'look', 8, count)
+        out = self.root / 'look'
+        first = inspect()
+        page = out / first['overview'][0]['file']
+        original = page.read_bytes()
+        with patch('fc_media.ffmpeg', side_effect=AssertionError('decoded again')):
+            self.assertEqual(inspect(), first)
+        with self.assertRaisesRegex(FrameCutError, '--out'):
+            inspect(2)
+        clip['probe']['audio_index'] = 2
+        with self.assertRaisesRegex(FrameCutError, '--out'):
+            inspect()
+        clip['probe']['audio_index'] = 1
+        with patch('fc_media.analysis_tools', return_value='different'):
+            with self.assertRaisesRegex(FrameCutError, '--out'):
+                inspect()
+        for saved in [page, *(out / 'one' / name for name in ('sheet-01.jpg', 'source-pts.json', 'frame-000.jpg', 'analysis.json'))]:
+            data = saved.read_bytes()
+            saved.write_bytes(data + b' ')
+            with self.assertRaises(FrameCutError):
+                inspect()
+            saved.unlink()
+            with self.assertRaises(FrameCutError):
+                inspect()
+            saved.write_bytes(data)
+        project['assets']['another'] = clip
+        second = inspect()
+        self.assertEqual({c['asset'] for c in second['overview'][0]['cells']}, {'one', 'another'})
+        self.assertNotEqual(first['overview'][0]['file'], second['overview'][0]['file'])
+        self.assertEqual(page.read_bytes(), original)
+        self.assertEqual(inspect(), second)
+        dest = out / 'one' / 'frame-000.jpg'
+        dest.rename(dest.with_name('safe.jpg'))
+        dest.symlink_to(dest.with_name('safe.jpg'))
+        with self.assertRaisesRegex(FrameCutError, 'Symlink'):
+            inspect()
+
     def test_command_prints_a_short_shot_table(self):
         self.analyze(shot(1, RED, 30) + shot(2, BLUE, 30))
         from framecut import analysis_summary
@@ -168,6 +249,51 @@ class Analysis(unittest.TestCase):
 
     def test_continuous_sound_has_no_pause(self):
         self.assertEqual(self.analyze(None, "anoisesrc=a=0.05:d=5:s=1")['silences'], [])
+
+    def test_an_avi_decoder_error_can_spoil_the_picture_up_to_the_next_keyframe(self):
+        from framecut import analysis_summary
+        from fc_shotlog import write_notes, to_describe, find_shots
+        path = self.root / 'tape.avi'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=3',
+                        '-c:v', 'mpeg4', '-q:v', '4', '-threads', '1', '-g', '25', '-bf', '0', str(path)], check=True)
+        before = ingest(self.root, path.name, 'tape')
+        self.assertFalse(inspect_media(self.root, before, self.root / 'good', thumbnails=1).get('picture_errors'))
+        packets = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_packets', '-of', 'json', str(path)]))['packets']
+        packet = packets[32]
+        size = int(packet['size'])
+        with path.open('r+b') as stream:
+            stream.seek(int(packet['pos']) + size // 6)
+            stream.write(bytes(size - size // 6))
+        tape = ingest(self.root, path.name, 'tape')
+        project = {'assets': {'tape': tape}, 'analyses': {}, 'sequences': []}
+        data = inspect_media(self.root, tape, self.root / 'bad', thumbnails=1)
+        window = [{'start': 1.28, 'end': 2.0, 'until': 'keyframe'}]
+        self.assertEqual(analysis_summary(data, 'bad')['picture_errors'], window)
+        log = write_notes(project, {'tape': data}, {'tape': {'1.3-1.8': 'flower *', '2.1-2.5': 'flower'}}, None)
+        self.assertTrue(any(r.get('picture_errors') for r in to_describe(project, {'tape': data}, None)))
+        found = find_shots(project, log, ['flower'])['shots']
+        self.assertEqual(found[0]['start'], 2.1)
+        self.assertFalse(found[0].get('picture_errors'))
+        self.assertEqual(found[1]['picture_errors'], window)
+        partial = inspect_media(self.root, tape, self.root / 'part', max_seconds=1.7, thumbnails=1)
+        self.assertEqual(partial['picture_errors'], [{'start': 1.28, 'end': 1.7, 'until': 'analysis_end'}])
+
+    def test_keyframes_with_errors_do_not_close_the_warning_and_cancellation_survives(self):
+        from fc_shots import picture_errors
+        from fc_core import FrameCutError
+        probe = {'video_index': 1, 'time_base': '1/25', 'start_pts': 50}
+        def check(rows):
+            return picture_errors('old', probe, 5, lambda *args: (rows, ''))
+        self.assertEqual(check(''), [{'start': 0, 'end': 5, 'until': 'unlocated'}])
+        self.assertEqual(check('frame|key_frame=0|best_effort_timestamp=75|log|level=16\n'
+                               'frame|key_frame=1|best_effort_timestamp=100|log|level=16\n'
+                               'frame|key_frame=1|best_effort_timestamp=125\n'
+                               'frame|key_frame=0|best_effort_timestamp=150|log|level=16\n'),
+                         [{'start': 1, 'end': 3, 'until': 'keyframe'}, {'start': 4, 'end': 5, 'until': 'analysis_end'}])
+        def cancel(*args):
+            raise FrameCutError('cancelled', 'stopped')
+        with self.assertRaisesRegex(FrameCutError, 'stopped'):
+            picture_errors('old', probe, 5, cancel)
 
     def test_quiet_recording_is_not_all_silence(self):
         result = self.analyze(None, "aevalsrc='0.012*sin(2*PI*180*t)*(lt(t,2)+gt(t,3))':s=48000:d=5")

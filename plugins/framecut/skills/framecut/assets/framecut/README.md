@@ -4,7 +4,7 @@ One project, source clocks, edit decisions, captions, motion placements, mix and
 
 ## Workflow
 
-The project file's parent is the allowed root. Place/copy authorized source media there without changing originals. Filenames may contain spaces/Unicode. Paths stored in the project are relative; traversal, symlinks, source replacement and output overwrite are rejected. Give each source, clip, sequence and deliverable a stable ID. Scripts never download models or install tools.
+Run these examples from the folder containing `framecut.py`. Read `--spec`, `--ops` and `--transcript` from the shell directory. Read `--batch`, `--notes`, `--analysis` and `--silences` and write outputs relative to the project file’s parent. Place/copy authorized source media there without changing originals. Filenames may contain spaces/Unicode. Paths stored in the project are relative; traversal, symlinks, source replacement and output overwrite are rejected. Give each source, clip, sequence and deliverable a stable ID. Scripts never download models or install tools.
 
 ```bash
 python3 framecut.py capabilities
@@ -34,6 +34,8 @@ Numbers above illustrate revision increments; always read the actual revision. O
 
 `transcribe --asset camera --python /absolute/isolated/bin/python --model /absolute/ggml-tiny.bin --language pl --base-revision N` uses an existing PyWhisperCpp environment and explicit local model. Discover them through the existing inventory, not hardcoded home directories. It returns draft segment times. Add `--word-times` for real ASR token timestamps (approximate, not forced alignment); inspect/correct boundaries before kinetic delivery or import checked word times. Text is never split into fabricated equally spaced times. Transcript format: `{ "timing": "manual|aligned|asr_word|segment|unknown", "language": "pl", "engine": "...", "source_hash": "...", "words": [{"id":"w1","start":0.2,"end":0.6,"text":"Hello"}], "segments": [...] }`. Times are seconds relative to the selected source stream start, not the edited sequence. Unknown times are null. Preserve verbatim speech; display corrections live in sequence caption settings under `asset:word_id`.
 
+For a fresh pass without reading or saving a cached draft, add `--no-cache` to `transcribe` or `check-heard`. Otherwise both can keep draft text and times under `.framecut/PROJECT_ID/cache/asr/`. A picture or caption change can reuse a draft if the decoded mono WAV, model bytes, language, recognition mode and recogniser match. FrameCut checks the draft, fits word times again and checks the current edit. An unidentified runtime skips reuse. This cache contains speech text. You can clear that folder without losing the project's transcript. Repeating `transcribe` still replaces that transcript, including corrections.
+
 `align-script --asset camera --script script.txt --base-revision N` aligns a known script to the asset's timed words (Needleman-Wunsch on words with case, punctuation and diacritics folded for matching only). Matched words keep the script's spelling and the heard word's times, a word between two matched neighbours is interpolated by its length, and a word without anchors stays untimed and is listed. It writes a new revision and prints `coverage`, `unaligned` and `heard_not_in_script`; it refuses (`qa_failed`) when less than `--min-match` (default 0.6) of the script matches the speech, and it needs word times, not only segments. Caption cues break at a finished sentence, then at punctuation, a clause start or a pause, and never after a one-letter word of the brief's language (Caption Studio's own cut rules). A caption font that cannot draw a character of the text gives the blocking `font_missing_glyphs` warning.
 
 `align-words --asset camera --python /absolute/align/bin/python --align-model /absolute/wav2vec2-large-xlsr-53-polish --base-revision N` places the asset's timed words (from `transcribe --word-times`, an imported transcript or `align-script`) on their actual sounds with CTC forced alignment (`ctc_align.py`, adapted from WhisperX under BSD-2-Clause). The words and their spelling never change; only start and end move, and `confidence` becomes the alignment score. Words the model did not hear (score under `--min-score`, default 0.3, or a whole window the model did not hear, such as speech under loud music) keep their earlier times and are listed in `word_alignment.kept_recogniser_times`. It needs a Python with numpy, torch and transformers and a local model folder for the speech language ([first setup](../../references/first-setup.md)); nothing is downloaded. On 2026-12-11 it moved word starts from about 240 ms to about 50 ms from the truth on Polish test speech (CPU, about 3 s per 30 s of audio).
@@ -61,6 +63,24 @@ Overlays additionally require normalized `rect: [x,y,width,height]` and alpha (`
 Text events contain text, size (fraction of height), color (#RRGGBB), position (`top|center|bottom`) and animation (`none|fade|pop`). These are finishing primitives. Richer motion belongs to the motion owner.
 
 For a recording with several audio streams, use `ingest --audio-index 2` when the agreed stream has absolute FFprobe index 2. Omitting the option retains the first audio stream. The asset's `probe.audio_index` controls transcription, alignment and mixing. Import times relative to the first picture, or the selected audio start for an audio-only file. Check stream selection again in an external editor.
+
+### Ingest a shoot together
+
+For several files, write the selected sources in `job/inputs.json`. Give each a unique ID. Paths are relative to the project directory.
+
+```json
+[
+  {"asset": "wide", "media": "media/wide.mov", "audio_index": 2},
+  {"asset": "listener", "media": "media/reverse.mp4", "provenance": "second camera"},
+  {"asset": "room", "media": "media/room.wav", "rights": "unknown"}
+]
+```
+
+```bash
+python3 framecut.py ingest job/project.json --batch inputs.json --base-revision 1
+```
+
+Use the actual revision from `validate`. Shared `--rights` and `--provenance` apply where an entry omits them. Set `audio_index` per recording. FrameCut probes and hashes each file. All entries commit together, so a bad path, unavailable stream or reused ID leaves the project unchanged. One `undo` restores the previous selection. For a shoot still arriving, group the available sources by scene or recording day.
 
 Captions follow unmuted dialogue across picture clips and independent audio at each edit. A silent edit can still use a supplied picture transcript. Set `captions.sources` to a list of clip or audio event IDs to override the selection, including for translated copy. An empty list selects nothing. A freeze contributes no words. Source-boundary comparisons allow only half a source PTS tick for quantization. Captions contain enabled, mode (`sentence|kinetic`), size, bottom, color, highlight, max_words, font, corrections. Kinetic color follows checked word intervals while the complete group stays visible. Partial words, partial sentence ASR, layout overflow and text/caption collisions block final rendering. Preview reports warnings for diagnosis. Framing of faces/products/UI requires actual image review.
 
@@ -124,6 +144,7 @@ python3 framecut.py apply job/project.json --ops edits.json --base-revision 4 --
 python3 framecut.py apply job/project.json --ops edits.json --base-revision 4 --reason "Requested correction"
 python3 framecut.py preview-frame job/project.json --deliverable vertical --frame 45 --out boards/r5-detail.png
 python3 framecut.py storyboard job/project.json --deliverable vertical --panels authored-panels.json --out boards/r5
+python3 framecut.py storyboard job/project.json --deliverable vertical --panels revised-panels.json --reuse boards/r5 --out boards/r6
 python3 framecut.py effects
 python3 framecut.py effects --check
 ```
@@ -163,7 +184,11 @@ Variable-speed source audio is resampled continuously at 48 kHz stereo PCM: temp
 
 `preview-frame` returns one composited PNG with its frame, project revision/hash, deliverable and digest. `storyboard` generates structural moments across the whole sequence, including all clips/layers, boundaries, transitions, keyframes, captions and ending. The optional `--panels` JSON array adds authored action/reveal/camera/audio moments, e.g. `[{"id":"reveal","frame":37,"action":"Product becomes fully visible","audio":"Music accent"}]`; it does not remove structural coverage. The host must add meaningful content beats and inspect them. Structural completeness does not establish semantic coverage, motion quality or heard audio.
 
-Outputs: `frames/*.png`, `board.json`, numbered `sheets/board-p*.png`, `sheets/board.pdf`, and `receipt.json` with project hash, panel hashes, event coverage, warnings and `awaiting_user_review`. No full video is rendered first. Available assets are required; the host supplies clearly labelled planned stills for missing imagery through the existing storyboard owner. The 512-moment safety bound fails explicitly; split large work into reviewed sequences rather than silently dropping panels. Raster still/video comparisons account for H.264 4:2:0 compression, but must preserve the same source frame, transform and exact copy.
+Read the returned `sheets` in order. Alongside `frames/*.png` and the complete `board.json`, the command writes numbered `sheets/board-p*.png` pages and `sheets/board.pdf`. Above 512 moments it composes numbered parts of up to 96 panels each (`board-001.json`, `sheets/board-001-p1.png`, `sheets/board-001.pdf` and so on). Review every part. One `receipt.json` includes the project hash, panel hashes, event coverage, warnings and `awaiting_user_review`. Allow space for a full-size PNG per panel. Above 16,384 panels or the 16 MiB record limit, split the work into reviewed sequences.
+
+No full video is rendered first. Available assets are required. The host supplies clearly labelled planned stills for missing imagery through the existing storyboard owner. Raster still/video comparisons account for H.264 4:2:0 compression, but must preserve the same source frame, transform and exact copy.
+
+On revisions give `--reuse` the previous local board directory (or `"reuse":"boards/r5"` in a storyboard job). Reapply the same authored beats with any corrected timings and notes. FrameCut compiles the current edit, checks the sources, copies matching PNGs into the **new** board and rebuilds its labels, pages and coverage. `reused_panels` counts the copies. Changed framing, layer timing, picture sources, software or burned copy can mean redrawing some or all panels. Host fonts and unknown fallback glyphs disable reuse. Omit the option to redraw everything, including after changing the local font environment or when the previous board predates picture proofs.
 
 ### Durable jobs and retry
 
@@ -202,7 +227,9 @@ Length does not change how a film is ordered; the render works in parts by itsel
 - The sound of a cut far into an MP4, MOV, M4A or WAV recording is read from just before the cut. Other containers are read from their start, which is slower with many cuts: convert those first.
 - The cache budget follows the film; the render stops before it starts only when the disk is too small.
 
-`analyze` looks at the first 30 minutes of a recording unless `--max-seconds` says more (at most 21600), and says so in `limitations`.
+`analyze` looks at the first 30 minutes unless `--max-seconds` sets a different length (at most 21600). Check `partial` and `picture_errors`. A window marked `analysis_end` may extend beyond the sample. For `unlocated` the decoder reported a problem without a reliable picture time.
+
+Repeat `analyze --asset all` with the same `--out` to resume or add sources. FrameCut checks the selected streams, colour settings, sample length, thumbnail count, measurement code, tools and saved files. Unchanged sources and overview pages need no decoding. Added pictures get a new overview alongside the original. Use the page names the command returns. Choose a fresh folder after changing settings or if a saved file is missing, altered or from a previous engine.
 
 ### Render time budget and long renders
 
@@ -222,7 +249,7 @@ Add a new versioned manifest under `effects/` using bounded supported primitives
 
 ```bash
 python3 framecut.py plan-assembly job/project.json --spec plans/assembly.json --out plans/assembly-plan.json --ops-out plans/assembly-ops.json
-python3 framecut.py apply job/project.json --ops plans/assembly-ops.json --base-revision 4 --reason "assembly" --dry-run
+python3 framecut.py apply job/project.json --ops job/plans/assembly-ops.json --base-revision 4 --reason "assembly" --dry-run
 ```
 
 `plan-assembly` builds a whole sequence from an editor's list instead of hand-written operations. The list (`--spec`) names `sequence`, `fps` (25, `"30000/1001"`, or `{num, den}`; a rebuilt sequence keeps its own; left out or `"auto"`, the recordings decide and `fps_choice` says why in one sentence, with the other options: tell the user both), for that choice `motion` (`calm`, `fast` when fast graphics go over the film, `poses`) and `place` (`web`, `instagram`, `facebook`, `tiktok`, `youtube`, `tv`; [frame rate](../../references/frame-rate.md)), optional `intro` and `outro` shots, `clips` in order, independent `audio`, and an optional `deliverable` (`{id, width, height, ...}`, added when missing):
@@ -232,6 +259,25 @@ python3 framecut.py apply job/project.json --ops plans/assembly-ops.json --base-
 - an audio event: `asset`, `bus` (`dialogue|music|sfx`, required), source `in` (default 0) and `out`, or `until_end: true` to the sequence end; placed with `at` (timeline seconds) or `anchor: {"clip": "u03", "offset": 0.2}`; optional `id` (default `a01`, ...), `gain_db`, `fade`, `duck_db`, `note`.
 
 Seconds become source PTS (`start_pts + round(s / time_base)`) and whole frames once, with the engine's own rounding; the plan's `shots` table shows each shot's actual in and out, its start, its length in frames and `out_error_frames` (at most half a frame from the asked out point). A transition overlaps the previous shot, so the film is shorter by its length. A shot past its source end is refused (`insufficient_handles`); audio longer than its source or the sequence stops there and warns. An existing sequence is rebuilt only with `"replace": true`: its clips and audio come from the list, its captions settings, background, titles and overlays stay. The operations (`add_sequence` or `set_sequence`, and `set_deliverables`) are validated through the same path as `apply`; nothing is saved until you apply them at the `base_revision` the plan names.
+
+### A cutaway over unbroken speech
+
+Start with the full answer. Add `cutaways` to the same assembly file for a listener, a detail the speaker names or a clearly labelled illustration over damaged picture.
+
+```json
+{
+  "sequence": "visit",
+  "clips": [{"id": "answer", "asset": "interview", "in": 10, "out": 20}],
+  "cutaways": [
+    {"asset": "door", "in": 6, "at": 0, "seconds": 1.2},
+    {"asset": "photo", "anchor": {"clip": "answer", "offset": 4.56}, "seconds": 1.6}
+  ]
+}
+```
+
+Here the voice starts over the door before we see the speaker (J-cut). Then the same voice continues over a photo (L-cut). Each insert takes `seconds` on the timeline, a source `in` for video and either `at` or a shot `anchor` in seconds. A negative offset starts before its shot. Use `id`, `crop`, `fit`, `speed` and `note` as needed. Choose a synchronous listener shot when its timing conveys a reaction. Check the reported start and duration in frames against both edges of a damaged interval. The picture underneath still decodes, so completely unreadable media may need repair first.
+
+The assembly puts muted full-frame inserts below existing overlays. Speech, room tone, titles and captions keep their clocks. For an audible incoming scene, place its sound separately in `audio` and mute the duplicate. Keep inserts apart and inside the film. A rebuild keeps existing overlays. Use `set_overlays` with the complete updated list to move or remove one.
 
 ### Shots measured and matched
 
@@ -250,7 +296,7 @@ Three frames of every base shot, as delivered, give its brightness, the colour o
 python3 framecut.py check-heard project.json --bundle renders/r5 --python /absolute/isolated/bin/python --model /absolute/ggml-base.bin --out heard.json
 ```
 
-It transcribes the delivered film and compares it with the planned words: `word_lost_at_cut` within two words of a join, `words_not_heard` where four or more in a row are gone, usually because something is louder than the voice. Single differences elsewhere are listed, not reported. It needs word times in the project and the same optional PyWhisperCpp runtime as `transcribe`; a small model misreads rare words, so use the same model or a larger one. A recogniser fills in clipped words from the sentence: listen at the named places, and do not take silence as proof.
+Compare the delivered film with the planned words. Listen first at `meaning_mismatch`, where even one added or lost negation, qualification or number matters. The check recognises digits and selected English and Polish words. A spoken number written another way can also trigger a finding. `word_lost_at_cut` covers words within two of a join and `words_not_heard` covers runs of four or more. At `check_wording` the recogniser heard a similar word, such as “went” for “wet”. Compare the movie with the original before changing the cut or the captions. Other isolated differences are listed for reference. The check needs word times and the same optional PyWhisperCpp runtime as `transcribe`. A recogniser can fill in clipped words from context or mishear names.
 
 ### What is written, against the picture behind it
 
@@ -360,13 +406,27 @@ Inside blur and pixelation on video inspect faces on each displayed frame in bat
 ### A clean voice
 
 ```bash
-python3 framecut.py clean-voice project.json --asset camera --voice media/camera-voice.wav --sample checks/voice.wav --out voice.json --ops-out voice-ops.json [--strength 18] [--level 6] [--keep-tone] [--channel auto|mix|left|right] [--python /absolute/isolated/bin/python]
+python3 framecut.py clean-voice project.json --asset camera --voice media/camera-voice.wav --sample checks/voice.wav --out voice.json --ops-out voice-ops.json [--strength 18] [--level 6] [--keep-tone] [--channel auto|mix|left|right|center] [--python /absolute/isolated/bin/python]
 python3 framecut.py apply project.json --ops voice-ops.json --base-revision N --reason "Clean voice"
 ```
 
-It works on the whole recording once, in the order of a dialogue edit: the side of a stereo recording that holds the voice, a cut below 80 Hz, the noise of the room (the bundled [voice model](../voice/README.md)), broad tone (boom and dullness beyond the usual spread of voices, half way back, at most 5 dB), sharp s, the level of each line (at most `--level` dB), and the voice at -20 dB with peaks under -2 dB, so two recordings match. `--strength` says how many decibels lower the room gets: some of it stays on purpose, since digital silence between words sounds broken. The model hears one voice; it does not remove echo, and music or a crowd in the recording go with the noise.
+It processes the selected channel, cuts below 80 Hz and lowers room noise with the bundled [voice model](../voice/README.md). It corrects broad tone by up to 5 dB, softens sharp s sounds and brings the voice to -20 dB with peaks under -2 dB. `--strength` sets the room reduction in dB. Echo, singing and other voices can remain.
+
+For music under an interview, check each side first. If the dialogue is identical on the left and right and a steady song is louder on one side, try `--channel center` with `--sample`. The difference between channels supplies the music to subtract. **A speaker louder on one side can disappear.** Avoid this with separate microphones, moving people or different voices on each channel. Compare the sample before applying. This mode is always explicit.
+
+For mono or stereo when you have the separate music recording, ingest that track alone, including the singer if present. Try a comparison before applying.
+
+```bash
+python3 framecut.py clean-voice project.json --asset tape --backing song --backing-at 12.4 --strength 0 --keep-tone --voice media/dialogue.wav --sample checks/compare.wav --out match.json --ops-out dialogue-ops.json
+```
+
+Here the song starts 12.4 seconds after the first sound on the tape. Use a negative value if it was already playing. The default is zero. FrameCut searches within two seconds for a steady match at 48 kHz and subtracts it before the regular processing. See `backing` for the signed offset in samples, the gain and the number of matching passages. It leaves uncertain sections alone. A different performance, changes of speed, edits or a moving level can prevent a match. A refusal writes no voice or operation. **Any matched sound can disappear.** Never supply a track containing the interview. Check the original, the sample and both ends of the overlap for lost words, echoes or a change of room sound.
+
+The gain can move up or down by `--level` dB before the final loudness adjustment. Sustained level changes can split a line for this measurement even without a pause. Check the times in `level_changes_seconds` against the recording. The meter cannot identify speakers or distinguish an intentional change in delivery. Use a smaller value or `--level 0` to keep the original dynamics.
 
 The result is a mono sound file on the recording's own clock. `set_voice` (`{"op":"set_voice","id":"camera","value":{"path":"...","sha256":"..."}}`) lays it under every clip and audio event of that recording, also ones cut later; the recording, its transcript and all cuts stay as they are, and `"value":null` takes it off. Existing `gain_db` values were set for the old level: read the mix again.
+
+If competing sound hides words, compare the sample and apply the chosen voice **before** `transcribe --word-times` or `align-words`. Both commands use the applied voice on the picture clock and record its `voice_hash`. The level check in `check-speech` uses it too. Transcribing again replaces the transcript, so keep a checked script or manual corrections.
 
 `before` and `after` give the voice, the room between the words and how far the lines lie apart; `taken_from_speech_db` above 3 warns that more than noise went. `--sample` holds ten seconds before and the same ten after at one loudness: let a person listen before it is applied. Needs onnxruntime and numpy (without them `missing_capability`); `--strength 0` needs numpy only. About a minute for fifteen minutes of sound on four cores, up to three hours a file. The result can differ in the last bits between machines.
 
@@ -400,7 +460,13 @@ python3 framecut.py beats job/project.json --asset music --fps 30000/1001 --out 
 python3 framecut.py beats job/project.json --asset music --fps 25 --accents --click checks/click.wav --out analysis/music-beats.json
 ```
 
-`plan-cuts` turns detected silences (source seconds from `analyze`, or a JSON list of `{start,end}`) into native `split_clip`/`remove_clip` operations with ripple, ordered from the end of the timeline so earlier frame numbers stay valid, and a final `set_sequence` that shortens the sequence to its new end. It keeps `--post-pad` frames after the last sound (default 6) and `--pre-pad` frames before the next word (default 3), leaves silences shorter than `--min-cut` frames (default 6; all three defaults are for up to 30 frames a second and grow with a faster film, so they last the same time), and skips, with a reason, any cut that touches a timed word, an anchored or absolute event, a transition, a speed curve or a freeze. It saves nothing: review `plans/cuts.json`, dry-run the operations, then look at and listen to the joins. Silence is a level, not a meaning; a pause before a punchline or a breath that carries rhythm is kept by editing the operation list.
+Review `plans/cuts.json` before applying. To keep a hesitation, a breath or the space before a punchline, run `plan-cuts` again to new paths with just the pauses to shorten. Use a JSON list such as `[{"start":4.2,"end":5.6}]` in **source seconds**. A full analysis checks the recording and selected mic. For a hand-picked list, check these yourself. When several assets appear, name the one you measured with `--asset`.
+
+Each cut keeps `--post-pad` frames after the last sound (default 6) and `--pre-pad` frames before the next word (default 3). Cuts shorter than `--min-cut` (default 6) stay. Defaults grow above 30 fps. Check `skipped` for speech, uncertain times, other events, transitions, speed curves and freezes. Listen for quiet speech the transcript missed.
+
+The plan simulates ripple splits and removals from the end backwards and trims any empty tail. Above 500 operations it writes the resulting sequence and affected framing together, retaining every cut in the report. Dry-run the complete plan against its original revision. After applying, check the joins and ending in a preview. Undo restores the previous edit in one step.
+
+For a performance with more than one recorded track, select the sound at ingest. Run `beats` on that asset. Its map, accents and click track follow the selected sound and its delay against the picture. Run it again if you switch tracks or apply a voice. Older maps without a track ID cannot distinguish microphones in the same file.
 
 `beats` writes the music map of a song (`music_map.py`, FFmpeg and Python only; about 4 s for a three-minute song): `beats` in seconds (and frames with `--fps`, bars in `bar_frames`), `bars` with their level in three bands, `meter` (3 or 4 beats a bar, with the confidence of the downbeat), `sections` and `tempo`. A letter in `sections` marks parts that sound alike; `energy`, `enters` (`lift`, `drop_out`, `even`) and `builds` say how a part feels, not what it is called. `tempo.kind` is `steady` (then `bpm_precise`, `grid` and `drift` hold for the whole song), `steps` (each segment has its own BPM), `varying` (live playing: only the listed beats are right) or `none`. `pulse` is `clear`, `weak` or `none`; the doubts are in `warnings`: another count that also fits, an uncertain downbeat, a tempo that changes. `carried` lists stretches where the beat is only counted on.
 
@@ -430,8 +496,9 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 | Finding | Measured as |
 | --- | --- |
+| `picture_decode_error` | With `--analysis analysis/all` from `analyze --asset all`, a decoder warning intersects a visible shot, inset or freeze. Review `timeline_frames` from the first frame through the frame before the second number. A full opaque insert can hide the picture, leaving the soundtrack to check separately. See `limitations` for partial or missing scans. |
 | `slow_opening` | no new shot, text or overlay in the first 3 s (short) or 10 s (long) |
-| `long_hold` | more than 4 s (short) or 12 s (long) with nothing new and no keyed move; twice that while someone talks (needs a transcript with word times) |
+| `long_hold` | more than 4 s (short) or 12 s (long) between edits, text or overlay changes without a keyed move. Twice that for shots with mostly timed speech |
 | `repeated_footage` | the same source seconds shown twice, more than 1 s |
 | `looks_the_same` | two shots that are not neighbours with almost the same picture |
 | `jump_cut` | a hard cut that keeps almost the same framing; a piece of the same take at least 1.15 times closer or wider is noted as `new_size` instead |
@@ -440,6 +507,10 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 | `no_sound`, `silent_stretch` | nothing to hear for more than 1 s (short) or 3 s (long); a clip whose recording holds only digital silence counts as silent |
 | `sound_stops_at_every_cut` | clip sound changes on every cut and nothing runs across |
 | `text_too_short` | less than 0.5 s plus one second for 17 characters |
+
+Try `python3 framecut.py check-edit job/project.json --sequence main --intent interview --analysis analysis/all --out checks/edit.json --sheet checks/joins.jpg`. Use the folder from `analyze --asset all` if available. It adds `picture_decode_error` intervals for visible damage in this edit.
+
+Choose `--intent interview|event|tutorial|family|ad|documentary|music` from the brief. `review_point` gives a time, an observation and an alternative to try. For instance, a tutorial can use the largest shift in visible movement across a join to check whether viewers can still follow the step. The intent keeps timing measurements and practical warnings. To ask for `slow_opening` and `long_hold` as well, supply an explicit `--format`. Without an intent the usual length checks still run.
 
 `--format short|long` replaces the default (short up to 90 s). The sheet shows the last picture before and the first after every join as delivered, with a ring where something moves; `joins` in the JSON holds the same as numbers (`difference`, `light_change`, `motion_before`, `motion_after`, `eye_travel` in frame widths). Pictures need Pillow; without it the rest still runs and `limitations` says so. At most 240 shots are compared as pictures. Shots inside one source file that the edit does not split are seen as one shot. No finding does not mean a good film ([check the cut as an editor](../../references/editor-craft.md#check-the-cut-as-an-editor)).
 
@@ -451,7 +522,7 @@ python3 framecut.py blind-pack job/project.json --items plans/blind.json --out c
 python3 framecut.py blind-result job/project.json --pack checks/blind --ballot checks/b1.json --ballot checks/b2.json --out checks/blind-result.json
 ```
 
-`compare-edits` measures two or more sequences against each other: `shared_footage` (part of the shorter film that shows the same source seconds), `shared_order`, `same_opening`, `same_ending`, `same_music`, and a verdict per pair: `same_film`, `another_order` or `different_film`. `status` is `too_alike` when a pair is the same film or shares its first and last shot.
+`compare-edits` reports `shared_footage` as a fraction of the shorter selection in source seconds. A repeated moment counts only as many times as both cuts show it. A freeze counts as a hold of that source instant. For `shared_order`, each shot pairs with its first unused match in the other cut. Compare each pair of matched shots in playback order, weighting it by the product of their shared source durations. Swapping two long exchanges counts more than swapping two brief flashes. `same_opening` and `same_ending` check the first and last visible shots, up to one second of playback from each edge. The report also gives `same_music` and a verdict per pair (`same_film`, `another_order` or `different_film`). `status` is `too_alike` when a pair is the same film or shares its opening and ending. Check ambiguous overlaps and the meaning of a return by eye.
 
 `blind-pack` takes 2 to 6 `items`, each with an `id` and one of `text` (an idea), `sequence` (drawn as one picture per shot with times, sounds and on-screen text) or `file` (a video, picture or sound inside the project, copied without its metadata), an optional `intent`, and a `viewer` and `question` for all. `pack/` holds the lettered items and two ballots with opposite reading orders; `key.json` beside it holds names and intentions and stays with you. `blind-result` checks the answered ballots, puts the names back and prints what was understood beside what was intended. A winner needs both orders to agree. How to use them: [edit ideas](../../references/edit-ideas.md#4-the-blind-look).
 
@@ -465,7 +536,9 @@ python3 framecut.py backtime-music job/project.json --sequence main --asset musi
 python3 framecut.py qa-frames job/project.json --bundle renders/r7 --out qa/r7
 ```
 
-`fit-music` makes a song as long as the film (`--start-frame` to `--end-frame`, default the whole sequence) and keeps its real opening and its real ending. It leaves out whole bars, or repeats them when the film is longer, where the four beats before and after the join have the same chords and levels on both sides and fall on the same count of the bar; a join never sits inside a word of the song's transcript when there is one. The change of piece ends just before the beat and lasts about 1/30 s. What is left over is taken up by the speed (`--stretch`, at most 2 percent by default, 0 to 4; the pitch moves with it), and beyond that the song ends a little early and says so. Every join is reported with its time, the bars it skips (negative: repeats), how `unlike` the two places are and a verdict: `clean`, `listen` or `likely heard`. When the song gives no good join, `clean_lengths_seconds` names the nearest lengths it can give. `--joins-out` writes a WAV with four seconds around every join: the likeness is measured, not heard, so listen. The pieces are the events `music`, `music-2`, ... and replace those of an earlier run. A song without a steady beat is refused; use `backtime-music`.
+`fit-music` keeps the opening and ending and fits the song from `--start-frame` to `--end-frame` (default the whole sequence). It can skip bars or repeat them, comparing chords and levels for four beats on each side. A small speed adjustment can cover the rest. `--stretch` accepts 0 to 4 percent and defaults to 2. Pitch changes with speed. Check `ends_early_seconds` and, on a partial map, which bars were actually available.
+
+Play the `--joins-out` WAV with four seconds on either side of each join. The report names the time, bars skipped (negative for repeats), how `unlike` the excerpts are and a verdict of `clean`, `listen` or `likely heard`. If the roughly 1/30 s blend crosses a timed word, the planner looks for a nearby gap on **both** sides, keeping the beat alignment. `shift_frames` records a move. At a `vocal_join` warning the proposed edit still crosses the listed words. Listen for a broken syllable or changed lyric before applying. Consider keeping that phrase and moving the picture ending. `clean_lengths_seconds` suggests other lengths by musical similarity alone. The events `music`, `music-2` and so on replace those of an earlier run. Without a steady beat use `backtime-music`.
 
 `backtime-music` starts a track early so its real ending lands on `--end-frame` (default: the sequence end) instead of fading out mid-phrase. The ending is the last sound above `--threshold-db` (default -50 dBFS) in 10 ms blocks; `--land-at` picks another moment of the track, such as the final hit, and lets the tail ring on to the sequence end. The head is cut instead: with `--beats` (a `beats` file of the same song) the entry moves to the next bar line, or the next beat when the bars are uncertain, at most one frame early so its attack is kept; without it the entry is mid-bar and warns. The cut entry gets a gain ramp (3 frames on a beat, 0.5 s otherwise, or `--fade-in-frames`); the ending never fades. A track shorter than the slot starts late and warns. It writes one `set_audio` operation (replacing an event with the same `--id`, default `music`) and saves nothing: dry-run it with `apply`, then listen to the entry and the ending. Removing bars to fit is not planned.
 

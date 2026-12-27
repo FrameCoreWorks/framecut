@@ -102,7 +102,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
     if asset['kind'] == 'image':
         args += ['-loop', '1', '-framerate', str(fps)]
     relative, length = span_seconds(asset, event, fps)
-    _, origin = source_clock(asset)
+    tick, origin = source_clock(asset)
     first, count = span or (0, event['duration'])
     reached = relative + (source_offset(event, first, fps) if first else 0)
     if asset['kind'] != 'image' and reached > SEEK_AFTER and source.suffix.lower() in SEEKABLE:
@@ -116,7 +116,13 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
         if event.get('freeze'):
             filters += [f'trim=start={decimal(relative+origin)}', "select='eq(n,0)'", 'loop=loop=-1:size=1:start=0', f'setpts=N/({fps}*TB)']
         else:
-            filters += [f'trim=end={decimal(relative+origin+length)}', retime_expression(event, fps, relative+origin)]
+            # AVI can have just one timestamp tick per picture. setpts truncates
+            # 12.999999 to 12, dropping a picture before fps gets to sample it.
+            coarse = tick * fps >= Fraction(1, 2)
+            if coarse:
+                filters.append('settb=intb/10000')
+            filters += [f'trim=end={decimal(relative+origin+length)}',
+                        retime_expression(event, fps, relative+origin, round_ticks=coarse)]
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
@@ -354,16 +360,24 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha, span
         ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(count),*encoding,str(output)], timeout)
 
 
-def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
+def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, still_cache=None):
     from fc_media import run
     from fc_mask import masked
     from fc_steady import steadied
     event = masked(root, asset, steadied(root, asset, event, fps), fps)
     Image = pillow()
-    with tempfile.TemporaryDirectory(prefix='.framecut-still-', dir=root) as tmp:
-        output = Path(tmp)/'source.png'
-        still = asset['kind'] == 'image' or event.get('freeze')
-        run(decode_command(root,asset,event,fps,frame if still else None,output,working_size(asset, event, delivery),None if still else (frame, 1)), timeout)
-        require(output.is_file(), 'Requested frame could not be decoded', 'render_failed')
-        with Image.open(output) as image:
-            return transform(image, event, delivery, frame, alpha)
+    # decode_command already ends in RGBA. One frame at the 4096 working limit fits run's 64 MiB cap.
+    still = asset['kind'] == 'image' or event.get('freeze')
+    size = working_size(asset, event, delivery)
+    command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
+    # The same hold can have many structural moments. Reuse only the last source picture in this board.
+    if still and still_cache is not None:
+        key = tuple(command)
+        if key not in still_cache:
+            still_cache.clear()
+            still_cache[key] = run(command, timeout, binary=True)[0]
+        raw = still_cache[key]
+    else:
+        raw, _ = run(command, timeout, binary=True)
+    require(len(raw) == size[0] * size[1] * 4, 'Requested frame could not be decoded', 'render_failed')
+    return transform(Image.frombytes('RGBA', size, raw), event, delivery, frame, alpha)

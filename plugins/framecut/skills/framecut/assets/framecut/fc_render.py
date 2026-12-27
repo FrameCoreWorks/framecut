@@ -17,7 +17,7 @@ from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, 
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
 from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
 from fc_effects import moves
-from fc_captions import ass_document, ass_filter, caption_font, caption_font_warnings, project_captions, sidecars
+from fc_captions import ass_document, caption_font, caption_font_warnings, project_captions, sidecars, writing_filter
 
 
 def decimal(value):
@@ -185,13 +185,18 @@ class Cache:
         path.unlink(missing_ok=True)
         path.with_suffix(".json").unlink(missing_ok=True)
 
-    def stage(self, label, settings, suffix, build):
+    def stage(self, label, settings, suffix, build, *, details=None):
+        """Restore any measurements made by build together with the media they describe."""
         from fc_jobs import checkpoint
         checkpoint("cache:"+label)
         key, path, receipt = self.files(label, settings, suffix)
         if path.is_file() and receipt.is_file() and not path.is_symlink() and not receipt.is_symlink():
             meta = read_json(receipt)
-            if meta.get("sha256") == file_hash(path):
+            saved = meta.get("details")
+            measured = details is None or (isinstance(saved, dict) and meta.get("details_hash") == fingerprint([key, meta.get("sha256"), saved]))
+            if measured and meta.get("key") == key and meta.get("sha256") == file_hash(path):
+                if details is not None:
+                    details.update(saved)
                 self.hits.append(label)
                 return path
         require(not path.is_symlink() and not receipt.is_symlink(), "Cache symlink rejected")
@@ -203,6 +208,8 @@ class Cache:
             require(output.is_file() and output.stat().st_size > 0, "Stage produced no media", "render_failed")
             info = probe(output)
             meta = {"sha256": file_hash(output), "bytes": output.stat().st_size, "probe": info, "stage": label, "key": key}
+            if details is not None:
+                meta.update(details=details, details_hash=fingerprint([key, meta["sha256"], details]))
             os.replace(output, path)
             atomic_json(receipt, meta, overwrite=True)
         self.built.append(label)
@@ -443,7 +450,7 @@ def speech_intervals(project, seq):
                 if e.get("bus", "dialogue") == "dialogue" and not e.get("mute") and not e.get("freeze")]
     # The subtitle selection is independent of the mix. Reuse the source and anchor mapping for both lanes.
     projection = project_captions(project, {**seq, "captions": {"sources": {e["id"] for e in dialogue}}})
-    uncertain = {w["clip"] for w in projection["warnings"] if w["code"] in ("unknown_timing", "partial_segment", "subframe_word")}
+    uncertain = {w["clip"] for w in projection["warnings"] if w["code"] in ("unknown_timing", "partial_segment", "subframe_word", "word_one_frame")}
     for word in projection["words"]:
         spans.setdefault(word["clip"], []).append((word["start"] / fps, word["end"] / fps))
     result = {}
@@ -591,12 +598,21 @@ def true_peak(path, timeout):
     return float(found[-1])
 
 
-def sound_rate(audio, work, timeout):
+def encode_trial(audio, trial, timeout):
+    # Keep the edit list on the sample clock. An intermediate millisecond rounding
+    # can change the duration of the last packet when it is copied into the MP4.
+    ffmpeg(["-y", "-i", str(audio), "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movie_timescale", "48000", str(trial)], timeout)
+
+
+def sound_rate(audio, work, timeout, *, trial=None):
     """192k, or 320k when the AAC encoder would lift a sharp hit over the ceiling, which at 192k can be by 3 dB."""
-    trial = Path(work) / "sound-trial.m4a"
-    ffmpeg(["-y", "-i", str(audio), "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(trial)], timeout)
-    peak = true_peak(trial, timeout)
-    trial.unlink()
+    if trial is None:
+        trial = Path(work) / "sound-trial.m4a"
+        encode_trial(audio, trial, timeout)
+        peak = true_peak(trial, timeout)
+        trial.unlink()
+    else:
+        peak = true_peak(trial, timeout)
     return "192k" if peak <= -.6 else "320k"
 
 
@@ -607,7 +623,7 @@ SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the pla
 LARGE_WAV = ("-rf64", "auto")    # a plain WAV ends at 4 GB: about three hours of a part in floating point
 
 
-def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
+def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=None):
     """The mix at its delivery loudness, or one `bus` of it at the same gain, before any limiter: the parts of a master."""
     from fc_audio import audio_window, gain_expression, varispeed
     fps = ratio(seq["fps"])
@@ -709,15 +725,15 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
             os.replace(intermediate, out)
         else:
             loudness.update(master(intermediate, out, target, samples, cache.timeout))
-    loudness = {}
-    path = cache.stage("stem" if bus else "mix", settings, ".wav", build)
-    sidecar = path.with_suffix(".loudnorm.json")
-    if loudness:
-        atomic_json(sidecar, loudness, overwrite=True)
-    return path
+    # The stems need the gain even on a cache hit. A separate file could be
+    # lost between a preview and the master, silently resetting it to 0 dB.
+    if loudness is None:
+        loudness = {}
+    return cache.stage("stem" if bus else "mix", settings, ".wav", build,
+                       details=loudness if not bus and d.get("lufs") is not None else None)
 
 
-def verify_video(path, seq, d, timeout=300):
+def verify_video(path, seq, d, timeout=300, *, stills=None):
     p = probe(path)
     fps = ratio(seq["fps"])
     require(p.get("width") == d["width"] and p.get("height") == d["height"], "Output dimensions differ", "qa_failed")
@@ -739,8 +755,6 @@ def verify_video(path, seq, d, timeout=300):
         previous = pts
         frames += 1
     require(frames == seq["duration"], f"Expected {seq['duration']} frames, decoded {frames}", "qa_failed")
-    _, errors = run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"], timeout)
-    require(not errors.strip(), "Output decode errors", "qa_failed")
     require(p["has_audio"], "Expected mixed audio track missing", "qa_failed")
     audio = next(s for s in p["streams"] if s["codec_type"] == "audio")
     expected = float(Fraction(seq["duration"]) / fps)
@@ -751,7 +765,16 @@ def verify_video(path, seq, d, timeout=300):
         require(abs(skew) <= tolerance, "Picture and sound start times differ", "qa_failed")
     require(abs(float(audio.get("duration", expected))-expected) <= tolerance,
             "Audio duration differs from picture", "qa_failed")
-    _, loud = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-af", "loudnorm=print_format=json", "-f", "null", "-"], timeout)
+    # One strict decode for errors, loudness and (while rendering) review pictures.
+    # select runs after decoding, so this checks the frames between stills too.
+    review = []
+    if stills:
+        from fc_qa import _select
+        review = ["-map", "0:v:0", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough", "review/%06d.jpg",
+                  "-map", "0:a:0"]
+    _, loud = ffmpeg(["-nostats", "-xerror", "-i", str(Path(path).resolve()), *review,
+                      "-af", "loudnorm=print_format=json", "-f", "null", "-"], timeout, Path(path).parent, loglevel="level+info")
+    require(not re.search(r"^(?:\[[^\n]+\] )?\[(error|fatal|panic)\]", loud, re.M), "Output decode errors", "qa_failed")
     measurements = re.findall(r"\{\s*\"input_i\".*?\}", loud, re.S)
     measurement = json.loads(measurements[-1]) if measurements else None
     if d.get("lufs") is not None and measurement and measurement["input_i"] != "-inf":
@@ -1042,10 +1065,14 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         ready = pictures(root, project, seq, work_d, cache)
         picture = base_picture(root, project, seq, work_d, cache, ready)
         mark = timed("picture", mark)
-        audio = soundtrack(root, project, seq, d, cache)
-        mix_info = audio.with_suffix(".loudnorm.json")
-        mastered = read_json(mix_info) if mix_info.is_file() else {}
+        mastered = {}
+        audio = soundtrack(root, project, seq, d, cache, loudness=mastered)
         stems = {bus: soundtrack(root, project, seq, d, cache, bus, mastered.get("gain_db", 0.0)) for bus in STEMS} if mode == "master" else {}
+        # The ProRes outputs need the uncompressed mix. Otherwise the measured
+        # track can go straight into the MP4, even after a picture-only revision.
+        trial = None
+        if mode != "master" and d.get("lufs") is not None:
+            trial = cache.stage("aac", {"mix": file_hash(audio)}, ".m4a", lambda out: encode_trial(audio, out, timeout))
         mark = timed("audio", mark)
         layers = [(e, ready[e["id"]]) for e in seq.get("overlays", [])]
         if len(layers) > MOST_INPUTS:
@@ -1055,15 +1082,20 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".framecut-render-", dir=output.parent) as tmp:
             work = Path(tmp)
-            (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
-            rate = sound_rate(audio, work, timeout) if d.get("lufs") is not None else "192k"
-            args = ["-i", str(picture), "-i", str(audio)]
+            rate = sound_rate(audio, work, timeout, trial=trial) if d.get("lufs") is not None else "192k"
+            copy_trial = trial is not None and rate == "192k"
+            args = ["-i", str(picture), "-i", str(trial if copy_trial else audio)]
+            codec = ["-c:a", "copy", "-b:a", rate] if copy_trial else ["-c:a", "aac", "-b:a", rate, "-ar", "48000"]
             from fc_picture import TAGGED, TO_RGB
             graph = [f"[0:v]setpts=PTS-STARTPTS,{TO_RGB},format=rgba[v0]"]
             last = "v0"
             fps = ratio(seq["fps"])
             last = lay(layers, 2, args, graph, last, seq, d)
-            text_pass = f"{ass_filter(work)}," if burn_text else ""
+            # An output -frames:v limit can stop the mux before the final AAC packet
+            # or PCM samples. Bound the picture alone and let the mix run to its end.
+            graph.append(f"[{last}]trim=end_frame={seq['duration']}[bounded]")
+            last = "bounded"
+            text_pass = f"{writing_filter(work, plan)}," if burn_text else ""
             films = {}
             if mode == "master":
                 films = {"master.mov": text_pass, **({"master-textless.mov": ""} if burn_text else {})}
@@ -1074,15 +1106,18 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             graph.append(f"[{last}]{text_pass}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAGGED}[final]")
             tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
             prores = [part for i, name in enumerate(films) for part in (
-                "-map", f"[master{i}]", "-map", "1:a:0", "-frames:v", str(seq["duration"]), "-r", str(fps), "-c:v", "prores_ks", "-profile:v", "3",
+                "-map", f"[master{i}]", "-map", "1:a:0", "-r", str(fps), "-c:v", "prores_ks", "-profile:v", "3",
                 "-vendor", "apl0", "-c:a", "pcm_s24le", "-ar", "48000", *tags, name)]
-            ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
+            ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0",
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
-                    "-c:a", "aac", "-b:a", rate, "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
+                    *codec, "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
+            (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
             mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
             checkpoint("verification")
-            checks = verify_video(work / "video.mp4", seq, d, timeout)
+            (work / "review").mkdir()
+            stills = review_stills(seq)
+            checks = verify_video(work / "video.mp4", seq, d, timeout, stills=stills)
             if mode == "master":
                 (work / "stems").mkdir()
                 for bus, path in stems.items():
@@ -1106,13 +1141,6 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             atomic_json(work / "source-map.json", plan["source_map"])
             atomic_json(work / "project.json", project)
             atomic_json(work / "projection.json", {k: v for k, v in plan.items() if k != "ass"})
-            (work / "review").mkdir()
-            # One decoding pass for all stills: a pass per still decoded the film from its start each time, which on a
-            # long final cost more than the encode itself.
-            stills = review_stills(seq)
-            from fc_qa import _select
-            ffmpeg(["-i", "video.mp4", "-an", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough",
-                    "review/%06d.jpg"], timeout, work)
             extracted = sorted((work / "review").glob("*.jpg"))
             require(len(extracted) == len(stills), f"Extracted {len(extracted)} review stills, expected {len(stills)}", "render_failed")
             for path, n in zip(extracted, stills):

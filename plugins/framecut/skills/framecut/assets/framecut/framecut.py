@@ -8,6 +8,7 @@ import csv
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -16,8 +17,8 @@ import threading
 from fractions import Fraction
 from pathlib import Path
 
-from fc_core import (FrameCutError, apply_operations, atomic_json, commit_revision, confined, confined_output, file_hash,
-                     fingerprint, identifier, ratio, read_json, require, round_boundary, span_seconds, validate)
+from fc_core import (MAX_ASSETS, FrameCutError, apply_operations, atomic_json, commit_revision, confined, confined_output, file_hash,
+                     fingerprint, identifier, keys, ratio, read_json, require, round_boundary, span_seconds, validate)
 from fc_media import capabilities, ingest, inspect_media, probe, transcribe, transcript_import
 from fc_render import bind_motion, compile_project, motion_request, render, validate_review, verify_delivery
 
@@ -29,6 +30,15 @@ def project_file(argument):
     return Path(os.path.realpath(path.parent)) / path.name
 
 
+def dry_run_command(path, revision, ops, reason):
+    """A plan may live in a project folder far from the running script and the caller."""
+    args = [sys.executable, str(Path(__file__).resolve()), "apply", str(path), "--ops", str(path.parent / ops),
+            "--base-revision", str(revision), "--reason", reason, "--dry-run"]
+    if sys.platform == "win32":  # PowerShell
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    return shlex.join(args)
+
+
 def project_init(path, name, brief=None):
     path = project_file(path)
     require(not path.is_symlink() and path.parent.resolve() == path.parent, "Project path contains a symlink")
@@ -37,6 +47,38 @@ def project_init(path, name, brief=None):
     validate(project)
     atomic_json(path, project)
     return project
+
+
+def ingest_sources(path, project, args):
+    """Probe and hash the selected files together. Only the complete set becomes an undoable revision."""
+    root = path.parent
+    require(project["revision"] == args.base_revision, "Project revision changed", "stale_revision")
+    if args.batch is None:
+        require(args.media, "Supply --media with --asset, or use --batch")
+        rows = [{"asset": args.asset, "media": args.media, "audio_index": args.audio_index}]
+    else:
+        require(args.media is None and args.audio_index is None, "With --batch put media and audio_index on each entry")
+        rows = read_json(confined(root, args.batch, True))
+        require(isinstance(rows, list) and rows, "--batch needs a nonempty JSON array of sources")
+    require(len(rows) + len(project["assets"]) <= MAX_ASSETS, f"A project holds at most {MAX_ASSETS} assets", "resource_limit")
+    ids = set(project["assets"])
+    for row in rows:
+        keys(row, ("asset", "media", "rights", "provenance", "audio_index"), ("asset", "media"))
+        name = identifier(row["asset"])
+        require(name not in ids, f"Asset ID already exists: {name}. Preserve immutable source identities")
+        ids.add(name)
+        require(all(isinstance(row[k], str) for k in ("rights", "provenance") if k in row), f"{name} needs text for rights and provenance")
+        confined(root, row["media"], True)
+    added = {}
+    for row in rows:
+        name = row["asset"]
+        try:
+            added[name] = ingest(root, row["media"], name, row.get("rights", args.rights), row.get("provenance", args.provenance), row.get("audio_index"))
+        except FrameCutError as error:
+            raise FrameCutError(error.code, f"{name}: {error}") from error
+    project["assets"].update(added)
+    saved = commit_revision(path, project, args.base_revision, "ingest source" if args.batch is None else f"ingest {len(rows)} sources")
+    return saved if args.batch is None else {"status": "ingested", "revision": saved["revision"], "assets": list(added)}
 
 
 def propose(project, asset_id):
@@ -150,35 +192,63 @@ def analysis_summary(data, out):
         table.append(f"S{s['shot']:02d} {start}-{end} bright {s['brightness']:.0f} contrast {s['contrast']:.0f} sharp {s.get('sharpness', '-')} "
                      f"motion {s['motion']} pan {s['pan'][0]}/{s['pan'][1]} shake {s['shake']}" + (f" sound {s['level_db']} dB" if s.get("level_db") is not None else ""))
     return {"out": out, "analyzed_seconds": data["analyzed_seconds"], "partial": data["partial"], "shots": len(table),
+            "picture_errors": data.get("picture_errors", []),
             "changes": {k: kinds.count(k) for k in sorted(set(kinds))}, "flashes": data.get("flashes", []), "silences": len(data["silences"]),
             "silence_gate": data.get("silence_gate"), "sheets": [f"{out}/{s['file']}" for s in data.get("sheets", [])],
             "table": table[:150], "limitations": data["limitations"] + ([f"The table shows 150 of {len(table)} shots; the rest is in analysis.json."] if len(table) > 150 else [])}
 
 
+def analysis_overview(folder, entries, key):
+    """Reuse complete overviews only. Adding footage keeps the previous pages intact."""
+    from fc_shots import available, overview
+    from fc_media import ffmpeg
+    if not entries or not available():
+        return [], 0
+    record = confined(folder, f".overview-{key}.json")
+    if record.is_file():
+        data = read_json(record)
+        message = "Saved overview has changed. Use a new --out folder."
+        require(isinstance(data, dict) and data.get("proof") == fingerprint([key, data.get("sheets"), data.get("omitted")]), message)
+        for sheet in data["sheets"]:
+            page = confined(folder, sheet["file"])
+            require(page.is_file() and file_hash(page) == sheet["sha256"], message)
+        return data["sheets"], data["omitted"]
+    prefix = f"overview-{key[:16]}" if any(folder.glob("overview-*.jpg")) else "overview"
+    with tempfile.TemporaryDirectory(dir=folder) as stage:
+        sheets, omitted = overview(entries, Path(stage), ffmpeg, prefix)
+        for sheet in sheets:
+            target = confined(folder, sheet["file"])
+            require(not target.exists(), "Overview page exists. Use a new --out folder.")
+            os.link(Path(stage) / sheet["file"], target)
+        atomic_json(record, {"sheets": sheets, "omitted": omitted, "proof": fingerprint([key, sheets, omitted])})
+    return sheets, omitted
+
+
 def analyze_all(root, project, out, max_seconds, thumbnails):
     """Every picture and sound source, each in its own folder, plus one overview; finished analyses are reused."""
-    from fc_shots import available, overview
-    from fc_camera import camera_filters, camera_of
-    from fc_media import ffmpeg
+    from fc_camera import camera_filters
+    from fc_media import analysis_tools, inspection_key
     folder = confined_output(root, out)
     folder.mkdir(parents=True, exist_ok=True)
-    assets, entries = {}, []
+    tools = analysis_tools()
+    assets, entries, limits, views = {}, [], [], []
     for name, asset in project["assets"].items():
         if asset["kind"] == "image":
             continue
-        saved = folder / name / "analysis.json"
-        data = read_json(saved) if saved.is_file() else None
-        if data and data["source_hash"] == asset["sha256"] and data["analyzed_seconds"] == min(asset["probe"]["duration"], max_seconds) and "silence_gate" in data and data.get("camera") == camera_of(asset):
-            require(file_hash(confined(root, asset["path"], True)) == asset["sha256"], f"Source changed: {name}", "stale_source")
-        else:
-            data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails)
+        key = inspection_key(asset, max_seconds, thumbnails, tools)
+        data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails, reuse_key=key)
         summary = analysis_summary(data, f"{out}/{name}")
-        assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences")}
+        assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences", "picture_errors")}
+        if summary["picture_errors"]:
+            limits.append(f"{name} — {summary['limitations'][0]}")
         if data.get("shots"):
+            views.append((name, key))
             entries.append((name, confined(root, asset["path"], True), asset["probe"], data["shots"], lambda size, asset=asset: camera_filters(root, asset, size)))
     require(assets, "The project has no video or audio to analyze")
-    sheets, left_out = overview(entries, folder, ffmpeg) if available() else ([], 0)
-    return {"out": out, "assets": assets, "overview": sheets, "limitations": [f"The overview leaves out {left_out} pictures; read those clips' own sheets."] if left_out else []}
+    sheets, left_out = analysis_overview(folder, entries, fingerprint(views))
+    if left_out:
+        limits.append(f"The overview leaves out {left_out} pictures; read those clips' own sheets.")
+    return {"out": out, "assets": assets, "overview": sheets, "limitations": limits}
 
 
 def main(argv=None):
@@ -194,10 +264,13 @@ def main(argv=None):
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
     for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "fit-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "plan-mask", "read-edit", "check-legibility", "check-heard", "log-shots", "find-shots"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "fit-music", "read-speech", "compare-takes", "clean-voice"):
+        if name in ("analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "fit-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
-            q.add_argument("--media", required=True, help="Path relative to the project root")
+            selection = q.add_mutually_exclusive_group(required=True)
+            selection.add_argument("--asset", help="One asset ID, with --media")
+            selection.add_argument("--batch", help="Project-relative JSON array of asset and media entries for one revision")
+            q.add_argument("--media", help="Path relative to the project root")
             q.add_argument("--audio-index", type=int, help="Agreed absolute FFprobe stream index for speech and the mix")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
@@ -215,6 +288,8 @@ def main(argv=None):
             q.add_argument("--align-model", required=True, help="Local wav2vec2 CTC model folder for the speech language")
             q.add_argument("--min-score", type=float, default=0.3, help="Below this alignment score a word keeps its earlier time")
             q.add_argument("--timeout", type=int, default=1800)
+        if name in ("transcribe", "check-heard"):
+            q.add_argument("--no-cache", action="store_true", help="Recognise afresh without reading or saving a local speech draft in the project cache")
         if name == "transcribe":
             q.add_argument("--python", required=True); q.add_argument("--model", required=True); q.add_argument("--language", default="auto")
             q.add_argument("--word-times", action="store_true", help="Request approximate ASR token word times; review them before kinetic delivery")
@@ -233,6 +308,9 @@ def main(argv=None):
         if name in ("verify", "review"): q.add_argument("--bundle", required=True)
         if name in ("check-speech", "check-music", "sound-cues", "check-edit", "check-colour"): q.add_argument("--sequence", required=True)
         if name == "check-edit":
+            from fc_craft import INTENTS
+            q.add_argument("--intent", choices=INTENTS, help="Choose a moment to review for this film. Add --format for opening and hold length warnings.")
+            q.add_argument("--analysis", help="Folder from analyze --asset all. Locate visible decoder errors in this edit.")
             q.add_argument("--format", choices=("short", "long"), help="What the lengths are measured against (default: short up to 90 seconds)")
             q.add_argument("--sheet", help="New project-relative .jpg: both sides of every join side by side")
             q.add_argument("--python", help="Python with onnxruntime and numpy, for closed eyes at a cut (default: the one running FrameCut)")
@@ -287,7 +365,10 @@ def main(argv=None):
             q.add_argument("--strength", type=float, default=18, help="How many decibels lower the room gets, 0 (leave it) to 40")
             q.add_argument("--level", type=float, default=6, help="How far a quiet or loud line may be moved, 0 to 12 decibels")
             q.add_argument("--keep-tone", action="store_true", help="Leave boom, dullness and sharp s as recorded")
-            q.add_argument("--channel", choices=("auto", "mix", "left", "right"), default="auto", help="Which side of a stereo recording holds the voice")
+            q.add_argument("--channel", choices=("auto", "mix", "left", "right", "center"), default="auto",
+                           help="Use center only for identical dialogue on both sides with music panned to one side")
+            q.add_argument("--backing", help="Ingested ID of the same music recording without the interview, to subtract before cleaning")
+            q.add_argument("--backing-at", type=float, default=0, help="When the backing starts relative to the first interview sound in seconds, within two seconds (negative if already playing)")
             q.add_argument("--python", help="Python with onnxruntime and numpy (default: the one running FrameCut)")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
         if name == "compare-takes":
@@ -355,7 +436,9 @@ def main(argv=None):
             q.add_argument("--request", required=True, help="Original motion-request JSON")
         if name == "timeline-read": q.add_argument("--sequence")
         if name == "preview-frame": q.add_argument("--frame", type=int, required=True)
-        if name == "storyboard": q.add_argument("--panels", help="Optional authored moments JSON; structural coverage is always retained")
+        if name == "storyboard":
+            q.add_argument("--panels", help="Optional authored moments JSON; structural coverage is always retained")
+            q.add_argument("--reuse", help="Previous board folder in the project. Verify and copy matching pictures into the new board.")
         if name == "job-start": q.add_argument("--request", required=True)
         if name in ("job-status", "job-cancel", "job-resume", "job-worker"): q.add_argument("--job", required=True)
         if name == "plan-cuts":
@@ -424,14 +507,16 @@ def main(argv=None):
             require(not path.is_symlink() and path.parent.resolve() == path.parent, "Project path contains a symlink")
             root, project = path.parent, read_json(path)
             cmd = args.command
-            validate(project, root if not cmd.startswith("job-") else None, not cmd.startswith("job-"))
+            # Compilation and export check every source before using media. Keep the independent
+            # post-render / pre-publication check, even if file sizes and timestamps have not changed.
+            job = cmd.startswith("job-")
+            checks_sources = cmd in ("compile", "preview-frame", "storyboard", "check-legibility", "export") or (cmd == "render" and not args.estimate)
+            validate(project, None if job else root, not job and not checks_sources)
             if cmd != "ingest" and getattr(args, "asset", None) not in (None, "all", *project["assets"]):
                 raise FrameCutError("invalid_input", f"No asset {args.asset!r} in this project; it has: {', '.join(project['assets']) or 'none yet, add one with ingest'}")
             if cmd == "validate": result = {"status": "PASS", "revision": project["revision"], "project_hash": fingerprint(project)}
             elif cmd == "ingest":
-                require(args.asset not in project["assets"], "Asset ID already exists; preserve immutable source identities")
-                project["assets"][args.asset] = ingest(root, args.media, args.asset, args.rights, args.provenance, args.audio_index)
-                result = commit_revision(path, project, args.base_revision, "ingest source")
+                result = ingest_sources(path, project, args)
             elif cmd == "analyze":
                 require(1 <= args.max_seconds <= 21600 and 1 <= args.thumbnails <= 64, "Analysis bounds invalid")
                 if args.asset == "all" and "all" not in project["assets"]:
@@ -447,7 +532,9 @@ def main(argv=None):
                     require(isinstance(data, dict), "Transcript must be an object")
                     if data.get("timing") == "asr_word":
                         data = fit_recogniser_words(confined(root, asset["path"], True), asset, data)
-                analysis = (transcript_import(asset, data) if cmd == "import-transcript" else transcribe(root, asset, args.python, args.model, args.language, word_times=args.word_times))
+                analysis = (transcript_import(asset, data) if cmd == "import-transcript" else
+                            transcribe(root, asset, args.python, args.model, args.language, word_times=args.word_times,
+                                       cache_project=None if args.no_cache else project["id"]))
                 project["analyses"][args.asset] = analysis
                 result = commit_revision(path, project, args.base_revision, cmd)
             elif cmd == "align-words":
@@ -488,13 +575,19 @@ def main(argv=None):
                 target = confined_output(root, text_out)
                 atomic_json(confined_output(root, args.out), {**{k: v for k, v in reading.items() if k != "texts"}, "source_hash": project["assets"][args.asset]["sha256"]})
                 target.write_text(sheet(reading), encoding="utf-8")
+                if not reading["word_times"]:
+                    next_step = "Read the phrases for context. For cuts by line, first transcribe --word-times or import checked word times."
+                else:
+                    choice = ("Where wording differs, check the surrounding speech for corrections before picking a take."
+                              if any(t["wording_differs"] for t in reading["takes"]) else
+                              "Example clip " + json.dumps({"asset": args.asset, "lines": reading["sentences"][0]["id"]}) + ".")
+                    next_step = (f"Read the whole sheet. {choice} Use plan-assembly --spec with the chosen line IDs. "
+                                 "Keep meaningful pauses. Use tighten only on a passage that drags, then run check-speech.")
                 result = {"status": "read_the_sheet", "sheet": text_out, "path": args.out, "language": reading["language"], "lines": len(reading["sentences"]),
                           "unfinished": sum(s["unfinished"] for s in reading["sentences"]),
-                          "takes": [{k: t[k] for k in ("id", "sentences", "meaning_differs")} for t in reading["takes"]],
+                          "takes": [{k: t[k] for k in ("id", "sentences", "wording_differs", "meaning_differs")} for t in reading["takes"]],
                           "fillers": len(reading["fillers"]), "fillers_with_clean_cut": sum(f["clean_cut"] for f in reading["fillers"]),
-                          "habits": reading["habits"], "warnings": reading["warnings"], "next": "Read the whole sheet, listen to the takes you choose between, then cut by line: plan-assembly --spec with clips such as "
-                          + json.dumps({"asset": args.asset, "lines": reading["sentences"][0]["id"], "tighten": 0.4})
-                          + " (or a range, \"s004-s006\"; tighten shortens longer pauses, drop leaves out filler words by id). Pauses are already measured; in and out seconds are only for a cut inside a line. Then check-speech"}
+                          "habits": reading["habits"], "warnings": reading["warnings"], "next": next_step}
             elif cmd == "check-music":
                 from fc_music import check_music
                 result = check_music(project, args.sequence, read_json(confined(root, args.beats, True)))
@@ -509,7 +602,7 @@ def main(argv=None):
                 from fc_craft import check_edit
                 target = confined_output(root, args.sheet) if args.sheet else None
                 require(target is None or (target.suffix.lower() in (".jpg", ".jpeg", ".png") and not target.exists()), "--sheet needs a new .jpg or .png path")
-                result = check_edit(project, args.sequence, args.format, root, target, args.python)
+                result = check_edit(project, args.sequence, args.format, root, target, args.python, args.analysis, args.intent)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**{k: v for k, v in result.items() if k not in ("joins", "shot_seconds")}, "path": args.out}
             elif cmd == "plan-reframe":
@@ -603,7 +696,8 @@ def main(argv=None):
             elif cmd == "clean-voice":
                 from fc_voice import clean_voice
                 result = clean_voice(project, args.asset, root, confined_output(root, args.voice), confined_output(root, args.sample) if args.sample else None,
-                                     args.strength, args.level, not args.keep_tone, args.channel, args.python)
+                                     args.strength, args.level, not args.keep_tone, args.channel, args.python,
+                                     backing=args.backing, backing_at=args.backing_at)
                 atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
                 if result["operations"]:
                     atomic_json(confined_output(root, args.ops_out), result["operations"])
@@ -689,18 +783,19 @@ def main(argv=None):
                 result = {**result, "path": args.out}
             elif cmd == "check-heard":
                 from fc_heard import check_heard
-                result = check_heard(project, root, args.bundle, args.python, args.model, args.language)
+                result = check_heard(project, root, args.bundle, args.python, args.model, args.language, cache=not args.no_cache)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**result, "path": args.out}
             elif cmd == "plan-cuts":
                 from fc_editor import plan_silence_cuts
                 data = read_json(confined(root, args.silences, True))
-                silences = data.get("silences") if isinstance(data, dict) else data
-                plan = plan_silence_cuts(project, args.sequence, silences, args.asset, args.pre_pad, args.post_pad, args.min_cut)
+                plan = plan_silence_cuts(project, args.sequence, data, args.asset, args.pre_pad, args.post_pad, args.min_cut)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "removed_frames", "removed_seconds", "skipped") if k in plan}
-                result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then review the joins")
+                result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out,
+                              next=dry_run_command(path, project["revision"], args.ops_out, "trim selected pauses")
+                              if plan["operations"] else "Nothing to apply. Check the skipped pauses and keep the current cut.")
             elif cmd == "plan-assembly":
                 from fc_assembly import plan_assembly
                 spec = read_json(args.spec)
@@ -712,26 +807,30 @@ def main(argv=None):
                 result = {k: plan[k] for k in ("status", "sequence", "fps", "base_revision", "duration_frames", "duration_seconds", "warnings")}
                 if "fps_choice" in plan:
                     result["fps_choice"] = {k: plan["fps_choice"][k] for k in ("sentence", "alternatives")}
+                if "cutaways" in plan:
+                    result["cutaways"] = len(plan["cutaways"])
                 result.update(shots=len(plan["shots"]), audio=len(plan["audio"]), dry_run=plan["dry_run"]["status"], plan=args.out, ops=args.ops_out,
-                              next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --reason \"assembly\" (add --dry-run to see the impact first)")
+                              next=dry_run_command(path, project["revision"], args.ops_out, "assembly"))
             elif cmd == "beats":
                 from fc_editor import beat_grid
+                from fc_music import music_source, music_track
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
-                source = confined(root, asset["path"], True)
-                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
-                grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents,
-                                 beats_per_bar=args.beats_per_bar, downbeat=args.downbeat_at)
-                grid["source_hash"] = asset["sha256"]
-                if args.click:
-                    from fc_editor import write_click
-                    require(grid["beats"], "No beats to click: the song has no steady pulse; supply --bpm")
-                    bars, meter = grid["bars"], grid["meter"] or {}
-                    known = bars and meter.get("confidence") != "uncertain"
-                    every = args.accent_every or (meter["beats_per_bar"] if known else None)
-                    grid["click"] = write_click(source, confined_output(root, args.click), grid["beats"], grid["analyzed_seconds"],
-                                                every, args.downbeat if args.downbeat is not None else bars[0]["beat"] if known else 0)
-                    grid["click"]["path"] = args.click
+                with music_source(root, asset) as source:
+                    grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents,
+                                     beats_per_bar=args.beats_per_bar, downbeat=args.downbeat_at)
+                    grid.update(source_hash=asset["sha256"], **music_track(asset))
+                    if grid["analyzed_seconds"] + .1 < asset["probe"]["duration"]:
+                        grid["warnings"].append(f"partial_map: beats cover only the first {grid['analyzed_seconds']:g} s of this recording. Check the rest by ear.")
+                    if args.click:
+                        from fc_editor import write_click
+                        require(grid["beats"], "No beats to click: the song has no steady pulse; supply --bpm")
+                        bars, meter = grid["bars"], grid["meter"] or {}
+                        known = bars and meter.get("confidence") != "uncertain"
+                        every = args.accent_every or (meter["beats_per_bar"] if known else None)
+                        grid["click"] = write_click(source, confined_output(root, args.click), grid["beats"], grid["analyzed_seconds"],
+                                                    every, args.downbeat if args.downbeat is not None else bars[0]["beat"] if known else 0)
+                        grid["click"]["path"] = args.click
                 atomic_json(confined_output(root, args.out), grid)
                 result = {k: grid[k] for k in ("status", "bpm", "confidence", "analyzed_seconds")}
                 result.update({k: grid[k] for k in ("bpm_precise", "warnings") if k in grid})
@@ -744,6 +843,7 @@ def main(argv=None):
                 result.update(beats=len(grid["beats"]), path=args.out, click=args.click)
             elif cmd == "fit-music":
                 from fc_editor import audible_end
+                from fc_music import same_track
                 from fc_fit import plan_fit, write_joins
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
@@ -751,8 +851,9 @@ def main(argv=None):
                 require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = read_json(confined(root, args.beats, True))
-                require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
-                plan = plan_fit(project, args.sequence, args.asset, source, audible_end(source, args.threshold_db), grid, args.start_frame, args.end_frame,
+                require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
+                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
+                plan = plan_fit(project, args.sequence, args.asset, source, ending, grid, args.start_frame, args.end_frame,
                                 args.stretch, args.max_joins, args.id, args.gain_db)
                 if args.joins_out and plan["joins"]:
                     from fc_render import Cache
@@ -763,6 +864,7 @@ def main(argv=None):
                 result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file") if k in plan}
             elif cmd == "backtime-music":
                 from fc_editor import audible_end, plan_music_backtime
+                from fc_music import same_track
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
                 source = confined(root, asset["path"], True)
@@ -771,14 +873,15 @@ def main(argv=None):
                 grid = None
                 if args.beats:
                     grid = read_json(confined(root, args.beats, True))
-                    require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
-                ending = audible_end(source, args.threshold_db)
+                    require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
+                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
                 plan = plan_music_backtime(project, args.sequence, args.asset, ending, args.end_frame, args.start_frame, args.land_at, grid,
                                            args.fade_in_frames, args.id, args.gain_db)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "entry_frame", "landing_frame", "head_cut_seconds", "entry_beat_seconds", "fade_in_frames", "warnings")}
-                result.update(plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then listen to the entry and the ending")
+                result.update(plan=args.out, ops=args.ops_out, next=dry_run_command(path, project["revision"], args.ops_out, "backtime music"),
+                              review="Listen to the entry and the ending.")
             elif cmd == "qa-frames":
                 from fc_qa import qa_frames
                 require(args.max_memory_mb is None or 64 <= args.max_memory_mb <= 65536, "--max-memory-mb must be 64..65536")
@@ -828,7 +931,7 @@ def main(argv=None):
                 result = preview_frame(project, root, args.deliverable, args.frame, args.out)
             elif cmd == "storyboard":
                 from fc_board import storyboard
-                result = storyboard(project, root, args.deliverable, args.out, read_json(args.panels) if args.panels else None)
+                result = storyboard(project, root, args.deliverable, args.out, read_json(args.panels) if args.panels else None, reuse=args.reuse)
             elif cmd.startswith("job-"):
                 from fc_jobs import start, status, cancel, resume, worker
                 if cmd == "job-start": result = start(path, read_json(args.request))

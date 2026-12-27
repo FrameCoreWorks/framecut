@@ -12,6 +12,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 from fc_core import FrameCutError, atomic_json, confined, file_hash, fingerprint, number, plugin_version, ratio, read_json, require
+from fc_time import visible_spans
 
 MAX_FRAMES = 4000
 FRAME_EDGE = 720  # long side of an extracted frame, in pixels
@@ -67,15 +68,14 @@ def memory_plan(width, height, limit_mb=None):
 
 
 def boundaries(seq):
-    """Picture joins of the base track: hard cuts, transitions and gaps, plus the opening and the ending."""
+    """Visible picture joins, including both ends of a cutaway, plus the opening and ending."""
     marks = [{"kind": "opening", "frame": 0, "last": 0}]
     previous_end = None
-    for clip in sorted(seq["clips"], key=lambda c: c["start"]):
-        start, end = clip["start"], clip["start"] + clip["duration"]
+    for start, end, clip in visible_spans(seq):
         if previous_end is not None:
-            transition = clip.get("transition", 0)
-            if transition:
-                marks.append({"kind": "transition", "frame": start, "last": start + transition - 1,
+            transition_end = min(end, clip["start"] + clip.get("transition", 0))
+            if transition_end > start:
+                marks.append({"kind": "transition", "frame": start, "last": transition_end - 1,
                               "style": clip.get("transition_style", "dissolve"), "clip": clip["id"]})
             elif start > previous_end:
                 marks.append({"kind": "gap", "frame": previous_end, "last": start, "clip": clip["id"]})

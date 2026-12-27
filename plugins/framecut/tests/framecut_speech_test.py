@@ -30,6 +30,12 @@ def analysis(words, language="en", segments=()):
 
 
 class Reading(unittest.TestCase):
+    def test_sign_of_a_spoken_amount_survives_the_sheet_and_take_comparison(self):
+        r = read_speech(analysis(talk("Our balance is -100 dollars.", .5, "Our balance is 100 dollars.")))
+        self.assertEqual(r["sentences"][0]["keep"], ["-100"])
+        self.assertTrue(r["takes"][0]["meaning_differs"])
+        self.assertIsNone(r["takes"][0]["hear_first"])
+
     def test_sentences_follow_punctuation_and_long_pauses(self):
         r = read_speech(analysis(talk("We opened in May. It was cold", 3.0, "but nobody came.")))
         self.assertEqual([s["text"] for s in r["sentences"]], ["We opened in May.", "It was cold", "but nobody came."])
@@ -91,6 +97,18 @@ class Reading(unittest.TestCase):
         self.assertEqual(len(r["takes"]), 1)
         self.assertFalse(r["takes"][0]["meaning_differs"])
 
+    def test_cleaner_pause_does_not_decide_a_correction(self):
+        for language, first, second in (
+                ("en", "We planted the garden in March.", "We planted the garden in May."),
+                ("pl", "Widziałam ten dom w Krakowie.", "Widziałam ten dom w Poznaniu."),
+                ("en", "We did approve that change.", "We did not approve that change.")):
+            with self.subTest(first=first):
+                r = read_speech(analysis(talk(first, 1, second, "Another sentence follows."), language))
+                self.assertTrue(r["takes"][0]["wording_differs"])
+                self.assertIsNone(r["takes"][0]["hear_first"])
+                self.assertNotIn("hear this one first", sheet(r))
+                self.assertIn("check the wording", sheet(r))
+
     def test_takes_are_put_side_by_side_and_the_cleanest_whole_one_is_heard_first(self):
         r = read_speech(analysis(talk("Um we roast every, um, bean by hand.", 1.0, "We roast every bean by hand.", 1.0, "We roast every bean")))
         take = r["takes"][0]
@@ -108,6 +126,20 @@ class Reading(unittest.TestCase):
     def test_a_refrain_word_is_not_a_take(self):
         r = read_speech(analysis(talk("Yes.", 1.0, "Yes.", 1.0, "Thank you.", 1.0, "Thank you.")))
         self.assertEqual(r["takes"], [])
+
+    def test_overlapping_take_groups_keep_order_and_repeated_words_count(self):
+        r = read_speech(analysis(talk("We keep the fifth apple.", "Go go go home now.",
+                                      "We keep a red apple.", "Go go go home now.", "We keep the red apple.")))
+        self.assertEqual([t["sentences"] for t in r["takes"]], [["s002", "s004"], ["s001", "s003", "s005"]])
+        self.assertIsNone(r["takes"][1]["hear_first"])
+
+    def test_repeated_lines_do_not_require_every_pair_to_be_compared(self):
+        from difflib import SequenceMatcher
+        from unittest.mock import patch
+        with patch("fc_speech.SequenceMatcher", wraps=SequenceMatcher) as comparisons:
+            r = read_speech(analysis(talk(*(["We left the gate open."] * 80))))
+        self.assertEqual(len(r["takes"][0]["sentences"]), 80)
+        self.assertLessEqual(comparisons.call_count, 160)
 
     def test_a_broken_start_is_joined_to_its_full_take(self):
         r = read_speech(analysis(talk("The first thing we did was", 1.0, "The first thing we did was buy an old van.")))
@@ -161,6 +193,43 @@ class Fitting(unittest.TestCase):
     def test_a_word_that_begins_inside_a_pause_starts_where_the_pause_ends(self):
         self.assertEqual(self.edges(rough(("home.", 1.0, 1.4), ("Then", 1.4, 2.9)), [{"start": 1.4, "end": 2.5}]), [("home.", 1.0, 1.4), ("Then", 2.5, 2.9)])
 
+    def test_a_new_answer_timed_wholly_in_the_pause_does_not_steal_the_previous_word(self):
+        words = rough(("have", 6.57, 6.68), ("it.", 6.68, 7.), ("Look", 7., 7.49),
+                      ("at", 7.49, 7.55), ("the", 7.55, 7.82), ("dates.", 7.82, 8.29))
+        result = self.edges(words, [{"start": 6.88, "end": 7.82}])
+        self.assertEqual(result[1], ("it.", 6.68, 6.88))
+        self.assertEqual(result[2][:2], ("Look", 7.82))
+        self.assertTrue(all(a[2] <= b[1] for a, b in zip(result, result[1:])))
+
+    def test_a_last_word_timed_in_a_pause_can_belong_to_the_earlier_speaker(self):
+        words = rough(("I", .6, 1), ("stayed.", 1.7, 1.9), ("Why?", 1.9, 2.4))
+        result = self.edges(words, [{"start": 1, "end": 2}])
+        self.assertEqual(result[1][2], 1)
+        self.assertEqual(result[2][1], 2)
+
+    def test_a_question_does_not_take_over_a_one_word_answer_between_pauses(self):
+        words = rough(("you", 11.2, 11.54), ("told", 11.54, 12.01), ("her?", 12.01, 12.76),
+                      ("No.", 12.76, 15), ("Not", 15, 15.48))
+        result = self.edges(words, [{"start": 11.22, "end": 12.72}, {"start": 13., "end": 14.82}], 16)
+        self.assertEqual(result[2][2], 11.22)
+        self.assertEqual(result[3], ("No.", 12.76, 13.))
+        self.assertGreaterEqual(result[4][1], 14.82)
+
+    def test_an_untimed_last_word_still_marks_the_change_of_sentence(self):
+        raw = rough(("open", 5.32, 6), ("it.", 6, 6), ("Who", 6, 6.48), ("sent", 6.48, 6.73), ("it?", 6.73, 8))
+        fitted, lost = fit_to_sound(raw, [{"start": 5.84, "end": 7.16}], 9)
+        self.assertEqual((fitted[1]["start"], fitted[1]["end"], lost), (None, None, 0))
+        self.assertEqual(fitted[2]["start"], 7.16)
+
+    def test_a_pause_with_no_clear_sentence_break_keeps_the_time_evidence(self):
+        pause = [{"start": 1, "end": 2}]
+        for first, second in (("ask", "me"), ("Dr.", "Lee"), ("Who?", "Lee.")):
+            words = rough((first, .6, 1), (second, 1, 1.2), ("Now", 1.9, 2.3))
+            self.assertEqual(self.edges(words, pause)[1][2], 1)
+        # Even a full stop cannot pull a word that reached actual sound over to the other side.
+        words = rough(("Wait.", .5, .8), ("This", .8, 1.2), ("one.", 1.8, 2.1))
+        self.assertEqual(self.edges(words, pause)[1][2], 1)
+
     def test_a_short_word_pushed_out_of_a_pause_keeps_an_audible_length(self):
         out = self.edges(rough(("the", 0.5, 1.0), ("plan.", 1.2, 2.0), ("So", 2.0, 2.4)), [{"start": 1.0, "end": 1.99}])
         self.assertGreaterEqual(round(out[1][2] - out[1][1], 2), 0.1)
@@ -207,6 +276,36 @@ class Checking(unittest.TestCase):
         words = talk("We opened in May.", 0.5, "It was cold.", 0.5, "People came anyway.")
         self.assertEqual(self.codes(words, [(0, 3), (7, 9)]), [])
 
+    def test_an_unplaced_word_is_flagged_only_near_the_selected_line(self):
+        words = talk("Stay here.", 1.0, "My sister was there.")
+        words[3].update(start=None, end=None)
+        reading = read_speech(analysis(words))
+        self.assertIn('sister', sheet(reading))
+        self.assertIn(('unknown_timing', ['sister']), self.codes(words, [(2, 5)]))
+        self.assertEqual(self.codes(words, [(0, 1)]), [])
+        self.assertIsNone(words[3]['start'])
+
+    def test_the_recogniser_can_return_a_whole_word_with_zero_frames(self):
+        from fc_media import recognise, transcript_import
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        parts = [("My", 0, 48), ("sister", 48, 48), ("was", 48, 70), ("not", 70, 70), ("there.", 70, 96), ("!", 96, 96)]
+        model = Mock()
+        model.transcribe.return_value = [SimpleNamespace(text=text, t0=a, t1=b) for text, a, b in parts]
+        _, raw = recognise(model, "audio.wav", "words")
+        fitted, lost = fit_to_sound(raw, [{"start": 0, "end": .26}], 1)
+        self.assertEqual((len(fitted), lost), (5, 0))
+        self.assertEqual([w["start"] for w in fitted], [.26, None, .48, None, .7])
+        record = transcript_import({"sha256": "a" * 64}, {"words": fitted, "timing": "asr_word", "language": "en"})
+        self.assertIn("My [untimed: sister] was [untimed: not] there.", sheet(read_speech(record)))
+        self.assertIn(("unknown_timing", ["not"]), self.codes(record["words"], [(0., 1.)]))
+
+    def test_untimed_first_and_last_words_stay_in_place_on_the_sheet(self):
+        words = talk("Only three here today.")
+        for w in (words[0], words[-1]):
+            w.update(start=None, end=None)
+        self.assertIn("[untimed: Only] three here [untimed: today.]", sheet(read_speech(analysis(words))))
+
     def test_a_dropped_negation_is_found(self):
         words = talk("We did not lie to anyone.")
         found = self.codes(words, [(0, 1), (3, 5)])
@@ -237,6 +336,14 @@ class Checking(unittest.TestCase):
     def test_a_cut_inside_a_word_is_found(self):
         words = talk("We opened in May.", 0.5, "It was cold.")
         self.assertIn(("cut_inside_word", ["May."]), self.codes(words, [(0.0, 1.2)]))
+
+    def test_a_gap_or_overlap_inside_one_word_is_a_cut_even_with_contiguous_source(self):
+        for shift in (0, -2, 1, 25):
+            p = project(talk("We opened in May."), [(0.0, .48), (.48, 1.4)])
+            p['sequences'][0]['clips'][1]['start'] += shift
+            findings = check_speech(p, 'main')['findings']
+            broken = [f['events'] for f in findings if f['code'] == 'cut_inside_word' and f['words'] == ['opened']]
+            self.assertEqual(broken, [['c0'], ['c1']] if shift else [])
 
     def test_parts_of_two_sentences_joined_into_one_are_found(self):
         words = talk("I love working with clients.", 0.5, "I hate bad coffee.")
@@ -292,9 +399,32 @@ class ByLines(unittest.TestCase):
     def cuts(self, plan):
         return [(s["id"], round(s["actual_in"], 2), round(s["actual_out"], 2)) for s in plan["shots"]]
 
+    def test_assembly_calls_out_missing_times_in_the_chosen_passage(self):
+        words = talk("Stay here.", 1.0, "My sister was there.")
+        words[3].update(start=None, end=None)
+        self.assertIn('sister', str(self.plan(words, {'lines': 's002'})['warnings']))
+        self.assertNotIn('sister', str(self.plan(words, {'lines': 's001'})['warnings']))
+
     def setUp(self):
         # s001 0.0-1.35, s002 2.4-3.05 pause 1.05 4.1-4.75, s003 5.8-6.45
         self.words = talk("We opened in May.", 1.0, "It was", 1.0, "very cold.", 1.0, "Nobody came.")
+
+    def test_a_plan_reads_each_transcript_once_even_for_automatic_frame_rate(self):
+        from unittest.mock import patch
+        from fc_assembly import plan_assembly
+        p = project(self.words, [])
+        p.update(sequences=[], deliverables=[], revision=1, schema_version=1, id="talk")
+        p["assets"]["cam"].pop("id")
+        p["assets"]["cam"]["probe"].update(clock={"num": 1, "den": 1000}, fps="25/1")
+        p["analyses"]["cam"]["source_hash"] = "0" * 64
+        spec = {"sequence": "main", "clips": [{"asset": "cam", "lines": s} for s in ("s003", "s001", "s002")]}
+        with patch('fc_speech.read_speech', wraps=read_speech) as reads:
+            first = plan_assembly(p, spec)
+            self.assertEqual(reads.call_count, 1)
+            self.assertEqual(first["shots"][0]["text"], "Nobody came.")
+            self.words[-1]["text"] = "stayed."
+            self.assertEqual(plan_assembly(p, spec)["shots"][0]["text"], "Nobody stayed.")
+            self.assertEqual(reads.call_count, 2)
 
     def test_a_line_becomes_a_cut_with_room_around_the_words(self):
         r = self.plan(self.words, {"lines": "s002"})
@@ -317,6 +447,15 @@ class ByLines(unittest.TestCase):
         self.assertAlmostEqual(self.words[4]["start"] - cuts[1][1], 0.1, 1)
         self.assertEqual(len(self.plan(self.words, {"lines": "s001-s002", "tighten": 2})["shots"]), 1)
 
+    def test_missing_times_are_neither_pauses_nor_an_invitation_to_tighten(self):
+        words = talk("My", .3, "sister", .3, "was there.", 1, "We left.")
+        words[1].update(start=None, end=None)
+        reading = read_speech(analysis(words))
+        self.assertEqual(reading['sentences'][0]['pauses_inside'], [])
+        plan = self.plan(words, {"lines": "s001-s002", "tighten": .5})
+        self.assertEqual([s['text'] for s in plan['shots']], ['My [untimed: sister] was there.', 'We left.'])
+        self.assertIn('sister', str(plan['warnings']))
+
     def test_a_dropped_filler_is_cut_out(self):
         words = talk("We", 0.2, "um", 0.2, "opened in May.")
         r = self.plan(words, {"lines": "s001", "drop": ["w0001"]})
@@ -325,6 +464,13 @@ class ByLines(unittest.TestCase):
         self.assertLessEqual(cuts[0][2], words[1]["start"] + 0.021)
         self.assertGreaterEqual(cuts[1][1], words[1]["end"] - 0.021)
         self.assertEqual(r["shots"][0]["text"] + "|" + r["shots"][1]["text"], "We|opened in May.")
+
+    def test_a_selection_names_the_conflicting_take_but_keeps_the_chosen_line(self):
+        words = talk("We planted the garden in March.", 1, "Wait.", 1, "We planted the garden in May.")
+        r = self.plan(words, {"lines": "s003"})
+        self.assertEqual(r["shots"][0]["text"], "We planted the garden in May.")
+        self.assertTrue(any("s001" in w and "s003" in w and "wording" in w for w in r["warnings"]))
+        self.assertFalse(any("wording" in w for w in self.plan(words, {"lines": "s002"})["warnings"]))
 
     def test_transition_and_fades_stay_on_the_outer_edges(self):
         r = self.plan(self.words, {"lines": "s003"}, {"lines": "s001-s002", "tighten": 0.5, "transition": {"seconds": 0.2}, "picture_fade_out": 0.2})
@@ -360,6 +506,48 @@ class Model:
 
 
 class Transcribing(unittest.TestCase):
+    def test_draft_reuse_follows_the_decoded_sound_model_runtime_language_and_mode(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache, wav, weights = root / 'cache', root / 'decoded.wav', root / 'm.bin'
+            # Stand-ins for the worker's Python wrapper, extension and bundled library.
+            lib = root / 'lib'
+            info = lib / 'pywhispercpp-1.dist-info'
+            info.mkdir(parents=True)
+            (info / 'METADATA').write_text('Name: pywhispercpp\nVersion: 1\n')
+            (info / 'RECORD').write_text('pywhispercpp/model.py,,\n_pywhispercpp.py,,\nlibwhisper.so.1,,\n')
+            (lib / 'pywhispercpp').mkdir()
+            (lib / 'pywhispercpp/__init__.py').touch()
+            (lib / '_pywhispercpp.py').touch()
+            (lib / 'numpy.py').write_text('__version__ = "test"')
+            native = lib / 'libwhisper.so.1'
+            native.write_bytes(b'1')
+            (lib / 'pywhispercpp/model.py').write_text(FAKE.replace('**k): pass', '**k): open("calls", "a").write("x")'))
+            wav.write_bytes(b'first')
+            weights.write_bytes(b'one')
+
+            def run(language='en', mode='words', reuse=True):
+                args = [sys.executable, str(ENGINE / 'fc_media.py'), 'asr-worker', str(wav), str(weights), language, mode]
+                out = subprocess.check_output([*args, *([str(cache)] if reuse else [])], cwd=root, env=dict(os.environ, PYTHONPATH=str(lib)))
+                return json.loads(out)
+
+            first = run()
+            self.assertEqual(first, run())
+            self.assertEqual((root / 'calls').read_text(), 'x')
+            saved, = cache.glob('*.json')
+            saved.write_text(saved.read_text().replace('Hello.', 'Other.'))
+            self.assertEqual(first, run())
+            self.assertEqual(run('pl')['language'], 'pl')
+            self.assertFalse(run(mode='words-only')['segments'])
+            self.assertFalse(run(mode='segments')['words'])
+            for file, new in ((wav, b'other'), (weights, b'two'), (native, b'2')):
+                file.write_bytes(new)
+                self.assertEqual(run(), first)
+            self.assertEqual((root / 'calls').read_text(), 'x' * 8)
+            self.assertEqual(run(reuse=False), first)
+            self.assertEqual((root / 'calls').read_text(), 'x' * 9)
+
     def test_word_times_are_fitted_to_the_sound_and_to_the_file(self):
         import os
         from fc_media import ingest, transcribe
@@ -419,6 +607,8 @@ class CommandLine(unittest.TestCase):
             r = fc("read-speech", p, "--asset", "cam", "--out", "s.json")
             self.assertEqual((r["lines"], r["sheet"]), (1, "s.txt"))
             self.assertIn("not", (root / "s.txt").read_text(encoding="utf-8"))
+            self.assertNotIn('"tighten":', r["next"])
+            self.assertIn("check-speech", r["next"])
             self.assertIn('"lines": "s001"', r["next"])
             (root / "spec.json").write_text(json.dumps({"sequence": "main", "fps": 25, "clips": [
                 {"asset": "cam", "in": 0, "out": 0.68}, {"asset": "cam", "in": 1.04, "out": 2.08}]}))

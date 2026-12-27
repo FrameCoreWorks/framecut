@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.29.0 (2026-12-27)
+
+Trigger: the owner's request to deepen FrameCut, speed up its engine and make its edits less alike. An audit ran real and damaged recordings, long interviews and seven kinds of film through 0.28.0 and fixed what failed.
+
+**The edit**
+
+- `check-edit --intent interview|event|tutorial|family|ad|documentary|music` points at one passage worth trying another way, instead of one deadline for every film. `SKILL.md` gives a first assembly to try for each kind.
+- `cutaways` in an assembly list put a picture over unbroken speech, and every check, board and comparison now sees what the viewer sees.
+- Edit ideas keep their method and gain one worked set: three different films from the same recordings, with lists that run as written. Offered directions can be stored in the project passport, so they do not come back.
+- `compare-edits` counts loops, retimed shots and swapped passages for what they are.
+
+**Sound and words**
+
+- `clean-voice --backing` takes a known song out from under an old interview, `--channel center` does it for some stereo recordings, and voices of different loudness are evened out inside one line. Both report how well the match held and refuse a poor one.
+- Two takes that say different things (another date, an added "not") are marked for a decision instead of being ranked. Words the recogniser could not time are shown, and pauses are not cut across them.
+- Music is mapped and checked on the track the editor selected, also in a file with several microphones, a delayed start or a cleaned voice. `check-music` follows a song that `fit-music` cut into pieces or sped up, and a map that covers only part of a long recording says so.
+- `fit-music` looks for a gap in the timed lyrics on both sides of a join and warns when the join still crosses a word. Comparing the joins took about a third of the processor time and a seventh of the memory in one 1,801-beat trial.
+- A short reply next to a pause keeps its own side of the pause: on six generated recordings 7 of 26 sentence starts were more than 0.5 s off before, none after.
+- `check-heard` compares the film with its render receipt first, and `check_wording` marks a similar but different word for a listen.
+- A cleaned voice is used for the transcript, alignment and checks. A sound on the last frame is no longer lost.
+- Short captions stay long enough to read when there is room; a title starts and ends on its own frame.
+
+**Damaged and awkward recordings**
+
+- Broken pictures in old AVI files are found at intake and flagged again if they reach the edit. Coarse timestamps no longer shift shots by a frame.
+
+**Speed, same result**
+
+- Measured on this engine's own test material: `ingest --batch` for 24 sources 7.6 to 1.4 s of processor time, a repeated `storyboard --reuse` 9.1 to 1.5 s, `check-heard` 47.6 to 26.7 s and 18.1 to 0.9 s when nothing changed, planning a 320-shot music edit 2.0 to 0.1 s. A final render itself is not much faster.
+- Storyboards of more than 512 pictures are written in parts instead of refused.
+
+**Not tested:** people have not judged the edit advice or listened to the cleaned voices; macOS, Windows, and an editing program opening the timeline.
+
 ## 0.28.0 (2026-12-25)
 
 Trigger: a fresh-install test. One short talking clip took 18 minutes in FrameCut and 4 minutes without it, its captions came out small and in a fallback font, and a client copy got burned-in subtitles where a separate file was wanted.

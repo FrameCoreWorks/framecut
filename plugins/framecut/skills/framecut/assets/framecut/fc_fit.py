@@ -51,39 +51,37 @@ def unlike(a, b):
 
 def joins(rows, beats, meter, first, words, longer):
     """[(cost, unlikeness, leave at beat, enter at beat)], the best few for every number of beats left out or repeated."""
-    n, found, seen = len(rows), {}, {}
+    n, found = len(rows), []
     half = meter // 2 if meter and meter % 2 == 0 else None
-    def between(i, j):
-        key = (i, j) if i < j else (j, i)
-        if key not in seen:
-            seen[key] = unlike(rows[i], rows[j])
-        return seen[key]
-    def spoken(k):
-        return any(a + .03 < beats[k] < b - .03 for a, b in words)
-    busy = [spoken(k) for k in range(n)]
-    for i in range(SHORTEST, n - SHORTEST):
-        for j in range(SHORTEST, n - SHORTEST):
-            step = j - i
-            if (step >= 0) == longer or abs(step) < (meter or 4):
+    busy = [any(a + .03 < beat < b - .03 for a, b in words) for beat in beats[:n]]
+    weights = [1.0 if k in (-1, 0) else .7 for k in range(-AROUND, AROUND)]
+    scale = sum(weights)
+    # Neighbouring joins that skip the same length share seven of eight beat comparisons.
+    # Finish one length at a time so even a concert needs only one row of scores in memory.
+    for distance in range(meter or 4, n - 2 * SHORTEST):
+        step = -distance if longer else distance
+        extra = 0.0
+        if meter and step % meter:
+            if step % meter != half:
                 continue
-            extra = 0.0
-            if meter and step % meter:
-                if step % meter != half:
-                    continue
-                extra += .12
-            if meter and step % (4 * meter):
-                extra += .03
-            if meter and (i - first) % meter:
-                extra += .03
-            extra += .25 * (busy[i] + busy[j])
-            pairs = [(k, 1.0 if k in (-1, 0) else .7) for k in range(-AROUND, AROUND)]
-            differs = sum(w * between(i + k, j + k) for k, w in pairs) / sum(w for _, w in pairs)
-            row = found.setdefault(step, [])
-            row.append((differs + extra + JOIN, differs, i, j))
-            if len(row) > 24:
-                row.sort()
-                del row[6:]
-    return [r for rows_ in found.values() for r in sorted(rows_)[:4]]
+            extra += .12
+        if meter and step % (4 * meter):
+            extra += .03
+        start = SHORTEST + max(0, -step)
+        end = n - SHORTEST - max(0, step)
+        scores = [unlike(rows[k], rows[k + step]) for k in range(start - AROUND, end + AROUND - 1)]
+        best = []
+        for pos, i in enumerate(range(start, end)):
+            j = i + step
+            penalty = extra + (.03 if meter and (i - first) % meter else 0)
+            penalty += .25 * (busy[i] + busy[j])
+            differs = sum(w * v for w, v in zip(weights, scores[pos:pos + len(weights)])) / scale
+            best.append((differs + penalty + JOIN, differs, i, j))
+            if len(best) > 24:
+                best.sort()
+                del best[6:]
+        found.extend(sorted(best)[:4])
+    return found
 
 
 def chain(edges, beats, total, wanted, stretch, most):
@@ -151,6 +149,30 @@ def aligned(samples, leave, enter):
     return (best[1] / FINE, best[0]) if best[0] > .5 else (0.0, best[0])
 
 
+def vocal_gap(words, song, stop, lap, leave, enter, begin, last):
+    """Move only the overlap, keeping the same two beats aligned and the same total length."""
+    def touched(frame):
+        found = []
+        for shift in (0, enter - leave):
+            a, b = song(frame - lap) + shift, song(frame) + shift
+            found.extend(w["text"] for w, (x, y) in words.near(a, b) if a < y and b > x)
+        return list(dict.fromkeys(found))
+
+    crossing = touched(stop)
+    if crossing:
+        # Stay inside the 350 ms compared in aligned(), and off the attack itself.
+        step = song(stop) - song(stop - 1)
+        beat = stop + (leave - song(stop)) / step
+        before = max(begin + lap, math.ceil(beat - Fraction(15, 100) / step) + lap)
+        after = min(last - 1, math.floor(beat + Fraction(20, 100) / step))
+        for frame in sorted(range(before, after + 1), key=lambda f: abs(f - stop)):
+            if frame > stop and song(frame - lap) < leave + Fraction(8, 1000):
+                continue
+            if not touched(frame):
+                return frame, []
+    return stop, crossing
+
+
 def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0, end_frame=None, stretch=2.0, most=6, event_id="music", gain_db=0.0, duck_db=None):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
@@ -169,14 +191,24 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     known = meter.get("confidence") in ("clear", "likely") and grid.get("bars")
     count, first = (meter["beats_per_bar"], grid["bars"][0]["beat"]) if known else (None, 0)
     analysis = project["analyses"].get(asset_id, {})
-    words = [(w["start"], w["end"]) for w in analysis.get("words", []) if w.get("start") is not None]
+    timed = [w for w in analysis.get("words", []) if w.get("start") is not None]
+    words = [(w["start"], w["end"]) for w in timed]
     longer = wanted > ending
     warnings = [] if known else ["bars_unknown: the bar lines of this song are uncertain; listen to every join, or run `beats` again with --downbeat-at"]
-    edges = joins(portraits(source, beats, ending + 1), beats, count, first, words, longer) if abs(ending / wanted - 1) > min(stretch, .002) else []
+    mapped = min(ending, grid.get("analyzed_seconds", beats[-1] + beats[-1] - beats[-2]))
+    if mapped + .1 < ending:
+        warnings.append(f"partial_map: joins can only use the first {mapped:g} s. The original ending is at {ending:g} s.")
+    # A full-length fit within the allowed speed costs at most .06 in chain().
+    # Every cut costs at least JOIN (.1), so comparing beats cannot improve that fit.
+    edges = []
+    if most and not 1 - stretch <= ending / wanted <= 1 + stretch:
+        require(ending - beats[-1] <= wanted * (1 + stretch),
+                "The music after the last mapped beat alone exceeds the slot. Use backtime-music to keep the ending.", "unsupported_operation")
+        edges = joins(portraits(source, beats, mapped + 1), beats, count, first, words, longer)
     best = chain(edges, beats, ending, wanted, stretch, most)
     require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
     _, path, length = best
-    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", ending + 1) if path else []
+    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", mapped + 1) if path else []
     told, moves = [], []
     for cost, differs, i, j in path:
         shift, alike = aligned(sound, beats[i], beats[j])
@@ -190,7 +222,11 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         speed = Fraction(1)
     early = wanted - length / float(speed)
 
-    # Pieces on the timeline. The change of piece ends just before the beat, so the beat itself is heard once and whole.
+    # Place the blend just before the beat when possible.
+    vocals = None
+    if timed and path:
+        from fc_captions import WordTimes
+        vocals = WordTimes(timed)
     tick = Fraction(asset["probe"]["time_base"])
     origin = Fraction(asset["probe"]["start_pts"]) * tick
     lap = max(1, round(fps / 30))
@@ -204,6 +240,17 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         else:
             beat = start_frame + (leave - offset) / speed * fps
             stop = math.floor(beat - Fraction(8, 1000) * fps)
+            if vocals:
+                original = stop
+                stop, crossing = vocal_gap(vocals, song, stop, lap, leave, enter, begin, last)
+                if crossing:
+                    told[n]["timed_words"] = crossing
+                    if told[n]["verdict"] == "clean":
+                        told[n]["verdict"] = "listen"
+                    warnings.append(f"vocal_join: the blend at {float(stop / fps):.2f} s crosses timed singing. Listen to both sides before applying, "
+                                    "or keep the phrase whole and change the film length.")
+                elif original != stop:
+                    told[n]["shift_frames"] = stop - original
         event = {"id": event_id if not n else f"{event_id}-{n + 1}", "asset": asset_id, "start": begin, "duration": stop - begin, "bus": "music"}
         at = max(origin, song(begin) + origin)
         event["source_in"] = at // tick

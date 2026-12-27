@@ -1,5 +1,6 @@
 """check-edit: what an editor would send back about a cut that is technically fine."""
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,7 +42,127 @@ GOOD = [{"source_in": n * 500, "duration": d} for n, d in enumerate((40, 65, 30,
 MUSIC = {"audio": [{"id": "m", "asset": "song", "start": 0, "duration": 385, "bus": "music"}]}
 
 
+class Damage(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.file = self.root/'observe/cam/analysis.json'
+        self.file.parent.mkdir(parents=True)
+        self.log = {'source_hash': 'a'*64, 'analyzed_seconds': 10,
+                    'picture_errors': [{'start': 1.5, 'end': 2, 'until': 'keyframe'}]}
+        self.p = project({'duration': 75, 'source_in': 25})
+        self.seq = self.p['sequences'][0]
+        self.p['assets']['spare']['kind'] = 'image'
+
+    def review(self):
+        from fc_craft import picture_damage
+        self.file.write_text(json.dumps(self.log))
+        return picture_damage(self.p, self.seq, self.root, 'observe')
+
+    def test_a_trim_and_nonuniform_speed_move_the_error_into_film_time(self):
+        self.seq['clips'][0]['start'] = 25
+        self.seq['duration'] = 100
+        issue, = self.review()[0]
+        self.assertEqual((issue['timeline_frames'], issue['source_seconds']), ([37, 50], [1.5, 2]))
+        self.seq['clips'][0].update(start=0, duration=100, source_in=0,
+                                   speed_curve=[{'frame': 0, 'speed': {'num': 1, 'den': 2}}, {'frame': 100, 'speed': {'num': 3, 'den': 2}}])
+        issue, = self.review()[0]
+        self.assertEqual(issue['timeline_frames'], [50, 62])
+
+    def test_a_cover_hides_only_the_frames_it_replaces(self):
+        cover = {'asset': 'spare', 'id': 'away', 'rect': [0, 0, 1, 1], 'duration': 5, 'start': 15}
+        self.seq['overlays'] = [cover]
+        self.assertEqual([f['timeline_frames'] for f in self.review()[0]], [[12, 15], [20, 25]])
+        cover.update(start=12, duration=13)
+        self.assertEqual(self.review(), ([], []))
+        cover.update(alpha='straight')
+        self.assertEqual(self.review()[0][0]['timeline_frames'], [12, 25])
+
+    def test_a_freeze_can_hold_one_broken_picture_for_the_whole_shot(self):
+        clip = self.seq['clips'][0]
+        clip.update(source_in=40, freeze=True)
+        self.assertEqual(self.review()[0][0]['timeline_frames'], [0, 75])
+        clip['source_in'] = 50
+        self.assertEqual(self.review(), ([], []))
+
+    def test_incomplete_or_changed_source_reports_are_disclosed(self):
+        self.log['analyzed_seconds'] = 2.0
+        self.assertIn('--max-seconds', self.review()[1][0])
+        self.log['source_hash'] = 'b'*64
+        self.assertEqual(self.review()[0], [])
+        self.assertIn('no matching', self.review()[1][0])
+        self.log['source_hash'] = 'a'*64
+        (self.file.parent/'.reuse.json').write_text(json.dumps({'files': {'analysis.json': '0'*64}}))
+        self.assertIn('no matching', self.review()[1][0])
+
+
+class Intent(unittest.TestCase):
+    def setUp(self):
+        self.p = project({"duration": 250}, words=[{"start": .4, "end": .85}, {"start": 3.65, "end": 4.3}],
+                         overlays=[{"id": "view", "asset": "spare", "start": 100, "duration": 35, "rect": [0, 0, 1, 1]}],
+                         texts=[{"id": "offer", "text": "Look inside", "anchor": {"clip": "c1", "offset": 218}, "duration": 10}])
+        self.p["assets"]["spare"]["sha256"] = "b" * 64
+
+    def test_same_material_different_measured_choices(self):
+        for intent, at, evidence in (("interview", 4, "Dialogue track c1"), ("event", 0, "camera sound"),
+                                     ("tutorial", 4, "view"), ("family", .85, "2.80 s"), ("ad", 8.72, "offer"),
+                                     ("documentary", 4, "spare"), ("music", 5.4, "4.6 s")):
+            with self.subTest(intent=intent):
+                r = check_edit(self.p, "main", intent=intent)
+                self.assertEqual(codes(r), ["text_too_short"])
+                self.assertFalse(r["length_checks"])
+                self.assertEqual(r["review_point"]["at_seconds"], at)
+                self.assertIn(evidence, r["review_point"]["observation"])
+                self.assertTrue(r["review_point"]["try"])
+
+    def test_explicit_format_also_checks_length_and_no_intent_keeps_defaults(self):
+        self.assertIn("slow_opening", codes(check_edit(self.p, "main")))
+        self.assertIn("slow_opening", codes(check_edit(self.p, "main", "short", intent="interview")))
+        with self.assertRaises(FrameCutError):
+            check_edit(self.p, "main", intent="typo")
+
+    def test_independent_recordist_and_a_song_that_leaves_before_the_picture(self):
+        seq = self.p["sequences"][0]
+        seq["clips"][0]["mute"] = True
+        seq["audio"] = [{"id": "mic", "asset": "cam", "start": 25, "duration": 225},
+                        {"id": "song", "asset": "song", "bus": "music", "anchor": {"clip": "c1", "offset": 50}, "duration": 150}]
+        for intent, at, evidence in (("event", 1, "mic"), ("music", 8, "2.0 s before")):
+            point = check_edit(self.p, "main", intent=intent)["review_point"]
+            self.assertEqual(point["at_seconds"], at)
+            self.assertIn(evidence, point["observation"])
+
+    def test_missing_speech_times_and_silent_picture_do_not_invent_a_pause_or_room_tone(self):
+        self.p["analyses"]["cam"]["words"].append({"text": "Lost"})
+        self.assertNotIn("gap", check_edit(self.p, "main", intent="family")["review_point"]["observation"])
+        self.p["sequences"][0]["clips"][0]["mute"] = True
+        for intent in ("family", "event", "documentary", "interview"):
+            r = check_edit(self.p, "main", intent=intent)
+            self.assertIn("no_sound", codes(r))
+            self.assertNotIn("camera sound", r["review_point"]["observation"])
+
+
 class Numbers(unittest.TestCase):
+    def test_a_cutaway_changes_two_pictures_and_keeps_the_live_voice(self):
+        c = {'id': 'detail', 'asset': 'spare', 'source_in': 0, 'start': 25, 'duration': 40, 'rect': [0, 0, 1, 1]}
+        p = project({'duration': 100}, overlays=[c])
+        p['assets']['spare']['sha256'] = 'b'*64
+        r = check_edit(p, 'main')
+        self.assertEqual((r['shot_seconds'], r['cuts_with_sound_running_across']), ([1, 1.6, 1.4], 2))
+        self.assertEqual(r['findings'], [])
+        p['sequences'][0]['clips'][0]['mute'] = True
+        self.assertIn('no_sound', codes(check_edit(p, 'main')))
+        c['alpha'] = 'straight'
+        self.assertEqual(check_edit(p, 'main')['shots'], 1)
+
+    def test_a_hidden_join_and_repetition_are_not_seen(self):
+        p = project({'duration': 50}, {'duration': 50}, overlays=[
+            {'id': 'insert', 'asset': 'spare', 'source_in': 0, 'start': 15, 'duration': 70, 'rect': [0, 0, 1, 1]}])
+        p['assets']['spare']['sha256'] = 'b'*64
+        r = check_edit(p, 'main')
+        self.assertEqual(r['shot_seconds'], [.6, 2.8, .6])
+        self.assertNotIn('repeated_footage', codes(r))
+
     def test_a_varied_cut_has_no_findings(self):
         r = check_edit(project(*GOOD, **MUSIC), "main")
         self.assertEqual((r["status"], r["findings"]), ("no_findings", []))
@@ -141,7 +262,7 @@ class Pictures(unittest.TestCase):
         assert run.returncode == 0, run.stderr
         return json.loads(run.stdout)
 
-    def check(self, name, *clips):
+    def check(self, name, *clips, intent=None):
         path = self.root / "project.json"
         saved = path.read_text()
         p = json.loads(saved)
@@ -154,9 +275,44 @@ class Pictures(unittest.TestCase):
         p["sequences"] = [{"id": "main", "fps": {"num": 25, "den": 1}, "duration": at, "clips": placed}]
         path.write_text(json.dumps(p))
         try:
-            return self.fc("check-edit", "--sequence", "main", "--out", f"{name}.json", "--sheet", f"{name}.jpg"), json.loads((self.root / f"{name}.json").read_text())
+            extra = ["--intent", intent] if intent else []
+            return self.fc("check-edit", "--sequence", "main", "--out", f"{name}.json", "--sheet", f"{name}.jpg", *extra), json.loads((self.root / f"{name}.json").read_text())
         finally:
             path.write_text(saved)
+
+    def test_tutorial_follows_the_largest_shift_in_movement(self):
+        r, full = self.check("lesson", (0.4, 40, {}), (4.4, 60, {}), (9, 35, {}), intent="tutorial")
+        self.assertEqual(r["review_point"], full["review_point"])
+        shift = max((j for j in full["joins"] if j["eye_travel"] is not None), key=lambda j: j["eye_travel"])
+        self.assertEqual(r["review_point"]["at_seconds"], shift["seconds"])
+        self.assertIn(str(shift["motion_after_at"]), r["review_point"]["observation"])
+
+    def test_run_the_skill_review_command_on_an_interview_with_an_insert(self):
+        skill = (ENGINE.parents[1] / "SKILL.md").read_text(encoding="utf-8")
+        command = next(shlex.split(s) for s in skill.split("`") if s.startswith("python3 assets/framecut/framecut.py check-edit "))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project_path = root / command[3]
+            project_path.parent.mkdir()
+            p = json.loads((self.root / "project.json").read_text())
+            shutil.copyfile(self.root / "a.mp4", project_path.parent / "a.mp4")
+            tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+            p["sequences"] = [{"id": "main", "fps": {"num": 25, "den": 1}, "duration": 100,
+                               "clips": [{"asset": "cam", "id": "speaker", "start": 0, "duration": 100}],
+                               "overlays": [{"asset": "cam", "id": "view", "start": 25, "duration": 50,
+                                             "rect": [0, 0, 1, 1], "source_in": tick * 5}]}]
+            project_path.write_text(json.dumps(p))
+            scan = project_path.parent / "analysis/all/cam/analysis.json"
+            scan.parent.mkdir(parents=True)
+            scan.write_text(json.dumps({"source_hash": p["assets"]["cam"]["sha256"], "analyzed_seconds": 12,
+                                        "picture_errors": [{"start": 1.2, "end": 2.9}]}))
+            raw = subprocess.check_output([sys.executable, str(ENGINE.parents[1] / command[1]), *command[2:]], cwd=root)
+            review = json.loads(raw)
+            self.assertEqual(review["intent"], "interview")
+            self.assertEqual(review["review_point"]["at_seconds"], 1)
+            self.assertNotIn("picture_decode_error", codes(review))
+            self.assertTrue((project_path.parent / review["sheets"][0]).is_file())
+            self.assertTrue((project_path.parent / review["path"]).is_file())
 
     def test_joins_are_measured_and_drawn(self):
         r, full = self.check("joins", (0.4, 40, {}), (4.4, 60, {}), (9, 35, {}))
@@ -164,6 +320,24 @@ class Pictures(unittest.TestCase):
         self.assertTrue((self.root / "joins.jpg").stat().st_size > 2000 and r["sheets"] == ["joins.jpg"])
         self.assertGreater(full["joins"][0]["motion_after_at"][0], .6)            # the moving square is on the right
         self.assertNotIn("jump_cut", codes(full))
+
+    def test_a_return_to_the_interview_uses_the_original_frame_after_the_insert(self):
+        from unittest.mock import patch
+        from fc_picture import clip_frame
+        p = json.loads((self.root/'project.json').read_text())
+        tick = p['assets']['cam']['probe']['clock']['den']
+        p['sequences'] = [{'id': 'main', 'fps': {'num': 25, 'den': 1}, 'duration': 150,
+                           'clips': [{'id': 'talk', 'asset': 'cam', 'duration': 150, 'start': 0}],
+                           'overlays': [{'id': 'scene', 'asset': 'cam', 'source_in': 9*tick, 'duration': 50,
+                                         'anchor': {'clip': 'talk', 'offset': 60}, 'rect': [0, 0, 1, 1]}]}]
+        with patch('fc_picture.clip_frame', wraps=clip_frame) as get:
+            r = check_edit(p, 'main', root=self.root, sheet=self.root/'insert.jpg')
+        self.assertEqual([(j['from'], j['to'], j['seconds']) for j in r['joins']], [('talk', 'scene', 2.4), ('scene', 'talk', 4.4)])
+        seen = [(c.args[2]['id'], c.args[5]) for c in get.call_args_list]
+        for edge in [('talk', 59), ('scene', 0), ('scene', 49), ('talk', 110)]:
+            self.assertIn(edge, seen)
+        self.assertNotIn('looks_the_same', codes(r))
+        self.assertEqual(r['sheets'], ['insert.jpg'])
 
     def test_a_jump_inside_one_framing(self):
         _, full = self.check("jump", (4.2, 30, {}), (6.8, 28, {}), (9, 50, {}))

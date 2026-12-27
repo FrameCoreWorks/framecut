@@ -2,6 +2,10 @@
 
 The plugin's own changes are in [plugins/framecut/CHANGELOG.md](plugins/framecut/CHANGELOG.md).
 
+## 2026-12-27
+
+- FrameCut 0.29.0: a first cut that fits the kind of film, pictures over unbroken speech, a song removed from under an old interview, damaged recordings found early, and faster checks and boards.
+
 ## 2026-12-25
 
 - FrameCut 0.28.0: starts for small everyday video edits, a short route for small jobs, a bundled caption font and readable caption sizes.

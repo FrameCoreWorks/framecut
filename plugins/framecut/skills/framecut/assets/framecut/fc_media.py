@@ -15,7 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from fc_core import (FrameCutError, VERSION, plugin_version, atomic_json, confined, file_hash, fingerprint,
-                     identifier, number, require, source_clock)
+                     identifier, number, read_json, require, source_clock)
 
 import fc_shots
 
@@ -41,7 +41,7 @@ def progress_mark(path):
     return tuple(sorted(marks.items())) or None
 
 
-def run(argv, timeout=300, cwd=None, progress=None, stall=None):
+def run(argv, timeout=300, cwd=None, progress=None, stall=None, *, binary=False):
     """No shell or remote protocol inputs; kill the whole owned process group on timeout/cancel.
 
     With `progress` (an FFmpeg -progress file) and `stall` seconds, a child whose progress stops moving is stopped as
@@ -94,17 +94,17 @@ def run(argv, timeout=300, cwd=None, progress=None, stall=None):
         require(stdout.tell() <= 64 * 1024 * 1024 and stderr.tell() <= 64 * 1024 * 1024,
                 "Process evidence exceeds 64 MiB", "resource_limit")
         stdout.seek(0); stderr.seek(0)
-        out, err = stdout.read().decode("utf-8", "replace"), stderr.read().decode("utf-8", "replace")
+        out, err = stdout.read(), stderr.read().decode("utf-8", "replace")
     if proc.returncode:
         raise FrameCutError("render_failed", f"{Path(argv[0]).name} exited {proc.returncode}: {err[-2000:]}")
-    return out, err
+    return (out if binary else out.decode("utf-8", "replace")), err
 
 
-def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS):
+def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS, *, loglevel="warning"):
     fd, progress = tempfile.mkstemp(prefix="framecut-progress-", suffix=".txt")
     os.close(fd)
     try:
-        return run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "warning", "-progress", progress, "-threads", "2",
+        return run(["ffmpeg", "-hide_banner", "-nostdin", "-v", loglevel, "-progress", progress, "-threads", "2",
                     "-filter_threads", "1", "-filter_complex_threads", "1", *args], timeout, cwd, progress, stall)
     finally:
         Path(progress).unlink(missing_ok=True)
@@ -211,17 +211,57 @@ def capabilities():
     return result
 
 
-def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8):
+def analysis_tools():
+    """One tool identity per batch, including FFmpeg build options and the local measurement code."""
+    import fc_camera
+    import fc_core
+    pillow = None
+    if fc_shots.available():
+        import PIL
+        pillow = PIL.__version__
+    return fingerprint([sys.version, pillow, *(run([tool, "-version"], 10)[0] for tool in ("ffmpeg", "ffprobe")),
+                        *(file_hash(path) for path in (__file__, fc_shots.__file__, fc_camera.__file__, fc_core.__file__))])
+
+
+def inspection_key(asset, max_seconds, thumbnails, tools):
+    from fc_camera import camera_of
+    probe = asset["probe"]
+    return fingerprint([tools, asset["sha256"], asset["kind"], probe, camera_of(asset),
+                        min(probe["duration"], max_seconds), thumbnails if asset["kind"] == "video" else None])
+
+
+def inspection_proof(folder, key, data):
+    files = {row["file"]: row["sha256"] for row in data.get("sheets", []) + data["thumbnails"]}
+    files["analysis.json"] = file_hash(folder / "analysis.json")
+    if data.get("decoded_pts_file"):
+        files[data["decoded_pts_file"]] = file_hash(folder / data["decoded_pts_file"])
+    return {"files": files, "proof": fingerprint([key, files])}
+
+
+def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8, reuse_key=None):
     """Shot list with measured cards, labelled contact sheets, pauses and thumbnails; never a semantic judgment."""
     source = confined(root, asset["path"], True)
     require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     final = Path(out_dir)
+    if reuse_key and final.is_dir():
+        message = f"Analysis of {final.name} is incomplete or has different inputs. Use a new --out folder."
+        path = confined(final, ".reuse.json")
+        require(path.is_file(), message)
+        receipt = read_json(path)
+        files = receipt.get("files") if isinstance(receipt, dict) else None
+        require(isinstance(files, dict) and "analysis.json" in files and receipt.get("proof") == fingerprint([reuse_key, files]), message)
+        for name, digest in files.items():
+            saved = confined(final, name)
+            require(saved.is_file() and file_hash(saved) == digest, f"{name} is missing or changed. Use a new --out folder.")
+        return read_json(final / "analysis.json")
     require(not final.exists(), f"Analysis directory already exists: {final.name}")
     final.parent.mkdir(parents=True, exist_ok=True)
     # Built beside the target and renamed at the end, so a failure leaves nothing that blocks a retry.
     folder = Path(tempfile.mkdtemp(prefix=".framecut-analysis-", dir=final.parent))
     try:
         result = _inspect(root, source, asset, folder, max_seconds, thumbnails)
+        key = reuse_key or inspection_key(asset, max_seconds, thumbnails, analysis_tools())
+        atomic_json(folder / ".reuse.json", inspection_proof(folder, key, result))
         os.rename(folder, final)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
@@ -248,20 +288,30 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
         if asset["kind"] == "video" and fc_shots.available():
             listed, times = fc_shots.shot_list(source, asset["probe"], length, folder, run)
             result.update(listed, scenes=[c["end"] for c in listed["changes"]])
-            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg, onto)
+            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg, onto,
+                                                               batch=not result["picture_errors"] and not camera_of(asset))
             if omitted:
                 result["limitations"].append(f"The contact sheets leave out the last {omitted} shots; analyze a shorter stretch to see them.")
         elif asset["kind"] == "video":
-            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-threads", "2", "-i", str(source),
+            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "level+info", "-threads", "2", "-i", str(source),
                           "-t", str(length), "-an", "-vf", "setpts=PTS-STARTPTS,select='gt(scene,0.3)',showinfo", "-f", "null", "-"], max(60, int(length * 3)))
             result["scenes"] = [float(x) for x in re.findall(r"pts_time:([\d.]+)", log)]
+            result["picture_errors"] = fc_shots.picture_errors(source, asset["probe"], length, run) if "[error]" in log else []
             result["limitations"].append("Pillow is missing, so there is no shot list or contact sheet and only strong hard cuts are listed in scenes; install Pillow and analyze again.")
+        if result.get("picture_errors"):
+            result["limitations"].insert(0, "Picture decode errors. Inspect before and after each estimated interval, including the next keyframe. "
+                                         "A detected cut or effect there may be damage. Cover bad pictures with a cutaway and check the sound separately.")
+        samples = []
+        filters = ",".join([*onto((640, -2)), "format=rgb24"])
         for i in range(1 if asset["kind"] == "image" else thumbnails):
             # The last picture of a short clip can end before the nominal grid point, so stay inside the clip.
             t = 0 if asset["kind"] == "image" else min(max(0, (i + 0.5) * length / thumbnails), max(0, length - 0.15))
-            name = f"frame-{i:03d}.jpg"
-            ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", ",".join([*onto((640, -2)), "format=rgb24"]), str(folder / name)], 45)
-            result["thumbnails"].append({"file": name, "source_seconds": t, "sha256": file_hash(folder / name)})
+            samples.append((t, filters, folder / f"frame-{i:03d}.jpg"))
+        ready = not result.get("picture_errors") and not camera_of(asset) and fc_shots.batch_stills(source, asset["probe"], samples, ffmpeg)
+        for t, filters, path in samples:
+            if not ready:
+                ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", filters, str(path)], 45)
+            result["thumbnails"].append({"file": path.name, "source_seconds": t, "sha256": file_hash(path)})
         # The picture times the file itself carries, up to the analyzed end: read from its packets, so nothing is decoded again.
         listed = run(["ffprobe", "-v", "error", "-read_intervals", f"%+{length}", "-select_streams", "v:0",
                       "-show_entries", "packet=pts,flags", "-of", "csv=p=0", str(source)], max(60, int(length * 2)))[0]
@@ -271,6 +321,8 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
         result["decoded_pts_file"] = "source-pts.json"
     result["silence_gate"] = None
     if asset["probe"].get("has_audio"):
+        if sum(s.get("codec_type") == "audio" for s in asset["probe"].get("streams", [])) > 1:
+            result["audio_index"] = asset["probe"]["audio_index"]
         levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run, source_clock(asset)[1])
         result["silences"], result["silence_gate"] = fc_shots.pauses(levels, length)
         for shot in result.get("shots", []):
@@ -347,36 +399,45 @@ def fit_recogniser_words(source, asset, data, *, decoded=False):
     return data
 
 
-def speech_wav(source, asset, wav, timeout):
-    """Give recognition and alignment the same samples, with zero at the first picture."""
+def speech_wav(root, asset, wav, timeout):
+    """Give recognition and alignment the sound selected for the edit, with zero at the first picture."""
     from fc_audio import audio_window
+    from fc_voice import sound_of
+    source = confined(root, asset["path"], True)
+    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
+    sound, index, filters = sound_of(root, asset)
+    if asset.get("voice"):
+        require(file_hash(sound) == asset["voice"]["sha256"], "The cleaned voice changed", "stale_source")
     p = asset["probe"]
-    clock = []
     if "duration" in p:
-        clock = ["-af", ",".join(audio_window(source_clock(asset)[1], Fraction(str(p["duration"])), 16000))]
-    ffmpeg(["-copyts", "-i", str(source), "-map", f"0:{p['audio_index']}", "-vn", *clock,
+        filters += audio_window(source_clock(asset)[1], Fraction(str(p["duration"])), 16000)
+    clock = ["-af", ",".join(filters)] if filters else []
+    ffmpeg(["-copyts", "-i", str(sound), "-map", f"0:{index}", "-vn", *clock,
             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
 
 
-def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False):
+def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False, *, words_only=False, cache_project=None):
     require(asset["probe"].get("has_audio"), "Source has no speech/audio stream")
     require(re.fullmatch(r"[a-z]{2,3}|auto", language), "Invalid language code")
     model = Path(model).resolve()
     require(model.is_file(), "ASR model unavailable; no model is downloaded automatically", "model_unavailable")
     language_warning = model_language_check(model, language)
-    source = confined(root, asset["path"], True)
-    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     with tempfile.TemporaryDirectory(prefix="framecut-asr-") as tmp:
         wav = Path(tmp) / "audio.wav"
-        speech_wav(source, asset, wav, timeout)
+        speech_wav(root, asset, wav, timeout)
         # Fixed worker, not a user-authored Python expression. Explicit runtime can be an isolated environment.
-        out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, "words" if word_times else "segments"], timeout)
+        mode = "words-only" if words_only else "words" if word_times else "segments"
+        cache = [str(confined(root, f".framecut/{identifier(cache_project)}/cache/asr"))] if cache_project else []
+        out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, mode, *cache], timeout)
         data = json.loads(out.strip().splitlines()[-1])
         data = fit_recogniser_words(wav, asset, data, decoded=True)
     data.update(model_hash=file_hash(model), source_hash=asset["sha256"])
     result = transcript_import(asset, data)
+    if asset.get("voice"):
+        result["voice_hash"] = asset["voice"]["sha256"]
     if language_warning:
         result["warnings"].append(language_warning)
+    if language_warning or asset.get("voice"):
         result["fingerprint"] = fingerprint({k: v for k, v in result.items() if k != "fingerprint"})
     return result
 
@@ -402,11 +463,9 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
     weights = _weights(model) if model.is_dir() else None
     require(weights and (model / "config.json").is_file(), "Alignment model folder unavailable (config.json and model weights); "
             "no model is downloaded automatically", "model_unavailable")
-    source = confined(root, asset["path"], True)
-    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     with tempfile.TemporaryDirectory(prefix="framecut-align-") as tmp:
         wav, rough, out = Path(tmp) / "audio.wav", Path(tmp) / "words.json", Path(tmp) / "aligned.json"
-        speech_wav(source, asset, wav, timeout)
+        speech_wav(root, asset, wav, timeout)
         rough.write_text(json.dumps([{"text": words[i]["text"], "start": words[i]["start"], "end": words[i]["end"]} for i in timed],
                                     ensure_ascii=False), encoding="utf-8")
         run([str(Path(python).absolute()), str(Path(__file__).resolve().parent / "ctc_align.py"), str(wav), str(rough),
@@ -424,23 +483,74 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
             updated[i].update(start=w["start"], end=w["end"])
             kept.append(updated[i]["id"])
     return {"words": updated, "report": {"engine": "ctc-align", "model": model.name, "model_hash": file_hash(weights),
+                                         **({"voice_hash": asset["voice"]["sha256"]} if asset.get("voice") else {}),
                                          "words": len(timed), "aligned": len(timed) - len(kept), "kept_recogniser_times": kept}}
 
+def recognise(model, wav, mode):
+    """Delivery checks need only words. An editable transcript also needs the original sentence pass."""
+    segments = [] if mode == "words-only" else model.transcribe(wav)
+    words = []
+    if mode in ("words", "words-only"):
+        pieces = model.transcribe(wav, token_timestamps=True, max_len=1, split_on_word=True)
+        # A token with no duration can still be a whole word. Keep it in order for fit_to_sound.
+        words = [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()}
+                 for s in pieces if s.text.strip() and (s.t1 > s.t0 or any(c.isalnum() for c in s.text))]
+    return segments, words
+
+
+def recognition_key(wav, model, language, mode):
+    """Identify the recogniser in the selected Python environment. Skip reuse for unidentifiable builds."""
+    import platform
+    from importlib.metadata import distribution
+    try:
+        import _pywhispercpp
+        import numpy
+        import pywhispercpp.model
+        package = distribution("pywhispercpp")
+        files = {str(p): Path(p.locate()).resolve() for p in package.files or ()
+                 if not p.is_absolute() and ".." not in p.parts and (p.suffix in (".py", ".pyd", ".dll", ".dylib") or ".so" in p.suffixes)}
+        if not {Path(m.__file__).resolve() for m in (pywhispercpp.model, _pywhispercpp)} <= set(files.values()):
+            return None
+        runtime = [sys.version, sys.platform, platform.machine(), numpy.__version__, package.version,
+                   {name: file_hash(path) for name, path in files.items()}]
+    except (ImportError, OSError):
+        return None
+    return fingerprint([runtime, file_hash(__file__), file_hash(wav), file_hash(model), language, mode])
+
+
+def draft(wav, weights, language, mode, cache=None):
+    """Reuse raw recognition only. Fit to this source and compare with this edit on every call."""
+    from pywhispercpp.model import Model
+    key = recognition_key(wav, weights, language, mode) if cache else None
+    if key:
+        path = confined(cache, key + ".json")
+        if path.is_file():
+            try:
+                saved = read_json(path)
+                if isinstance(saved, dict) and isinstance(saved.get("draft"), dict) and saved.get("proof") == fingerprint([key, saved["draft"]]):
+                    return saved["draft"]
+            except (FrameCutError, OSError, ValueError):
+                pass  # A partial cache is disposable.
+    model = Model(weights, context_params={"use_gpu": False}, language=language, n_threads=2,
+                  print_progress=False, print_realtime=False, print_timestamps=False)
+    segments, words = recognise(model, wav, mode)
+    data = {"engine": "pywhispercpp", "timing": "asr_word" if words else "segment", "language": language, "words": words,
+            "segments": [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()} for s in segments],
+            "limitations": ["Draft ASR: review words/names/meaning. Token word timestamps are estimates, not forced alignment or diarization; inspect boundaries before kinetic delivery."]}
+    if key:
+        if key != recognition_key(wav, weights, language, mode):
+            raise SystemExit("The recording, model or recogniser changed during transcription. Run it again.")
+        try:
+            atomic_json(path, {"proof": fingerprint([key, data]), "draft": data}, overwrite=True)
+        except (FrameCutError, OSError):
+            pass  # A read-only cache or a very long draft must not prevent transcription.
+    return data
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 6 or sys.argv[1] != "asr-worker":
+    if len(sys.argv) not in (6, 7) or sys.argv[1] != "asr-worker":
         raise SystemExit("Use framecut.py; this module only exposes a fixed ASR worker.")
     try:
-        from pywhispercpp.model import Model
-        model = Model(sys.argv[3], context_params={"use_gpu": False}, language=sys.argv[4], n_threads=2,
-                      print_progress=False, print_realtime=False, print_timestamps=False)
-        segments = model.transcribe(sys.argv[2])
-        words = []
-        if sys.argv[5] == "words":
-            word_segments = model.transcribe(sys.argv[2], token_timestamps=True, max_len=1, split_on_word=True)
-            words = [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()}
-                     for s in word_segments if s.text.strip() and s.t1 > s.t0]
-        print(json.dumps({"engine": "pywhispercpp", "timing": "asr_word" if words else "segment", "language": sys.argv[4], "words": words,
-                          "segments": [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()} for s in segments],
-                          "limitations": ["Draft ASR: review words/names/meaning. Token word timestamps are estimates, not forced alignment or diarization; inspect boundaries before kinetic delivery."]}, ensure_ascii=False))
+        print(json.dumps(draft(*sys.argv[2:]), ensure_ascii=False))
     except ImportError:
         raise SystemExit("PyWhisperCpp is absent in the selected Python runtime; use the existing runtime inventory.")

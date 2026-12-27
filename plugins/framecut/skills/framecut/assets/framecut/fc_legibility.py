@@ -14,6 +14,7 @@ OUTLINED = .2           # a letter with its own outline or two tones carries its
 BINS = 32
 CELLS = 48              # the picture's height in grid cells: pieces of ink closer than a cell are read as one piece
 MOST_FRAMES = 80
+PICTURE_BYTES = 96 * 1024 ** 2   # target for the finished pictures, backgrounds and layer masks waiting for face detection
 WRITTEN = 'captions and titles'
 ON_FACE = .03           # share of a face, brows to lip, that writing may touch before the face is called covered
 CHECKED_FACE = .06      # a face shorter than this share of the picture carries no expression to protect
@@ -38,6 +39,28 @@ def _alike(first, second):
                 apart[abs(a - b)] += m * n
     near = math.log(WANTED) / math.log(21) * BINS
     return sum(n for step, n in enumerate(apart) if step < near) / whole, apart
+
+
+def _tones(picture, mask):
+    counts = picture.histogram(mask)
+    return [sum(counts[i:i + 256 // BINS]) for i in range(0, 256, 256 // BINS)]
+
+
+def _across_edge(tone, ink, part, reach):
+    """A dark outline can fall in the next cell. Follow only connected ink across the edge."""
+    from PIL import Image, ImageChops, ImageFilter
+    x, y, r, b = part
+    area = (x - reach, y - reach, r + reach, b + reach)
+    nearby, shades = ink.crop(area), tone.crop(area)
+    possible = _tones(shades, nearby)
+    if _alike(possible, possible)[0] == 1:
+        return False
+    joined = Image.new('L', nearby.size)
+    joined.paste(ink.crop(part), (reach, reach))
+    for _ in range(reach):
+        joined = ImageChops.darker(nearby, joined.filter(ImageFilter.MaxFilter(3)))
+    drawn = _tones(shades, joined)
+    return 1 - _alike(drawn, drawn)[0] >= OUTLINED
 
 
 def weak_places(picture, alpha, covered=None):
@@ -66,14 +89,13 @@ def weak_places(picture, alpha, covered=None):
         for x in range(0, tone.width, cell):
             part = (x, y, min(tone.width, x + cell), min(tone.height, y + cell))
             here = tone.crop(part)
-            drawn, around_it = [[sum(counts[i:i + 256 // BINS]) for i in range(0, 256, 256 // BINS)]
-                                for counts in (here.histogram(mask.crop(part)) for mask in (ink, beside))]
+            drawn, around_it = (_tones(here, mask.crop(part)) for mask in (ink, beside))
             size = sum(drawn)
             if size < cell * cell * .02 or not sum(around_it):
                 continue                                     # a few stray pixels, or the inside of a large shape
             measured += 1
             share, apart = _alike(drawn, around_it)
-            if share > LOST_SHARE and 1 - _alike(drawn, drawn)[0] < OUTLINED:
+            if share > LOST_SHARE and 1 - _alike(drawn, drawn)[0] < OUTLINED and not _across_edge(tone, ink, part, reach):
                 weak[x // cell, y // cell] = (size, share, [n * size / sum(apart) for n in apart])
     found = []
     while weak:
@@ -100,9 +122,16 @@ def moments(seq, plan):
     marks = {0, seq['duration']}
     for clip in seq['clips']:
         marks |= {clip['start'], clip['start'] + clip.get('transition', 0), clip['start'] + clip['duration']}
-    written = [(event_start(e, seq), e['duration']) for e in seq.get('overlays', []) + seq.get('texts', [])]
-    written += [(g[0]['start'], g[-1]['end'] - g[0]['start']) for g in plan['captions']['groups']]
-    for start, duration in written:
+    written = [(event_start(e, seq), e['duration']) for e in seq.get('texts', [])]
+    if seq.get('captions', {}).get('enabled') and plan['deliverable'].get('captions', True):
+        from fc_captions import cue_end
+        written += [(g[0]['start'], cue_end(g) - g[0]['start']) for g in plan['captions']['groups']]
+    backgrounds = []
+    for overlay in seq.get('overlays', []):
+        # Opaque inserts change the picture under the letters. Only straight alpha provides a mask to measure.
+        spans = written if overlay.get('alpha') == 'straight' else backgrounds
+        spans.append((event_start(overlay, seq), overlay['duration']))
+    for start, duration in written + backgrounds:
         # The quarter points catch a picture that moves under a title standing still.
         marks |= {start, start + duration // 4, start + 3 * duration // 4, start + duration}
     marks = sorted(m for m in marks if 0 <= m <= seq['duration'])
@@ -111,26 +140,15 @@ def moments(seq, plan):
 
 
 def look(project, root, plan, frame, timeout):
-    """The finished frame and the opacity of every layer written on it, by layer ID."""
+    """The finished frame, the opacity of each written layer, and the picture without writing for face detection."""
     from PIL import Image, ImageChops
-    from fc_picture import clip_frame
-    from fc_board import composed_frame
-    seq, d = plan['sequence'], plan['deliverable']
-    layers = {}
-    for event in seq.get('overlays', []):
-        start = event_start(event, seq)
-        if event.get('alpha') != 'straight' or not start <= frame < start + event['duration']:
-            continue
-        size = {'width': max(2, round(d['width'] * event['rect'][2] / 2) * 2), 'height': max(2, round(d['height'] * event['rect'][3] / 2) * 2)}
-        layer = clip_frame(root, project['assets'][event['asset']], event, {**d, **size}, ratio(seq['fps']), frame - start, timeout, True)
-        whole = Image.new('L', (d['width'], d['height']))
-        whole.paste(layer.getchannel('A'), (round(d['width'] * event['rect'][0]), round(d['height'] * event['rect'][1])))
-        layers[event['id']] = whole
+    from fc_board import add_writing, picture_layers
+    picture, layers, bare = picture_layers(project, root, plan, frame, timeout, measure=True)
     if ass_events(plan['ass']):
-        on = [composed_frame(project, root, {**plan, 'sequence': {**seq, 'clips': [], 'overlays': [], 'background': c}}, frame, timeout).getchannel('G')
-              for c in ('#000000', '#FFFFFF')]
-        layers[WRITTEN] = ImageChops.invert(ImageChops.subtract(on[1], on[0]))
-    return composed_frame(project, root, plan, frame, timeout), layers
+        tests = [picture, Image.new('RGB', picture.size, 'black'), Image.new('RGB', picture.size, 'white')]
+        picture, black, white = add_writing(root, plan, frame, timeout, tests)
+        layers[WRITTEN] = ImageChops.invert(ImageChops.subtract(white.getchannel('G'), black.getchannel('G')))
+    return picture, layers, bare
 
 
 def on_faces(alpha, faces):
@@ -150,7 +168,6 @@ def on_faces(alpha, faces):
 
 
 def check_legibility(project, root, deliverable, sheet=None, timeout=600, python=None):
-    from fc_board import composed_frame
     from fc_core import FrameCutError
     from fc_faces import find_faces
     from PIL import ImageChops
@@ -160,10 +177,16 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
     fps = ratio(seq['fps'])
     frames, skipped = moments(seq, plan)
     require(frames, 'Nothing is written on this picture: no captions, titles or transparent overlays')
-    seen, cells = [], 0
+    seen, cells, limitations, covered = [], 0, [], []
+
+    def sample(picture, box):
+        if sheet:
+            view = picture.crop(around(box, picture.size))
+            view.thumbnail((640, 360))
+            return view
 
     def one(frame):
-        picture, layers = look(project, root, plan, frame, timeout)
+        picture, layers, bare = look(project, root, plan, frame, timeout)
         result, count = [], 0
         for name, alpha in layers.items():
             above = list(layers.values())[list(layers).index(name) + 1:]
@@ -173,24 +196,38 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
                 covered = ImageChops.lighter(covered, other) if covered else other
             places, cells = weak_places(picture, alpha, covered)
             count += cells
-            result += [(frame, name, place, picture.crop(around(place['box'], picture.size))) for place in places]
-        bare = composed_frame(project, root, {**plan, 'ass': '', 'sequence': {**seq, 'overlays': [e for e in seq.get('overlays', []) if e.get('alpha') != 'straight']}}, frame, timeout)
+            result += [(frame, name, place, sample(picture, place['box'])) for place in places]
         return result, count, (frame, picture, layers, bare)
 
-    with ThreadPoolExecutor(3) as pool:
-        composed = []
-        for found, count, parts in pool.map(one, frames):
-            seen, cells = seen + found, cells + count
-            composed.append(parts)
-    findings, views, limitations, covered = [], [], [], []
-    try:
-        for (frame, picture, layers, _), faces in zip(composed, find_faces([c[3] for c in composed], python, timeout)):
+    def check_faces(composed):
+        if limitations:
+            return
+        try:
+            detected = find_faces([c[3] for c in composed], python, timeout)
+        except FrameCutError as error:
+            if error.code != 'missing_capability':
+                raise
+            limitations.append(f'Whether writing covers a face was not checked. {error}')
+            return
+        for (frame, picture, layers, _), faces in zip(composed, detected):
             for name, alpha in layers.items():
-                covered += [(frame, name, *place, picture) for place in on_faces(alpha, faces)]
-    except FrameCutError as error:
-        if error.code != 'missing_capability':
-            raise
-        limitations.append(f'Whether writing covers a face was not checked. {error}')
+                for box, share in on_faces(alpha, faces):
+                    covered.append((frame, name, box, share, sample(picture, box)))
+
+    # Pillow stores RGB in four bytes per pixel. Limit the submitted work too, since pool.map can queue all results.
+    transparent = [(event_start(e, seq), e['duration']) for e in seq.get('overlays', []) if e.get('alpha') == 'straight']
+    masks = int(ass_events(plan['ass'])) + max(sum(start <= f < start + duration for start, duration in transparent) for f in frames)
+    batch = max(1, PICTURE_BYTES // (d['width'] * d['height'] * (8 + masks)))
+    with ThreadPoolExecutor(min(3, batch)) as pool:
+        for start in range(0, len(frames), batch):
+            composed = []
+            for found, count, parts in pool.map(one, frames[start:start + batch]):
+                seen.extend(found)
+                cells += count
+                composed.append(parts)
+            check_faces(composed)
+            del parts, composed
+    findings, views = [], []
     for frame, name, piece, view in seen:
         box = [round(v / s, 3) for v, s in zip(piece['box'], (d['width'], d['height']) * 2)]
         same = next((f for f in findings if f['layer'] == name and near(f['box'], box)), None)
@@ -204,7 +241,7 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
             continue
         findings.append({'layer': name, 'at_seconds': [at], 'box': box, 'contrast': piece['contrast'], 'share_lost': piece['lost']})
         views.append((at, name, piece, view))
-    for frame, name, box, share, picture in covered:
+    for frame, name, box, share, crop in covered:
         at = round(float(frame / fps), 2)
         same = next((f for f in findings if f.get('covers') and f['layer'] == name), None)
         if same:
@@ -214,7 +251,7 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
             same['share_covered'] = share
         else:
             findings.append({'layer': name, 'at_seconds': [at], 'covers': 'a face', 'share_covered': share, 'box': [round(v / s, 3) for v, s in zip(box, (d['width'], d['height']) * 2)]})
-        view = (at, name, {'covers': 'a face'}, picture.crop(around(box, picture.size)))
+        view = (at, name, {'covers': 'a face'}, crop)
         if same:
             views[findings.index(same)] = view
         else:

@@ -96,6 +96,30 @@ class MasterTest(unittest.TestCase):
         self.assertIn('master.mov', listed)
         self.assertIn('stems/music.wav', listed)
 
+    def test_a_cached_mix_cannot_lose_the_gain_used_by_the_stems(self):
+        import fc_render
+        original = json.loads((self.out / 'receipt.json').read_text())
+        cache = fc_render.Cache(self.root, 'film', original['environment'], 120)
+
+        def mix():
+            loudness = {}
+            path = fc_render.soundtrack(self.root, self.project, self.project['sequences'][0], self.project['deliverables'][0],
+                                        cache, loudness=loudness)
+            self.assertEqual(loudness['gain_db'], original['master']['gain_db'])
+            return path.with_suffix('.json')
+
+        receipt = mix()
+        self.assertEqual(cache.hits, ['mix'])
+        for missing in (False, True):
+            saved = json.loads(receipt.read_text())
+            if missing:
+                del saved['details']
+            else:
+                saved['details']['gain_db'] += 10
+            receipt.write_text(json.dumps(saved))
+            mix()
+        self.assertEqual(cache.built, ['mix', 'mix'])
+
     def test_a_master_needs_the_same_permission_as_a_final(self):
         project = {**self.project, 'authorization': None}
         with self.assertRaises(FrameCutError) as caught:

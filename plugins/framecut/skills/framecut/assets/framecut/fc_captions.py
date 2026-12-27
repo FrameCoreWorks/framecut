@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import math
 import re
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ from fractions import Fraction
 from itertools import accumulate
 from pathlib import Path
 
-from fc_time import timeline_offset, parameters
+from fc_time import timeline_offset, parameters, visible_spans
 from fc_core import event_start, fingerprint, ratio, require, round_boundary, span_seconds
 
 
@@ -59,6 +60,28 @@ class WordTimes:
         return [(self.units[i], self.spans[i]) for i in sorted([*self.untimed, *self.order[low:high]])]
 
 
+def one_frame(words, index, begin, end):
+    """Reserve one overlapping display frame. Move a touching edge by at most one frame and never erase a neighbour."""
+    word = words[index]
+    before = words[index - 1] if index else None
+    after = words[index + 1] if index + 1 < len(words) else None
+    boundary = word["start"]
+    for overlap, frame in sorted(((boundary - begin, boundary - 1), (end - boundary, boundary)), reverse=True):
+        if overlap <= 0:
+            continue
+        if before and (before["source_end"] > word["source_start"] or before["start"] >= frame or before["end"] > frame + 1):
+            continue
+        if after and (after["source_start"] < word["source_end"] or after["end"] <= frame + 1 or after["start"] < frame):
+            continue
+        if before:
+            before["end"] = min(before["end"], frame)
+        if after:
+            after["start"] = max(after["start"], frame + 1)
+        word.update(start=frame, end=frame + 1)
+        return True
+    return False
+
+
 def project_captions(project, seq):
     fps = ratio(seq["fps"])
     style = seq.get("captions", {})
@@ -80,7 +103,7 @@ def project_captions(project, seq):
         epsilon = Fraction(project["assets"][clip["asset"]]["probe"]["time_base"]) / 2
         timeline_start = event_start(clip, seq)
         end = source_in + length
-        speed = ratio(clip.get("speed", {"num": 1, "den": 1}))
+        placed, short = [], {}
         if clip["asset"] not in times:
             times[clip["asset"]] = WordTimes(units)
         for word, span in times[clip["asset"]].near(source_in, end):
@@ -88,7 +111,7 @@ def project_captions(project, seq):
                 warnings.append({"code": "unknown_timing", "word": word["id"], "clip": clip["id"]})
                 continue
             a, b = span
-            if b <= source_in + epsilon or a >= end - epsilon:
+            if b <= source_in or a >= end or (a < source_in and b <= source_in + epsilon) or (b > end and a >= end - epsilon):
                 continue
             clipped = a < source_in - epsilon or b > end + epsilon
             if clipped:
@@ -96,17 +119,25 @@ def project_captions(project, seq):
                 # A sentence cannot be attributed to a smaller source interval; request an aligned correction.
                 if kind == "segment":
                     continue
-            start = timeline_start + round_boundary(timeline_offset(clip, max(a, source_in) - source_in, fps))
-            finish = timeline_start + round_boundary(timeline_offset(clip, min(b, end) - source_in, fps))
+            begin = timeline_offset(clip, max(a, source_in) - source_in, fps)
+            stop = timeline_offset(clip, min(b, end) - source_in, fps)
+            start = timeline_start + round_boundary(begin)
+            finish = timeline_start + round_boundary(stop)
             if finish <= start:
-                warnings.append({"code": "subframe_word", "word": word["id"], "clip": clip["id"]})
-                continue
+                if kind != "word" or a < source_in or b > end or stop <= begin or style.get("mode") == "kinetic":
+                    warnings.append({"code": "subframe_word", "word": word["id"], "clip": clip["id"]})
+                    continue
+                short[len(placed)] = (timeline_start + begin, timeline_start + stop)
             correction_key = f"{clip['asset']}:{word['id']}"
-            result.append({"id": f"{clip['id']}:{word['id']}", "source_id": word["id"], "asset": clip["asset"], "clip": clip["id"],
+            placed.append({"id": f"{clip['id']}:{word['id']}", "source_id": word["id"], "asset": clip["asset"], "clip": clip["id"],
                            "start": start, "end": finish, "source_start": word["start"], "source_end": word["end"],
                            "text": style.get("corrections", {}).get(correction_key, word["text"]), "kind": kind,
                            "verbatim": word["verbatim"] if "verbatim" in word else word["text"], "timing": analysis.get("timing", "unknown"),
                            **({"speaker": word["speaker"]} if word.get("speaker") else {})})
+        for i, (begin, stop) in short.items():
+            code = "word_one_frame" if one_frame(placed, i, begin, stop) else "subframe_word"
+            warnings.append({"code": code, "word": placed[i]["source_id"], "clip": clip["id"]})
+        result.extend(w for w in placed if w["end"] > w["start"])
     result.sort(key=lambda w: (w["start"], w["end"], w["id"]))
     if style.get("mode") == "kinetic" and any(w["kind"] != "word" for w in result):
         warnings.append({"code": "kinetic_requires_word_timing", "message": "Keep sentence mode or supply checked word timing; no fabricated word alignment."})
@@ -117,12 +148,19 @@ def project_captions(project, seq):
     heard = lambda x: {"word": x["text"], "start": x["start"] / seconds, "end": x["end"] / seconds}
     too_long = lambda group, incoming: (len(group) >= style.get("max_words", 6) or len(" ".join(x["text"] for x in group) + " " + incoming["text"]) > 70)
     # A pause or a filler cut out of one speaker's sentence leaves two clips but one sentence for the viewer.
-    same_sentence = lambda a, b: (a["asset"] == b["asset"] and 0 <= b["source_start"] - a["source_end"] <= 20 and not ends_sentence(a["text"])
-                                  and a.get("speaker") == b.get("speaker"))
+    def new_cue(a, b):
+        if a["kind"] == "segment" or b["kind"] == "segment" or a.get("speaker") != b.get("speaker") or ends_sentence(a["text"]):
+            return True
+        if a["clip"] != b["clip"] and (a["asset"] != b["asset"] or not 0 <= b["source_start"] - a["source_end"] <= 20):
+            return True
+        # Keep a trailing word with its sentence when even the hesitation
+        # plus that word would be too short to read as a separate subtitle.
+        if style.get("mode") != "kinetic" and ends_sentence(b["text"]) and b["end"] - a["end"] < fps * owner.SUBTITLE_MIN_S:
+            return False
+        return b["start"] - a["end"] > fps / 2
+
     for w in result:
-        # A new clip, a segment, a pause or a finished sentence always starts a new cue.
-        if current and ((w["clip"] != current[-1]["clip"] and not same_sentence(current[-1], w)) or w["kind"] == "segment" or current[-1]["kind"] == "segment"
-                        or w["start"] - current[-1]["end"] > fps / 2 or (len(current) >= 2 and ends_sentence(current[-1]["text"]))):
+        if current and new_cue(current[-1], w):
             groups.append(current); current = []
         # Too long: end the cue at a natural break (punctuation, clause start, pause), never after a one-letter word.
         while current and too_long(current, w):
@@ -131,8 +169,39 @@ def project_captions(project, seq):
         current.append(w)
     if current:
         groups.append(current)
+    if groups and style.get("mode") != "kinetic":
+        _reading_time(groups, seq, fps, language)
     return {"project_revision": project["revision"], "sequence": seq["id"], "fps": seq["fps"], "words": result,
             "groups": groups, "language": language, "warnings": warnings, "source_mapping_hash": fingerprint(result)}
+
+
+def cue_end(group):
+    """The caption can outlast the spoken word. Its source and film word times stay intact."""
+    return group[-1].get("display_end", group[-1]["end"])
+
+
+def _reading_time(groups, seq, fps, language):
+    """Use up to half a second of spare picture for a short automatically timed sentence cue."""
+    owner = caption_owner()
+    rules = owner.limits("social", language, "adult")
+    edges = sorted({edge for start, end, _ in visible_spans(seq) for edge in (start, end)}
+                   | {event_start(t, seq) for t in seq.get("texts", []) if t.get("position") == "bottom"})
+    for i, group in enumerate(groups):
+        last = group[-1]
+        if last["kind"] != "word" or last["timing"] not in ("asr_word", "aligned"):
+            continue
+        start, end = group[0]["start"], last["end"]
+        text = " ".join(w["text"] for w in group)
+        wanted = owner.wanted_seconds(text, rules) if rules["max_cps"] else rules["min_seconds"]
+        until = min(start + math.ceil(float(fps) * min(wanted, rules["max_seconds"])),
+                    end + round_boundary(fps / 2), seq["duration"])
+        if i + 1 < len(groups):
+            until = min(until, groups[i + 1][0]["start"] - owner.MIN_GAP_FRAMES)
+        edge = bisect_left(edges, end)
+        if edge < len(edges) and edges[edge] < seq["duration"]:
+            until = min(until, edges[edge] - owner.MIN_GAP_FRAMES)
+        if until > end:
+            group[-1] = {**last, "display_end": until}
 
 
 def missing_glyphs(font, text):
@@ -162,6 +231,22 @@ def ass_filter(work):
     for face in sorted(FONTS.glob("*/*.ttf")):
         shutil.copyfile(face, here / face.name)
     return "ass=filename=captions.ass:fontsdir=fonts"
+
+
+def writing_filter(work, plan, frame=None):
+    """Show a still and its controls, or the whole film, on the same libass clock."""
+    seq = plan["sequence"]
+    fps = ratio(seq["fps"])
+    # ASS only has centiseconds. Above 100 fps stretch just the burn-in clock
+    # so even a single-frame title has distinct start and end times.
+    scale = 2 if fps > 100 else 1
+    script = plan["ass"] if scale == 1 else ass_document({}, seq, plan["deliverable"], plan["captions"], scale=scale)[0]
+    (Path(work) / "captions.ass").write_text(script, encoding="utf-8")
+    # libass truncates to milliseconds. Sample just inside the intended
+    # millisecond so a floating point error cannot show the previous cue.
+    at = "N" if frame is None else str(frame)
+    stamp = f"floor({at}*{1000 * scale * fps.denominator}/{fps.numerator})*10+1"
+    return f"settb=1/10000,setpts={stamp},{ass_filter(work)},settb={fps.denominator}/{fps.numerator},setpts=N"
 
 
 def bundled_font(name):
@@ -214,7 +299,7 @@ def caption_owner():
 def subtitle_cues(projection):
     fps = ratio(projection["fps"])
     return [{"start_ms": round_boundary(Fraction(g[0]["start"]) / fps * 1000),
-             "end_ms": round_boundary(Fraction(g[-1]["end"]) / fps * 1000),
+             "end_ms": round_boundary(Fraction(cue_end(g)) / fps * 1000),
              "text": " ".join(w["text"] for w in g)} for g in projection["groups"]]
 
 
@@ -253,7 +338,10 @@ def ass_color(c):
 
 
 def ass_time(frame, fps):
-    cs = round_boundary(Fraction(frame) / fps * 100)
+    # Rounding up even one millisecond would defer the event until the next frame.
+    # Above 100 fps keep nearest time in the sidecar. Only the stretched burn-in
+    # clock can distinguish every pair of successive frames at these rates.
+    cs = frame * 100 // fps if fps <= 100 else round_boundary(Fraction(frame) / fps * 100)
     return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
 
 
@@ -262,9 +350,9 @@ def ass_text(text):
     return text.replace("\\", "＼").replace("{", "｛").replace("}", "｝").replace("\r", "").replace("\n", "\\N")
 
 
-def ass_document(project, seq, delivery, projection):
+def ass_document(project, seq, delivery, projection, *, scale=1):
     w, h = delivery["width"], delivery["height"]
-    fps, cap = ratio(seq["fps"]), seq.get("captions", {})
+    fps, cap = ratio(seq["fps"]) / scale, seq.get("captions", {})
     # Floor for phone-read video: below ~4.5% of the height (9:16) or 4% (landscape) captions are unreadable on a phone.
     floor = .045 if h > w else .04
     asked = cap.get("size", .055)
@@ -291,8 +379,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     def emit(start, end, style, content, layer=0):
         if end > start:
             lines.append(f"Dialogue: {layer},{ass_time(start,fps)},{ass_time(end,fps)},{style},,0,0,0,,{content}")
+    starts, ends = [], []
     if cap.get("enabled", False) and delivery.get("captions", True):
         for group in projection["groups"]:
+            if seq.get("texts"):
+                starts.append(group[0]["start"])
+                ends.append(cue_end(group))
             text = " ".join(x["text"] for x in group)
             # Conservative width estimate is a warning; actual frame review remains required.
             chars = max(8, int(w * .84 / max(1, size * .59)))
@@ -311,14 +403,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         words.append("{\\c" + ass_color(color) + "&}" + ass_text(x["text"]))
                     emit(a, b, "Caption", " ".join(words))
             else:
-                emit(group[0]["start"], group[-1]["end"], "Caption", "\\N".join(ass_text(x) for x in wrapped))
+                emit(group[0]["start"], cue_end(group), "Caption", "\\N".join(ass_text(x) for x in wrapped))
+    # Groups are in start order. Overlapping voices can finish out of order.
+    ends.sort()
     for event in seq.get("texts", []):
         start = event_start(event, seq)
         position = event.get("position", "center")
         y = h * ({"top": max(.15, delivery.get("safe_top", .08) + .06), "center": .5,
                   "bottom": 1 - delivery.get("safe_bottom", .15) - .08}[position])
         px = round(h * event.get("size", .06))
-        animation = {"none": "", "fade": "\\fad(120,120)", "pop": "\\fscx88\\fscy88\\t(0,140,\\fscx100\\fscy100)"}[event.get("animation", "fade")]
+        animation = {"none": "", "fade": f"\\fad({120*scale},{120*scale})",
+                     "pop": f"\\fscx88\\fscy88\\t(0,{140*scale},\\fscx100\\fscy100)"}[event.get("animation", "fade")]
         tag = "{" + f"\\an5\\pos({w//2},{round(y)})\\fs{px}\\c{ass_color(event.get('color','#FFFFFF'))}&" + animation + "}"
         if event.get("keyframes"):
             for frame in range(event["duration"]):
@@ -329,6 +424,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             emit(start, start + event["duration"], "Text", tag + ass_text(event["text"]), 1)
         if position == "bottom" and h > w and event.get("size", .06) < .038:
             layout.append({"code": "text_small_for_phone", "event": event["id"], "used": event.get("size", .06), "advice": .045})
-        if position == "bottom" and cap.get("enabled"):
+        if position == "bottom" and bisect_left(starts, start + event["duration"]) > bisect_right(ends, start):
             layout.append({"code": "caption_text_collision", "event": event["id"], "start": start})
     return header + "\n".join(lines) + "\n", layout
