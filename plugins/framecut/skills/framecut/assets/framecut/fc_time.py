@@ -130,7 +130,7 @@ def trim_time(event, begin, end, asset, fps):
     return result
 
 
-def retime_expression(event, fps, source_start=0):
+def retime_expression(event, fps, source_start=0, round_ticks=False):
     """FFmpeg setpts inverse of the same piecewise-linear speed integral."""
     def dec(x):
         return format(float(x), '.16g')
@@ -147,4 +147,5 @@ def retime_expression(event, fps, source_start=0):
         expression = f'if(lt(T-STARTT,{dec(stop)}),{value},{expression})'
     expression = expression.replace('T-STARTT', f'(T-{dec(source_start)})')
     expression = f'if(lt(T,{dec(source_start)}),(T-{dec(source_start)})/{dec(ratio(points[0]["speed"]))},{expression})'
-    return f"setpts='{expression}/TB'"
+    # Keep exact half-frame ties at double speed when using a subdivided clock.
+    return f"setpts='round({expression}/TB)'" if round_ticks else f"setpts='{expression}/TB'"

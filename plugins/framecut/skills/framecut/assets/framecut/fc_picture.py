@@ -102,7 +102,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
     if asset['kind'] == 'image':
         args += ['-loop', '1', '-framerate', str(fps)]
     relative, length = span_seconds(asset, event, fps)
-    _, origin = source_clock(asset)
+    tick, origin = source_clock(asset)
     first, count = span or (0, event['duration'])
     reached = relative + (source_offset(event, first, fps) if first else 0)
     if asset['kind'] != 'image' and reached > SEEK_AFTER and source.suffix.lower() in SEEKABLE:
@@ -116,7 +116,13 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
         if event.get('freeze'):
             filters += [f'trim=start={decimal(relative+origin)}', "select='eq(n,0)'", 'loop=loop=-1:size=1:start=0', f'setpts=N/({fps}*TB)']
         else:
-            filters += [f'trim=end={decimal(relative+origin+length)}', retime_expression(event, fps, relative+origin)]
+            # AVI can have just one timestamp tick per picture. setpts truncates
+            # 12.999999 to 12, dropping a picture before fps gets to sample it.
+            coarse = tick * fps >= Fraction(1, 2)
+            if coarse:
+                filters.append('settb=intb/10000')
+            filters += [f'trim=end={decimal(relative+origin+length)}',
+                        retime_expression(event, fps, relative+origin, round_ticks=coarse)]
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)

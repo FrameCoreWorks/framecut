@@ -20,6 +20,26 @@ EVENTS = [{}, {"speed": {"num": 2, "den": 1}}, {"freeze": True}, {"speed_curve":
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is missing")
 class Seek(unittest.TestCase):
+    def test_one_tick_per_frame_with_a_nonzero_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # Each lossless grey picture carries its source frame number in every pixel.
+            pictures = b"".join(bytes([n]) * (64 * 36 * 3) for n in range(240))
+            for fps in (Fraction(25), Fraction(30000, 1001)):
+                name = f"clock-{fps.numerator}.avi"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "64x36",
+                                "-r", str(fps), "-i", "-", "-c:v", "ffv1", "-pix_fmt", "bgr0", str(root / name)],
+                               input=pictures, check=True)
+                asset = ingest(root, name, "cam")
+                self.assertEqual(Fraction(asset["probe"]["time_base"]), 1 / fps)
+                for step in (1, 2):
+                    event = {"id": "c", "duration": 63, "source_in": 105, "speed": {"num": step, "den": 1}}
+                    for start, count in ((0, 63), (31, 12), (62, 1)):
+                        command = fc_picture.decode_command(root, asset, event, fps, span=(start, count))
+                        raw = subprocess.run(command, check=True, capture_output=True).stdout
+                        self.assertEqual(len(raw), count * 64 * 36 * 4)
+                        self.assertEqual(list(raw[::64 * 36 * 4]), [105 + n * step for n in range(start, start + count)])
+
     def test_same_frames_as_from_the_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, sought = Path(tmp).resolve(), 0
