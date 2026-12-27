@@ -178,6 +178,26 @@ class Media(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_detected_pauses_belong_to_the_selected_recording_and_microphone(self):
+        from fc_media import inspect_media
+        ffmpeg(['-i', str(self.source), '-map', '0:v', '-map', '0:a', '-map', '0:a', '-c', 'copy', str(self.root / 'both.mp4')])
+        asset = ingest(self.root, 'both.mp4', 'a', audio_index=2)
+        self.p['assets']['a'] = asset
+        self.p['sequences'] = [{'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 150,
+                                'clips': [{'asset': 'a', 'id': 'guest', 'source_in': 0, 'start': 0, 'duration': 150}]}]
+        data = inspect_media(self.root, asset, self.root / 'analysis', thumbnails=1)
+        self.assertEqual(data['audio_index'], 2)
+        data['silences'] = [{'start': 1, 'end': 3}]
+        manual = plan_silence_cuts(self.p, 'main', data['silences'])
+        self.assertEqual(plan_silence_cuts(self.p, 'main', data), manual)
+        with self.assertRaisesRegex(FrameCutError, 'recording'):
+            plan_silence_cuts(self.p, 'main', {**data, 'source_hash': 'f' * 64})
+        with self.assertRaisesRegex(FrameCutError, 'microphone'):
+            plan_silence_cuts(self.p, 'main', {**data, 'audio_index': 1})
+        del data['audio_index']
+        with self.assertRaisesRegex(FrameCutError, 'microphone'):
+            plan_silence_cuts(self.p, 'main', data)
+
     def styled(self, style):
         self.p['sequences'] = [{'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 45, 'clips': [
             {'id': 'clip', 'asset': 'a', 'start': 0, 'duration': 30, 'source_in': 0},

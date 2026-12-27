@@ -27,7 +27,6 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
     for value, name in ((pre_pad, "pre pad"), (post_pad, "post pad")):
         integer(value, name, 0, 120)
     integer(min_cut, "minimum cut", 1, 100000)
-    require(isinstance(silences, list) and len(silences) <= 5000, "Silences must be a bounded list")
     clips = seq["clips"]
     assets = {c["asset"] for c in clips}
     if asset_id is None:
@@ -35,6 +34,15 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
         asset_id = next(iter(assets))
     require(asset_id in project["assets"], "Unknown asset")
     asset = project["assets"][asset_id]
+    if isinstance(silences, dict):
+        if "source_hash" in silences:
+            require(silences["source_hash"] == asset["sha256"], f"Pauses belong to a different recording. Use the analysis for {asset_id}.")
+            probe = asset["probe"]
+            if sum(s.get("codec_type") == "audio" for s in probe.get("streams", [])) > 1:
+                require(silences.get("audio_index") == probe["audio_index"],
+                        f"Pauses are from a different or unknown microphone. Analyze {asset_id} again with a new --out folder.")
+        silences = silences.get("silences")
+    require(isinstance(silences, list) and len(silences) <= 5000, "Silences must be a bounded list")
     from fc_captions import WordTimes
     from fc_speech import _touches, _untimed
     speech = project.get("analyses", {}).get(asset_id, {})

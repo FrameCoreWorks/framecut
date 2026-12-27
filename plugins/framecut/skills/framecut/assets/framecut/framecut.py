@@ -779,8 +779,7 @@ def main(argv=None):
             elif cmd == "plan-cuts":
                 from fc_editor import plan_silence_cuts
                 data = read_json(confined(root, args.silences, True))
-                silences = data.get("silences") if isinstance(data, dict) else data
-                plan = plan_silence_cuts(project, args.sequence, silences, args.asset, args.pre_pad, args.post_pad, args.min_cut)
+                plan = plan_silence_cuts(project, args.sequence, data, args.asset, args.pre_pad, args.post_pad, args.min_cut)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "removed_frames", "removed_seconds", "skipped") if k in plan}

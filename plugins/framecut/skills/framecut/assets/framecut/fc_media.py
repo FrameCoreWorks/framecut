@@ -321,6 +321,8 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
         result["decoded_pts_file"] = "source-pts.json"
     result["silence_gate"] = None
     if asset["probe"].get("has_audio"):
+        if sum(s.get("codec_type") == "audio" for s in asset["probe"].get("streams", [])) > 1:
+            result["audio_index"] = asset["probe"]["audio_index"]
         levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run, source_clock(asset)[1])
         result["silences"], result["silence_gate"] = fc_shots.pauses(levels, length)
         for shot in result.get("shots", []):
