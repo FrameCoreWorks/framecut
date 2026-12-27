@@ -134,7 +134,7 @@ def check_heard(project, root, bundle, python, model, language=None, timeout=180
     video = f"{bundle}/video.mp4"
     path = confined(root, video, True)
     asset = {"path": video, "probe": probe(path), "sha256": file_hash(path)}
-    heard = transcribe(root, asset, python, model, language, timeout, True)["words"]
+    heard = transcribe(root, asset, python, model, language, timeout, words_only=True)["words"]
     beside, elsewhere, total = compare_words(planned, heard, language)
     joins = {}
     for word, instead, _ in beside:

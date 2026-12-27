@@ -408,7 +408,7 @@ def speech_wav(source, asset, wav, timeout):
             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
 
 
-def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False):
+def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False, *, words_only=False):
     require(asset["probe"].get("has_audio"), "Source has no speech/audio stream")
     require(re.fullmatch(r"[a-z]{2,3}|auto", language), "Invalid language code")
     model = Path(model).resolve()
@@ -420,7 +420,8 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
         wav = Path(tmp) / "audio.wav"
         speech_wav(source, asset, wav, timeout)
         # Fixed worker, not a user-authored Python expression. Explicit runtime can be an isolated environment.
-        out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, "words" if word_times else "segments"], timeout)
+        mode = "words-only" if words_only else "words" if word_times else "segments"
+        out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, mode], timeout)
         data = json.loads(out.strip().splitlines()[-1])
         data = fit_recogniser_words(wav, asset, data, decoded=True)
     data.update(model_hash=file_hash(model), source_hash=asset["sha256"])
@@ -476,6 +477,17 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
     return {"words": updated, "report": {"engine": "ctc-align", "model": model.name, "model_hash": file_hash(weights),
                                          "words": len(timed), "aligned": len(timed) - len(kept), "kept_recogniser_times": kept}}
 
+def recognise(model, wav, mode):
+    """Delivery checks need only words. An editable transcript also needs the original sentence pass."""
+    segments = [] if mode == "words-only" else model.transcribe(wav)
+    words = []
+    if mode in ("words", "words-only"):
+        pieces = model.transcribe(wav, token_timestamps=True, max_len=1, split_on_word=True)
+        words = [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()}
+                 for s in pieces if s.text.strip() and s.t1 > s.t0]
+    return segments, words
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 6 or sys.argv[1] != "asr-worker":
         raise SystemExit("Use framecut.py; this module only exposes a fixed ASR worker.")
@@ -483,12 +495,7 @@ if __name__ == "__main__":
         from pywhispercpp.model import Model
         model = Model(sys.argv[3], context_params={"use_gpu": False}, language=sys.argv[4], n_threads=2,
                       print_progress=False, print_realtime=False, print_timestamps=False)
-        segments = model.transcribe(sys.argv[2])
-        words = []
-        if sys.argv[5] == "words":
-            word_segments = model.transcribe(sys.argv[2], token_timestamps=True, max_len=1, split_on_word=True)
-            words = [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()}
-                     for s in word_segments if s.text.strip() and s.t1 > s.t0]
+        segments, words = recognise(model, sys.argv[2], sys.argv[5])
         print(json.dumps({"engine": "pywhispercpp", "timing": "asr_word" if words else "segment", "language": sys.argv[4], "words": words,
                           "segments": [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()} for s in segments],
                           "limitations": ["Draft ASR: review words/names/meaning. Token word timestamps are estimates, not forced alignment or diarization; inspect boundaries before kinetic delivery."]}, ensure_ascii=False))

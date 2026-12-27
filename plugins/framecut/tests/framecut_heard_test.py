@@ -70,6 +70,23 @@ class Heard(unittest.TestCase):
 
 
 class Compare(unittest.TestCase):
+    def test_readback_needs_one_recognition_pass_and_keeps_the_same_words(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from fc_media import recognise
+        model = Mock()
+        line = [SimpleNamespace(text=" Still ", t0=40, t1=65), SimpleNamespace(text="", t0=65, t1=67)]
+        model.transcribe.return_value = line
+        segments, words = recognise(model, "audio.wav", "words")
+        self.assertEqual((segments, model.transcribe.call_count), (line, 2))
+        self.assertEqual(words, [{"text": "Still", "start": .4, "end": .65}])
+        model.transcribe.reset_mock()
+        self.assertEqual(recognise(model, "audio.wav", "words-only"), ([], words))
+        model.transcribe.assert_called_once_with("audio.wav", token_timestamps=True, max_len=1, split_on_word=True)
+        model.transcribe.reset_mock()
+        self.assertEqual(recognise(model, "audio.wav", "segments"), (line, []))
+        model.transcribe.assert_called_once_with("audio.wav")
+
     def plan(self, text, beside=()):
         return [{"text": t, "at": i, "event": "c1", "cut": i, "beside": "before" if i in beside else None} for i, t in enumerate(text.split())]
 
