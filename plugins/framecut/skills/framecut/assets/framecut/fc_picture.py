@@ -126,8 +126,12 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
-    filters += [f'fps=fps={fps}:start_time={decimal(Fraction(first)/fps) if first else 0}', *camera_filters(root, asset, (width, height)), 'setsar=1',
-                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={count}', TO_RGB,
+    # fps rounds its starting point to the input clock. A fractional tick can tip a half-frame tie
+    # the other way in a still or section. Begin on the preceding shared tick and discard the lead.
+    skip = first % (tick * fps).numerator
+    filters += [f'fps=fps={fps}:start_time={decimal(Fraction(first-skip)/fps)}',
+                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=start_frame={skip}:end_frame={skip+count}',
+                *camera_filters(root, asset, (width, height)), 'setsar=1', TO_RGB,
                 *([*spread(), TO_RGB] if deep(asset) else []), 'format=rgba']
     if frame is not None:
         # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.
