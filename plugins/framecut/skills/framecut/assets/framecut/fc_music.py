@@ -9,7 +9,7 @@ from fractions import Fraction
 from statistics import median
 
 from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, span_seconds
-from fc_time import visible_clips
+from fc_time import source_offset, timeline_offset, visible_clips
 
 SOUND_MAP = "framecore-sound-map/1"
 MUSIC_FIELDS = ("asset", "beats", "from", "from_bar", "lead_frames", "gain_db", "fade", "id")
@@ -28,10 +28,17 @@ def _exact(seconds):
 class Song:
     """A music map laid against a timeline: song second `start` plays on frame `at`."""
 
-    def __init__(self, grid, fps, start=Fraction(0), at=0, lead=0):
+    def __init__(self, grid, fps, start=Fraction(0), at=0, lead=0, event=None):
         require(grid.get("beats") and grid.get("bars"), "This song has no steady beats to count; cut with in and out seconds, or give beats a known --bpm", "no_beats")
         self.pace = pace(fps)
         self.grid, self.fps, self.start, self.at, self.lead = grid, fps, start, at, lead
+        curve = (event or {}).get("speed_curve", [])
+        # fit-music represents a constant pitch change by two equal speed keys.
+        speed = curve[0]["speed"] if curve else (event or {}).get("speed")
+        self.speed = ratio(speed) if speed else 1
+        self.ramp = event if any(ratio(k["speed"]) != self.speed for k in curve) else None
+        if self.ramp:
+            self.end = start + source_offset(event, event["duration"], fps)
         self.beats = [_exact(b) for b in grid["beats"]]
         self.lines = [_exact(b["start"]) for b in grid["bars"]] + [_exact(grid["bars"][-1]["end"])]
         self.numbers = [b["bar"] for b in grid["bars"]] + [grid["bars"][-1]["bar"] + 1]
@@ -57,8 +64,22 @@ class Song:
         require(beat <= stop - first, f"{name}: bar {bar} has {stop - first} beats")
         return self.beats[first + beat - 1]
 
+    def source(self, frame):
+        if self.ramp:
+            return self.start + source_offset(self.ramp, frame - self.at, self.fps)
+        return self.start + Fraction(frame - self.at) * self.speed / self.fps
+
+    def offset(self, second):
+        """Frame distance to a beat, without clamping neighbours just outside the played excerpt."""
+        if self.ramp and second > self.start:
+            if second > self.end:
+                speed = ratio(self.ramp["speed_curve"][-1]["speed"])
+                return self.ramp["duration"] + (second - self.end) * self.fps / speed
+            return timeline_offset(self.ramp, second - self.start, self.fps)
+        return (second - self.start) * self.fps / self.speed
+
     def frame(self, second):
-        return self.at + round_boundary((second - self.start) * self.fps) - self.lead
+        return self.at + round_boundary(self.offset(second)) - self.lead
 
     def end_of(self, item, position, name):
         """The frame on which the shot that begins at `position` ends."""
@@ -78,10 +99,11 @@ class Song:
 
     def place(self, frame):
         """Where in the song a cut falls; `off_frames` is negative when the picture is early."""
-        second = self.start + Fraction(frame - self.at) / self.fps
+        second = self.source(frame)
         i = bisect.bisect_left(self.beats, second)
-        near = min(self.beats[max(0, i - 1):i + 1], key=lambda b: abs(b - second))
-        off = float((second - near) * self.fps)
+        neighbours = [(b, frame - self.at - self.offset(b)) for b in self.beats[max(0, i - 1):i + 1]]
+        near, delta = min(neighbours, key=lambda item: abs(item[1]))
+        off = float(delta)
         row = {"song_seconds": round(float(second), 3), "bar": None, "beat": None, "section": None, "off_frames": round(off, 1)}
         on_beat = -EARLY * self.pace <= off <= LATE * self.pace
         inside = near if on_beat else second
@@ -98,7 +120,7 @@ class Song:
         else:
             j = bisect.bisect_right(self.beats, second)
             middle = (self.beats[j - 1] + self.beats[j]) / 2 if 0 < j < len(self.beats) else None
-            if middle is not None and abs(float((second - middle) * self.fps)) <= HALF * self.pace:
+            if middle is not None and abs(float(frame - self.at - self.offset(middle))) <= HALF * self.pace:
                 row["place"] = "half_beat"
             else:
                 row["place"] = "outside_the_map" if not self.beats[0] <= second <= self.lines[-1] else "late" if off > 0 else "early"
@@ -165,12 +187,12 @@ def check_music(project, sequence_id, grid):
     for event in sorted(playing, key=lambda e: event_start(e, seq)):
         start, _ = span_seconds(project["assets"][event["asset"]], event, fps)
         at = event_start(event, seq)
-        songs.append((at, at + event["duration"], Song(grid, fps, start, at)))
+        songs.append((at, at + event["duration"], Song(grid, fps, start, at, event=event)))
     clips = visible_clips(project, seq)
     moments = [(c["id"], c["start"] + c.get("transition", 0)) for c in clips]
     cuts = []
     for clip_id, frame in moments[1:]:
-        song = next((s for a, b, s in songs if a < frame < b), None)
+        song = next((s for a, b, s in songs if a <= frame < b), None)
         if song is not None:
             cuts.append({"clip": clip_id, "frame": frame, "seconds": round(float(frame / fps), 3), **song.place(frame)})
     findings = []
@@ -182,21 +204,37 @@ def check_music(project, sequence_id, grid):
     if off:
         report("off_the_beat", f"{len(off)} of {len(cuts)} cuts miss the beat: " + ", ".join(f"{c['clip']} {abs(c['off_frames'])} frames {c['place']}" for c in off[:12]), [c["clip"] for c in off])
     beats = songs[0][2].beats
-    period = float(median(b - a for a, b in zip(beats, beats[1:])) * fps)
+    beat = median(b - a for a, b in zip(beats, beats[1:]))
+    period = float(beat * fps / songs[0][2].speed)
     slip = _drifts([(c["frame"], c["off_frames"]) for c in cuts if c["place"] != "outside_the_map"], period) if len(songs) == 1 else None
     if slip:
         report("drift", f"The cuts slip by about {abs(slip):.0f} frames against the song from beginning to end: lengths were added up instead of computed from the song. Name shot ends in bars or beats")
     for at, end, song in songs:
         for s in grid.get("sections", []):
-            frame = song.frame(_exact(s["start"]))
+            second = _exact(s["start"])
+            frame = song.frame(second)
+            period = float(song.offset(second + beat / 2) - song.offset(second - beat / 2))
             if at + period < frame < end - period and not any(abs(m - frame) <= period / 2 for _, m in moments):
                 report("section_without_cut", f"Part {s['letter']} (bar {s['bars'][0]}, {float(Fraction(frame) / fps):.2f} s) begins inside a shot; a change of part usually wants a new picture, or a movement on that beat")
+
+    def played(a, b):
+        """Count played source time once through a crossfade between fitted pieces."""
+        seconds = Fraction(0)
+        for at, end, song in songs:
+            left, right = max(at, a), min(end, b)
+            if left < right:
+                seconds += song.source(right) - song.source(left)
+                a = right
+            if a >= b:
+                break
+        return round(2 * seconds / beat) / 2 if seconds else None
+
     ends = [m for _, m in moments[1:]] + [seq["duration"]]
-    lengths = [round(2 * (b - a) / period) / 2 for (_, a), b in zip(moments, ends)]
+    lengths = [played(a, b) for (_, a), b in zip(moments, ends)]
     run = 0
     for i in range(1, len(lengths) + 1):
         if i == len(lengths) or lengths[i] != lengths[run]:
-            if i - run >= EVEN_RUN:
+            if i - run >= EVEN_RUN and lengths[run] is not None:
                 report("even_rhythm", f"{i - run} shots in a row last {lengths[run]:g} beats; vary the length unless the sameness is the idea", [moments[k][0] for k in range(run, i)])
             run = i
     count = lambda *places: sum(c["place"] in places for c in cuts)

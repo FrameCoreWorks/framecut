@@ -160,7 +160,7 @@ class Cutting(Base):
 
 
 class Checking(Base):
-    def check(self, lengths, start=0, source=None, g=None, fps=25):
+    def check(self, lengths, start=0, source=None, g=None, fps=25, **timing):
         g = g or grid()
         p = project()
         clips, at = [], 0
@@ -169,7 +169,7 @@ class Checking(Base):
             at += n
         source = g["bars"][0]["start"] if source is None else source
         p, _ = apply_operations(p, [{"op": "add_sequence", "value": {"id": "main", "fps": {"num": fps, "den": 1}, "duration": at, "clips": clips,
-                                     "audio": [{"id": "m", "asset": "song", "start": start, "duration": at - start, "source_in": round(source * 48000), "bus": "music"}]}}])
+                                     "audio": [{"id": "m", "asset": "song", "start": start, "duration": at - start, "source_in": round(source * 48000), "bus": "music", **timing}]}}])
         return check_music(p, "main", g)
 
     def bars(self, n, first=1):
@@ -230,6 +230,39 @@ class Checking(Base):
         b = self.bars(4)
         r = self.check([50 + b[0], b[1], b[2]], start=50)
         self.assertEqual([c["place"] for c in r["cuts"]], ["bar", "bar"])
+
+    def test_speed_and_a_fitted_song_report_lateness_in_picture_frames(self):
+        g = grid(bpm=120, first=0)
+        twice = {"num": 2, "den": 1}
+        for change in ({"speed": twice}, {"speed_curve": [{"frame": f, "speed": twice} for f in (0, 90)]}):
+            r = self.check([30, 32, 28], source=2, g=g, fps=30, **change)
+            self.assertEqual([(c["place"], c["off_frames"]) for c in r["cuts"]], [("bar", 0), ("late", 2)])
+            self.assertEqual(r["cuts"][0]["song_seconds"], 4)
+            self.assertEqual(r["shot_beats"][0]["beats"], 4)
+
+    def test_a_ramp_moves_the_half_beat_and_the_new_section(self):
+        g = grid(bpm=120, first=0, sections=((1, 4), (5, 40)))
+        curve = [{"frame": f, "speed": {"num": n, "den": 1}} for f, n in ((0, 1), (300, 2))]
+        r = self.check([150, 150], g=g, fps=30, speed_curve=curve)
+        cut, = r["cuts"]
+        self.assertEqual((cut["song_seconds"], cut["place"]), (6.25, "half_beat"))
+        self.assertEqual([s["beats"] for s in r["shot_beats"]], [12.5, 17.5])
+        self.assertIn("6.13 s", next(f["message"] for f in r["findings"] if f["code"] == "section_without_cut"))
+
+    def test_a_run_before_the_song_is_not_counted_in_beats(self):
+        result = self.check([25] * 12, start=250)
+        self.assertIsNone(result["shot_beats"][0]["beats"])
+        self.assertNotIn("even_rhythm", self.codes(result))
+        self.assertEqual(result["cuts"][0]["frame"], 250)
+
+    def test_check_includes_the_first_frame_of_each_new_music_piece(self):
+        g = grid(bpm=120, first=0)
+        plan = self.plan(*[{"asset": "cam", "in": 0, "bars": 1} for _ in range(3)], g=g)
+        p, _ = apply_operations(project(), plan["operations"])
+        first, = p["sequences"][0]["audio"]
+        parts = [{**first, "duration": 50}, {**first, "id": "tail", "start": 50, "duration": 100, "source_in": 4 * 48000}]
+        p, _ = apply_operations(p, [{"op": "set_audio", "sequence": "main", "value": parts}])
+        self.assertEqual([(row["frame"], row["bar"]) for row in check_music(p, "main", g)["cuts"]], [(50, 3), (100, 4)])
 
     def test_a_sequence_without_the_song_is_refused(self):
         with self.assertRaises(FrameCutError):
