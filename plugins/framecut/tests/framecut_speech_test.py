@@ -323,6 +323,23 @@ class ByLines(unittest.TestCase):
         # s001 0.0-1.35, s002 2.4-3.05 pause 1.05 4.1-4.75, s003 5.8-6.45
         self.words = talk("We opened in May.", 1.0, "It was", 1.0, "very cold.", 1.0, "Nobody came.")
 
+    def test_a_plan_reads_each_transcript_once_even_for_automatic_frame_rate(self):
+        from unittest.mock import patch
+        from fc_assembly import plan_assembly
+        p = project(self.words, [])
+        p.update(sequences=[], deliverables=[], revision=1, schema_version=1, id="talk")
+        p["assets"]["cam"].pop("id")
+        p["assets"]["cam"]["probe"].update(clock={"num": 1, "den": 1000}, fps="25/1")
+        p["analyses"]["cam"]["source_hash"] = "0" * 64
+        spec = {"sequence": "main", "clips": [{"asset": "cam", "lines": s} for s in ("s003", "s001", "s002")]}
+        with patch('fc_speech.read_speech', wraps=read_speech) as reads:
+            first = plan_assembly(p, spec)
+            self.assertEqual(reads.call_count, 1)
+            self.assertEqual(first["shots"][0]["text"], "Nobody came.")
+            self.words[-1]["text"] = "stayed."
+            self.assertEqual(plan_assembly(p, spec)["shots"][0]["text"], "Nobody stayed.")
+            self.assertEqual(reads.call_count, 2)
+
     def test_a_line_becomes_a_cut_with_room_around_the_words(self):
         r = self.plan(self.words, {"lines": "s002"})
         (_, a, b), = self.cuts(r)

@@ -343,7 +343,15 @@ def _make_room(words, index):
         index -= 1
 
 
-def expand_lines(analysis, lines, drop=(), tighten=None, duration=None):
+def line_index(analysis):
+    """One reading and its positions, local to a single assembly."""
+    reading = read_speech(analysis)
+    require(reading["word_times"], "Cutting by lines needs word times: use transcribe --word-times or align-words", "needs_word_times")
+    units, _ = _units(analysis)
+    return reading, {s["id"]: i for i, s in enumerate(reading["sentences"])}, units, {u["id"]: i for i, u in enumerate(units)}
+
+
+def expand_lines(analysis, lines, drop=(), tighten=None, duration=None, *, index=None):
     """(cuts, warnings): numbered lines of the reading as source in and out seconds.
 
     One passage is one cut; a dropped word, or a pause longer than `tighten` seconds, opens a new one."""
@@ -352,19 +360,16 @@ def expand_lines(analysis, lines, drop=(), tighten=None, duration=None):
     require(tighten is None or (type(tighten) in (int, float) and LEAD + TAIL <= tighten <= 60),
             f"tighten: expected seconds from {LEAD + TAIL} to 60 (a shortened pause keeps {LEAD + TAIL} s)")
     require(isinstance(drop, (list, tuple)) and all(isinstance(w, str) for w in drop), "drop: expected a list of word ids from read-speech")
-    reading = read_speech(analysis)
-    require(reading["word_times"], "Cutting by lines needs word times: use transcribe --word-times or align-words", "needs_word_times")
-    order = {s["id"]: i for i, s in enumerate(reading["sentences"])}
+    reading, order, units, place = index or line_index(analysis)
     first, last = match[1], match[2] or match[1]
     for name in (first, last):
         require(name in order, f"lines: no line {name} in this transcript; it has {reading['sentences'][0]['id']}-{reading['sentences'][-1]['id']}")
     require(order[first] <= order[last], f"lines: {first}-{last} is out of order; give two items to swap lines")
-    units, _ = _units(analysis)
-    place = {u["id"]: i for i, u in enumerate(units)}
     chosen = [w for s in reading["sentences"][order[first]:order[last] + 1] for w in s["words"]]
+    selected, dropped = set(chosen), set(drop)
     for word in drop:
-        require(word in chosen, f"drop: {word} is not a word of {lines}")
-    kept = [place[w] for w in chosen if w not in set(drop)]
+        require(word in selected, f"drop: {word} is not a word of {lines}")
+    kept = [place[w] for w in chosen if w not in dropped]
     require(kept, f"{lines}: drop leaves nothing to hear")
     passages = [[kept[0]]]
     for a, b in zip(kept, kept[1:]):
