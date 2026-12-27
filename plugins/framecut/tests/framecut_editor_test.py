@@ -113,6 +113,18 @@ class Contracts(unittest.TestCase):
         result, _ = apply_operations(p, plan_silence_cuts(p, 'main', spans)['operations'])
         self.assertEqual([c['id'] for c in result['sequences'][0]['clips']], ['next'])
 
+    def test_split_ids_fit_long_clip_names_even_with_a_shared_prefix(self):
+        p = synthetic()
+        name = 'episode_' + 'a' * 56
+        seq = p['sequences'][0]
+        seq['clips'][0]['id'] = name
+        reserved = name[:57] + '-keep-1'
+        seq['texts'] = [{'id': reserved, 'start': 0, 'duration': 10, 'text': 'Opening'}]
+        plan = plan_silence_cuts(p, 'main', [{'start': 2, 'end': 4}])
+        result, _ = apply_operations(p, plan['operations'])
+        self.assertEqual([c['id'] for c in result['sequences'][0]['clips']], [name, name[:57] + '-keep-2'])
+        self.assertEqual(result['sequences'][0]['texts'][0]['id'], reserved)
+
     def test_many_pauses_use_one_transcript_index_and_exact_edges(self):
         from unittest.mock import patch
         from fractions import Fraction

@@ -108,11 +108,12 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
         cuts = []
     operations, counter = [], 0
 
-    def fresh(base):
+    def fresh(base, part):
         nonlocal counter
         while True:
             counter += 1
-            name = f"{base}-{counter}"
+            suffix = f"-{part}-{counter}"
+            name = base[:64 - len(suffix)] + suffix
             if name not in ids:
                 ids.add(name)
                 return name
@@ -120,10 +121,10 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
         clip = next(c for c in clips if c["id"] == cut["clip"])
         clip_end = clip["start"] + clip["duration"]
         if cut["end"] < clip_end:
-            operations.append({"op": "split_clip", "sequence": sequence_id, "id": clip["id"], "value": {"frame": cut["end"], "right_id": fresh(clip["id"] + "-keep")}})
+            operations.append({"op": "split_clip", "sequence": sequence_id, "id": clip["id"], "value": {"frame": cut["end"], "right_id": fresh(clip["id"], "keep")}})
         target = clip["id"]
         if cut["start"] > clip["start"]:
-            target = fresh(clip["id"] + "-cut")
+            target = fresh(clip["id"], "cut")
             operations.append({"op": "split_clip", "sequence": sequence_id, "id": clip["id"], "value": {"frame": cut["start"], "right_id": target}})
         operations.append({"op": "remove_clip", "sequence": sequence_id, "id": target, "value": {"ripple": True, "dependents": "reject"}})
     removed = sum(c["frames"] for c in cuts)
