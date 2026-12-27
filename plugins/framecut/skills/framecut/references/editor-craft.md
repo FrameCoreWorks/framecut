@@ -34,9 +34,9 @@ The user directs; FrameCut proposes like a good editor in the room: a clear reco
 
 **Eye-trace:** if the subject sits on the right third of shot A, put what matters in shot B near the same place. In 9:16, keep faces in the upper-middle band, clear of the platform's interface.
 
-**Continuity or expression, chosen once.** Invisible editing (matched action, eyelines, screen direction, the 180° and roughly 30° rules) suits drama, interviews and corporate work. Expressive editing (jump cuts, smash cuts, match cuts, speed ramps, montage) suits vlogs, ads, music videos and social. Keep the choice consistent: two jump cuts in a smooth piece look like mistakes, a whole jump-cut vlog reads as style.
+**Build around a change the footage can show.** On the source log, mark the last instant the old situation still holds and the first instant something is different. Try starting on either side. Starting after the change invites a search for its cause. Stay before it if the act of getting there, a step or a relationship matters. Keep a jump in time legible. Restore the missing setup if a viewer could infer a false cause.
 
-**Structure for any length:** hook, setup, escalation, payoff, resolution or call to action. For an ad: problem, product, proof, offer, call to action. Whatever the hook promises must pay off, or social viewers leave when the promise drifts.
+[Walter Murch on rhythm](https://cinemontage.org/visual-music-walter-murch/) gives a useful starting point. Watch the performance and camera movement without a score. Mark where your attention changes hands, then see whether music supports or obscures it.
 
 ## Working stages
 
@@ -114,42 +114,23 @@ When the user uses an editor's word, answer in that word and do the matching ope
 
 ## Pacing and short-form retention
 
-Rhythm is variation, not speed: alternate short and long shots and give a held shot after a fast run. Shorten shots, tighten framing and lift sound toward a climax, then release.
+Find the shortest **complete** version of the event. Compare the last frame before a glance, the glance itself and the first frame after. Leaving before the response invites an inference. Holding on an unrelated smile can supply a false answer. A few extra frames can even suggest doubt, as in [Frame.io on editing performances](https://blog.frame.io/2022/11/21/editing-vs-performance-what-can-editors-learn-from-actors/).
 
-| Format | Typical shot or visual change (*rule of thumb*) |
-| --- | --- |
-| Feature drama | 3 to 8 s, longer for performance |
-| Trailer, action | 0.5 to 2 s |
-| Documentary interview | 5 to 15 s on the speaker, B-roll 2 to 5 s per shot |
-| Corporate, explainer | 3 to 6 s |
-| TV spot (15/30 s) | 1 to 3 s |
-| Music video | on beats and bars, 0.5 to 4 s |
-| Reels, TikTok, Shorts | a change every 1 to 5 s; the hook in the first 1 to 3 s |
-
-**Short-form:**
-
-- Open on the strongest frame or line, never a logo, a slow fade-in or a greeting; the payoff or question is on screen in frame one.
-- Reset attention every few seconds with a new shot, a punch-in, B-roll, a text pop or a sound. 3 to 5 seconds is the common advice; faster is a style to test, not a rule.
-- Cover every claim with visual proof.
-- For an ad family (15, 30, 60 s), cut the 15 first: it finds the smallest complete version of the idea (*practitioner rule*). Longer versions add context and proof; a 15 is not the 60 trimmed in order.
-- Burn in large, high-contrast captions inside the safe zone (Caption Studio owns their style and QA). Many viewers start muted.
-- Remove dead air but keep the breaths that give rhythm.
-- An ending that flows back into the first frame invites a replay.
-
-These are editing patterns, not a measured virality score; never present them as one.
+- **A conversation or family memory.** First watch the wide shot. Try following the listener while fixing the sound. Go back to the speaker if the detail that counts is how they finish a word. Check whether the pause belongs to a search for words, a joke or an interruption. See [Evan Schiff on cutting a conversation](https://blog.frame.io/2021/05/19/art-of-the-cut-evan-schiff-nobody/) and [Sarah Polley on memories that differ](https://documentary.org/feature/tell-me-story-sarah-polley-tackles-truth).
+- **An event or factual film.** Ask what is happening off camera when the sound changes. Compare entering on that sound with waiting to see its cause. For news, preserve context, original sound and actual responses. Never borrow a reaction or manufacture evidence. See [live event editing](https://www.videomaker.com/article/c3/15368-cinematic-is-in-editing-wedding-videos/), [AP standards](https://www.ap.org/about/news-values-and-principles/telling-the-story/) and [DAWG on accountability to participants](https://www.docaccountability.org/values).
+- **A demonstration.** Stop just before the change of state. Can a first-time viewer see which control to use, what it affects and when to stop? Separate steps at those checks. Point out the relevant part without covering it. See [Brame on segmenting and signalling](https://academic.wlu.edu/wp-content/uploads/2020/04/Brame-2016-effective-videos.pdf).
+- **A short promotion.** Test the promise and its proof in one uninterrupted action with sound off. Keep essential copy on a quiet part of the frame long enough to read. Give a longer version more evidence or a different opening. [Google’s video ad playbook](https://www.thinkwithgoogle.com/_qs/documents/15987/ABCDs_PDFPlaybook_April2022_Final.pdf#page=18) addresses a particular platform. Check the actual brief before choosing a direct response ending.
 
 ## Check the cut as an editor
 
 A technically clean file can still be a weak cut, and that is the usual way an edit made by a model fails. In a 2026 comparison of 16 AI agents with human editors on 56 real jobs (Timeline-Bench, arXiv 2609.35143), editors preferred the human cut in 83.5% of pairs. The agents cut 0.72 times as often, held their longest still shot 1.5 times as long, and showed the same footage twice. Only 5.5% of what they corrected in their own check was about story, shot choice or pace, against 66% of the notes people gave. So check the cut itself, early and with numbers:
 
 1. **Build a rough whole first.** Get the entire film standing, with rough lengths and the real sound, before polishing anything. A first complete version late in the job leaves no room to change the idea.
-2. **Run `check-edit --sheet` on it.** Settle every finding: fix it or write why it stays. "It is the style" is an answer only when the style runs through the film.
-3. **Read the joins sheet.** The ring marks where something moves before and after the cut. The eye arrives where it last looked, so a new shot works best when its subject or first movement is near that place, or when it moves at once; a far jump wants a longer first hold. A cut on a movement that continues in the next shot is the least visible one.
-4. **Watch it three ways:** without sound (does the picture tell it?), without the picture (does the sound carry it? ask the user when you cannot hear), and the first three seconds alone.
-5. **Try to remove.** Take out each shot in turn. If nothing is missed, it goes. Then look through the unused shots once more for one better than the weakest you kept.
-6. **Shorten, then stop.** When in doubt between two lengths, the shorter usually wins in short-form; a held shot earns its time by feeling, information or suspense, and you can say which.
+2. Run `python3 framecut.py check-edit job/project.json --sequence main --intent tutorial --out checks/edit.json --sheet checks/joins.jpg` with the film's intent. Inspect the time in `review_point`. Compare the proposed change against what you would lose. The command can measure a change in where movement is concentrated. It cannot say which hand matters.
 
-The limits are working values, not norms. A long take, a repeated shot or an even beat can be the idea.
+3. **Read the joins sheet.** The ring marks where something moves before and after the cut. The eye arrives where it last looked, so a new shot works best when its subject or first movement is near that place, or when it moves at once; a far jump wants a longer first hold. A cut on a movement that continues in the next shot is the least visible one.
+4. Watch once muted and check sound separately. Read the opening against the actual promise. If you cannot hear it, identify the listening decision for a person.
+5. Try removing the shot you are least sure of. If nothing is missed, leave it out. Look through the unused shots once for a better way to end. In the answer name the moment that decided it.
 
 ## Reading the footage
 
@@ -163,7 +144,8 @@ The limits are working values, not norms. A long take, a repeated shot or an eve
 
 ## Cutting to music
 
-- Run `beats` on the music asset. Put strong picture changes on downbeats (beat one of a bar), shot changes on beats, scene changes on 4- or 8-bar phrase boundaries. Cutting a frame or two early or on an off-beat reads looser and more organic; choose it on purpose.
+- Run `beats` on the music asset. For a performance, first find what develops inside a sustained shot. [Byrne and Demme](https://time.com/2980989/stop-making-sense-anniversary-david-byrne-jonathan-demme/) describe a concert with its own progression. [UW Cinematheque](https://cinema.wisc.edu/2017/09/21/must-be-place-jonathan-demmes-stop-making-sense/) discusses the effect of holding a performance and delaying the audience reveal.
+
 - `beats` writes a map of the song: `beats`, `bars`, `sections` (letters for parts that sound alike, their energy and whether they enter as a lift or a drop-out), and `tempo`: `steady`, `steps` (it changes at given times) or `varying` (played live). Plan the film on the sections, the scene changes on their first bars, and the cuts on bars and beats inside them.
 - Build the cut from the map, not from seconds worked out from it: in the `plan-assembly` list give the song once under `music` and end each shot with `bars`, `beats` or `until`; `hit` puts a movement on a beat. Then run `check-music`: it says where every cut fell and names slips, parts that begin inside a shot, and a rhythm that never varies.
 - Trust it as far as it trusts itself. `pulse` weak, a `low_confidence` warning or an `uncertain` downbeat means listen first. A warning that the hits "also carry a count of" another tempo, and half or double tempo, are choices for the ear: pass `--bpm`, `--beats-per-bar` or `--downbeat-at` (seconds of any beat one) and run it again. A letter is not a chorus: the lyrics or a person say which part is.
@@ -172,7 +154,8 @@ The limits are working values, not norms. A long take, a repeated shot or an eve
 - **Edit music to length** by removing whole bars or phrases at matching musical points and crossfading over a beat; check that no downbeat doubles at the joint. Avoid stretching music audibly.
 - **Fit the song to the film:** an editor does not fade a song out; they take out whole bars so that its own opening and its own ending both stay. `fit-music` plans it, shorter or longer, and grades every join. Play the `--joins-out` file; at `likely heard`, move the film's end to one of the lengths it names, hide the join under a strong sound or a change of scene, or back-time instead.
 - **Hit the ending:** back-time the track (start it earlier) so its real ending lands on the last frame or the logo, instead of fading out a song mid-phrase. `backtime-music` plans it: it finds the track's audible end, cuts the head instead of the tail, moves the entry to a bar line (or a beat when the bars are unknown) when you pass the `beats` file, ramps the entry and never fades the ending. Pass `--land-at` with the final hit's time to land the hit on the logo and let the tail ring on. Listen to the entry, which now starts mid-song.
-- Vary cut density with the energy of the section: every beat only at peaks or a drop, every two beats for most social edits, every bar (four beats) in calm passages (*practitioner rule*). Cutting on every beat from start to finish reads mechanical; let movement inside the shot land on the beat too.
+- At a change of section, preview two options. Open a new view on the downbeat, then try staying through it and revealing that view on the answer. Keep whichever brings out the performance. A moving camera or the arrival of another player can supply the accent.
+
 - Sound can lead picture: start a musical change a few frames before the visual change, or land a hit exactly on the cut.
 
 ## Transitions
@@ -256,7 +239,7 @@ Log and HDR footage is converted by `camera-colour`, also with the user's .cube 
 | Beginner | Pro |
 | --- | --- |
 | Cuts for variety | Cuts for a reason |
-| Opens with a logo or an intro | Opens with the hook |
+| Reuses one opening for every length | Starts where this viewer needs to enter |
 | Every shot the same length | Varies rhythm, holds the key moment |
 | Decorative transitions everywhere | Hard cuts, motivated transitions |
 | Music as loud as the voice | Dialogue first, music 15 to 20 dB under |

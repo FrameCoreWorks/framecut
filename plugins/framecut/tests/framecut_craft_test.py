@@ -1,5 +1,6 @@
 """check-edit: what an editor would send back about a cut that is technically fine."""
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -285,6 +286,33 @@ class Pictures(unittest.TestCase):
         shift = max((j for j in full["joins"] if j["eye_travel"] is not None), key=lambda j: j["eye_travel"])
         self.assertEqual(r["review_point"]["at_seconds"], shift["seconds"])
         self.assertIn(str(shift["motion_after_at"]), r["review_point"]["observation"])
+
+    def test_run_the_skill_review_command_on_an_interview_with_an_insert(self):
+        skill = (ENGINE.parents[1] / "SKILL.md").read_text(encoding="utf-8")
+        command = next(shlex.split(s) for s in skill.split("`") if s.startswith("python3 assets/framecut/framecut.py check-edit "))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project_path = root / command[3]
+            project_path.parent.mkdir()
+            p = json.loads((self.root / "project.json").read_text())
+            shutil.copyfile(self.root / "a.mp4", project_path.parent / "a.mp4")
+            tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+            p["sequences"] = [{"id": "main", "fps": {"num": 25, "den": 1}, "duration": 100,
+                               "clips": [{"asset": "cam", "id": "speaker", "start": 0, "duration": 100}],
+                               "overlays": [{"asset": "cam", "id": "view", "start": 25, "duration": 50,
+                                             "rect": [0, 0, 1, 1], "source_in": tick * 5}]}]
+            project_path.write_text(json.dumps(p))
+            scan = project_path.parent / "analysis/all/cam/analysis.json"
+            scan.parent.mkdir(parents=True)
+            scan.write_text(json.dumps({"source_hash": p["assets"]["cam"]["sha256"], "analyzed_seconds": 12,
+                                        "picture_errors": [{"start": 1.2, "end": 2.9}]}))
+            raw = subprocess.check_output([sys.executable, str(ENGINE.parents[1] / command[1]), *command[2:]], cwd=root)
+            review = json.loads(raw)
+            self.assertEqual(review["intent"], "interview")
+            self.assertEqual(review["review_point"]["at_seconds"], 1)
+            self.assertNotIn("picture_decode_error", codes(review))
+            self.assertTrue((project_path.parent / review["sheets"][0]).is_file())
+            self.assertTrue((project_path.parent / review["path"]).is_file())
 
     def test_joins_are_measured_and_drawn(self):
         r, full = self.check("joins", (0.4, 40, {}), (4.4, 60, {}), (9, 35, {}))
