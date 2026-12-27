@@ -38,8 +38,8 @@ def transition_still(Image, outgoing, incoming, progress, style):
     return Image.blend(outgoing, incoming, progress)
 
 
-def composed_frame(project, root, plan, frame, timeout=600):
-    from fc_media import ffmpeg
+def picture_layers(project, root, plan, frame, timeout, measure=False):
+    """Decode each visible picture once. For readability also keep the ink masks and what lies under them."""
     Image = pillow()
     seq,d = plan['sequence'],plan['deliverable']
     fps = ratio(seq['fps'])
@@ -57,6 +57,7 @@ def composed_frame(project, root, plan, frame, timeout=600):
                 canvas = transition_still(Image,canvas,picture,(frame-event['start'])/overlap,style)
         else:
             canvas = picture
+    bare, layers = None, {}
     for event in seq.get('overlays',[]):
         start = event_start(event,seq)
         if not start <= frame < start+event['duration']:
@@ -64,22 +65,47 @@ def composed_frame(project, root, plan, frame, timeout=600):
         layer_d = dict(d)
         layer_d['width'] = max(2,round(d['width']*event['rect'][2]/2)*2)
         layer_d['height'] = max(2,round(d['height']*event['rect'][3]/2)*2)
-        picture = clip_frame(root,project['assets'][event['asset']],event,layer_d,fps,frame-start,timeout,event.get('alpha')=='straight')
-        canvas.alpha_composite(picture,(round(d['width']*event['rect'][0]),round(d['height']*event['rect'][1])))
+        straight = event.get('alpha') == 'straight'
+        picture = clip_frame(root,project['assets'][event['asset']],event,layer_d,fps,frame-start,timeout,straight)
+        at = round(d['width']*event['rect'][0]), round(d['height']*event['rect'][1])
+        if measure and straight:
+            if bare is None:
+                bare = canvas.copy()
+            mask = Image.new('L', canvas.size)
+            mask.paste(picture.getchannel('A'), at)
+            layers[event['id']] = mask
+        elif bare is not None:
+            bare.alpha_composite(picture, at)
+        canvas.alpha_composite(picture, at)
+    picture = canvas.convert('RGB')
+    return picture, layers, bare.convert('RGB') if bare is not None else picture
+
+
+def add_writing(root, plan, frame, timeout, pictures):
+    """Draw the same instant on one picture or a picture and its black and white controls."""
+    from fc_media import ffmpeg
     if not ass_events(plan['ass']):
-        return canvas.convert('RGB')
+        return pictures
     require(has_filter('ass'), LIBASS_MISSING, 'missing_capability')
+    Image = pillow()
     with tempfile.TemporaryDirectory(prefix='.framecut-type-',dir=root) as tmp:
         directory = Path(tmp)
-        # Uncompressed RGB for this one-frame handoff. Only the published still needs PNG compression.
-        canvas.convert('RGB').save(directory/'picture.ppm')
+        for n, picture in enumerate(pictures, 1):
+            picture.save(directory/f'picture-{n}.ppm')
         (directory/'captions.ass').write_text(plan['ass'],encoding='utf-8')
-        # ASS sees the original timeline time, including entry/exit and keyed text.
-        stamp = f'{float(Fraction(frame)/fps):.12f}'
-        ffmpeg(['-i','picture.ppm','-vf',f'settb=AVTB,setpts={stamp}/TB,{ass_filter(directory)},format=rgb24',
-                '-frames:v','1','-threads','1','composite.ppm'],timeout,directory)
-        with Image.open(directory/'composite.ppm') as output:
-            return output.copy()
+        stamp = f'{float(Fraction(frame)/ratio(plan["sequence"]["fps"])):.12f}'
+        ffmpeg(['-i','picture-%d.ppm','-vf',f'settb=AVTB,setpts={stamp}/TB,{ass_filter(directory)},format=rgb24',
+                '-fps_mode','passthrough','-frames:v',str(len(pictures)),'-threads','1','composite-%d.ppm'],timeout,directory)
+        result = []
+        for n in range(1, len(pictures) + 1):
+            with Image.open(directory/f'composite-{n}.ppm') as output:
+                result.append(output.copy())
+        return result
+
+
+def composed_frame(project, root, plan, frame, timeout=600):
+    picture, _, _ = picture_layers(project, root, plan, frame, timeout)
+    return add_writing(root, plan, frame, timeout, [picture])[0]
 
 
 def preview_frame(project, root, deliverable_id, frame, out_relative, timeout=600):

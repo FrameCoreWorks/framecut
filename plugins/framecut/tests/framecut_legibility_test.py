@@ -123,6 +123,32 @@ class Film(unittest.TestCase):
         self.assertEqual(first.tobytes(), late.tobytes())
 
     @unittest.skipUnless(has_filter('ass'), 'FFmpeg without libass')
+    def test_title_and_masks_share_the_frame_and_keep_the_same_time(self):
+        from unittest.mock import patch
+        from PIL import ImageChops
+        from fc_board import composed_frame
+        from fc_legibility import look, WRITTEN
+        from fc_render import compile_project
+        p = json.loads(json.dumps(self.project))
+        seq = p['sequences'][0]
+        insert = {'id': 'cutaway', 'asset': 'sky', 'alpha': 'opaque', 'rect': [.1, .2, .3, .4], 'start': 8, 'duration': 25}
+        seq['overlays'].append(insert)
+        seq['texts'] = [{'id': 'title', 'text': 'Now', 'start': 8, 'duration': 32, 'animation': 'pop'}]
+        plan = compile_project(p, self.root, 'tall')
+        with patch('fc_board.clip_frame', wraps=clip_frame) as decoded, patch('fc_media.ffmpeg', wraps=ffmpeg) as writing:
+            picture, layers, bare = look(p, self.root, plan, 10, 60)
+        self.assertEqual((decoded.call_count, writing.call_count), (3, 1))
+        self.assertEqual(list(layers), ['label', WRITTEN])
+        self.assertEqual(picture.tobytes(), composed_frame(p, self.root, plan, 10).tobytes())
+        clean = {**plan, 'sequence': {**seq, 'overlays': [insert]}, 'ass': ''}
+        self.assertEqual(bare.tobytes(), composed_frame(p, self.root, clean, 10).tobytes())
+        controls = [composed_frame(p, self.root, {**plan, 'sequence': {**seq, 'clips': [], 'overlays': [], 'background': c}}, 10)
+                    for c in ('#000000', '#FFFFFF')]
+        alpha = ImageChops.invert(ImageChops.subtract(controls[1].getchannel('G'), controls[0].getchannel('G')))
+        self.assertIsNotNone(alpha.getbbox())
+        self.assertEqual(layers[WRITTEN].tobytes(), alpha.tobytes())
+
+    @unittest.skipUnless(has_filter('ass'), 'FFmpeg without libass')
     def test_native_titles_are_measured_with_their_own_outline(self):
         project = json.loads(json.dumps(self.project))
         project['sequences'][0]['overlays'] = []

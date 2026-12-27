@@ -117,26 +117,15 @@ def moments(seq, plan):
 
 
 def look(project, root, plan, frame, timeout):
-    """The finished frame and the opacity of every layer written on it, by layer ID."""
+    """The finished frame, the opacity of each written layer, and the picture without writing for face detection."""
     from PIL import Image, ImageChops
-    from fc_picture import clip_frame
-    from fc_board import composed_frame
-    seq, d = plan['sequence'], plan['deliverable']
-    layers = {}
-    for event in seq.get('overlays', []):
-        start = event_start(event, seq)
-        if event.get('alpha') != 'straight' or not start <= frame < start + event['duration']:
-            continue
-        size = {'width': max(2, round(d['width'] * event['rect'][2] / 2) * 2), 'height': max(2, round(d['height'] * event['rect'][3] / 2) * 2)}
-        layer = clip_frame(root, project['assets'][event['asset']], event, {**d, **size}, ratio(seq['fps']), frame - start, timeout, True)
-        whole = Image.new('L', (d['width'], d['height']))
-        whole.paste(layer.getchannel('A'), (round(d['width'] * event['rect'][0]), round(d['height'] * event['rect'][1])))
-        layers[event['id']] = whole
+    from fc_board import add_writing, picture_layers
+    picture, layers, bare = picture_layers(project, root, plan, frame, timeout, measure=True)
     if ass_events(plan['ass']):
-        on = [composed_frame(project, root, {**plan, 'sequence': {**seq, 'clips': [], 'overlays': [], 'background': c}}, frame, timeout).getchannel('G')
-              for c in ('#000000', '#FFFFFF')]
-        layers[WRITTEN] = ImageChops.invert(ImageChops.subtract(on[1], on[0]))
-    return composed_frame(project, root, plan, frame, timeout), layers
+        tests = [picture, Image.new('RGB', picture.size, 'black'), Image.new('RGB', picture.size, 'white')]
+        picture, black, white = add_writing(root, plan, frame, timeout, tests)
+        layers[WRITTEN] = ImageChops.invert(ImageChops.subtract(white.getchannel('G'), black.getchannel('G')))
+    return picture, layers, bare
 
 
 def on_faces(alpha, faces):
@@ -156,7 +145,6 @@ def on_faces(alpha, faces):
 
 
 def check_legibility(project, root, deliverable, sheet=None, timeout=600, python=None):
-    from fc_board import composed_frame
     from fc_core import FrameCutError
     from fc_faces import find_faces
     from PIL import ImageChops
@@ -169,7 +157,7 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
     seen, cells = [], 0
 
     def one(frame):
-        picture, layers = look(project, root, plan, frame, timeout)
+        picture, layers, bare = look(project, root, plan, frame, timeout)
         result, count = [], 0
         for name, alpha in layers.items():
             above = list(layers.values())[list(layers).index(name) + 1:]
@@ -180,7 +168,6 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
             places, cells = weak_places(picture, alpha, covered)
             count += cells
             result += [(frame, name, place, picture.crop(around(place['box'], picture.size))) for place in places]
-        bare = composed_frame(project, root, {**plan, 'ass': '', 'sequence': {**seq, 'overlays': [e for e in seq.get('overlays', []) if e.get('alpha') != 'straight']}}, frame, timeout)
         return result, count, (frame, picture, layers, bare)
 
     with ThreadPoolExecutor(3) as pool:
