@@ -10,6 +10,7 @@ TESTS = Path(__file__).resolve().parent
 ENGINE = TESTS.parent / "skills/framecut/assets/framecut"
 sys.path[:0] = [str(ENGINE), str(TESTS)]
 from fc_core import FrameCutError  # noqa: E402
+from fc_media import transcript_import  # noqa: E402
 from fc_sound import sound_cues  # noqa: E402
 from framecut_craft_test import project  # noqa: E402
 
@@ -39,6 +40,29 @@ class SoundCues(unittest.TestCase):
         self.assertIn("c1", r["warnings"][0])
         with self.assertRaises(FrameCutError):
             sound_cues(project(*CLIPS), "other")
+
+    def test_segment_only_recorder_follows_trim_and_anchor(self):
+        p = project({"duration": 125, "mute": True}, audio=[
+            {"asset": "song", "id": "mic", "anchor": {"clip": "c1", "offset": 25},
+             "duration": 75, "bus": "dialogue", "source_in": 50}])
+        p["analyses"]["song"] = transcript_import(p["assets"]["song"], {
+            "segments": [{"text": "Stop", "start": 1.5, "end": 3.5},
+                         {"text": "Later", "start": 5, "end": 6}]})
+        result = sound_cues(p, "main")
+        self.assertEqual(result["speech"], [[1, 2.5]])
+        self.assertEqual(result["free_of_speech"], [[0, 1], [2.5, 5]])
+        self.assertFalse(result["warnings"])
+
+    def test_unknown_timing_is_not_permission_to_play_over_speech(self):
+        p = project({"duration": 125})
+        for data in ({}, {"segments": [{"text": "Unknown"}]},
+                     {"timing": "manual", "words": [{"text": "First", "start": 0, "end": .5}, {"text": "Then"}]}):
+            with self.subTest(data=data):
+                p["analyses"]["cam"] = transcript_import(p["assets"]["cam"], data)
+                result = sound_cues(p, "main")
+                self.assertEqual(result["speech"], [[0, 5]])
+                self.assertEqual(result["free_of_speech"], [])
+                self.assertIn("c1", result["warnings"][0])
 
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -7,7 +7,7 @@ BREATH = 1.0      # a pause in speech this long can carry a melody or an effect
 
 
 def _spoken(project, seq, fps):
-    """Seconds in which someone speaks: from the words where a transcript exists, else the whole dialogue event."""
+    """Reserve heard words or timed phrases. An unknown position could fall anywhere in the event."""
     spans, guessed = [], []
     for event in [*seq["clips"], *seq.get("audio", [])]:
         asset = project["assets"].get(event.get("asset"))
@@ -15,19 +15,16 @@ def _spoken(project, seq, fps):
             continue
         at = float(event_start(event, seq) / fps)
         length = float(event["duration"] / fps)
-        words = project["analyses"].get(event["asset"], {}).get("words")
-        if words is None:
-            guessed.append(event["id"])
-            spans.append((at, at + length))
-            continue
-        if event.get("speed_curve"):
+        analysis = project["analyses"].get(event["asset"], {})
+        units = analysis.get("words") or analysis.get("segments")
+        if event.get("speed_curve") or not units or any(u.get("start") is None or u.get("end") is None for u in units):
             guessed.append(event["id"])
             spans.append((at, at + length))
             continue
         start, taken = map(float, span_seconds(asset, event, fps))
         slower = length / taken if taken else 1
         spans += [(at + (max(w["start"], start) - start) * slower, at + (min(w["end"], start + taken) - start) * slower)
-                  for w in words if w.get("start") is not None and w["end"] > start and w["start"] < start + taken]
+                  for w in units if w["end"] > start and w["start"] < start + taken]
     joined = []
     for a, b in sorted(spans):
         if joined and a <= joined[-1][1] + JOIN:
@@ -89,7 +86,7 @@ def sound_cues(project, sequence_id):
     strong.sort(key=lambda m: m["t"])
     warnings = []
     if guessed:
-        warnings.append("No word times for " + ", ".join(guessed[:8]) + ": the whole clip counts as speech. Transcribe it, or mute a clip nobody speaks in.")
+        warnings.append("Speech timing uncertain for " + ", ".join(guessed[:8]) + ". The whole clip counts as speech. Check the transcript and any speed changes.")
     sounds = {bus: sum(e.get("bus", "dialogue") == bus and not e.get("mute") for e in seq.get("audio", [])) for bus in ("music", "sfx")}
     return {"status": "ready", "sequence": sequence_id, "seconds": round(total, 3), "fps": {"num": fps.numerator, "den": fps.denominator}, "moments": moments, "speech": speech,
             "free_of_speech": free, "strongest": [[m["t"], m["label"]] for m in strong], "placed": sounds, "warnings": warnings,
