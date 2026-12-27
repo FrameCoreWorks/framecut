@@ -15,7 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from fc_core import (FrameCutError, VERSION, plugin_version, atomic_json, confined, file_hash, fingerprint,
-                     identifier, number, require, source_clock)
+                     identifier, number, read_json, require, source_clock)
 
 import fc_shots
 
@@ -211,17 +211,57 @@ def capabilities():
     return result
 
 
-def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8):
+def analysis_tools():
+    """One tool identity per batch, including FFmpeg build options and the local measurement code."""
+    import fc_camera
+    import fc_core
+    pillow = None
+    if fc_shots.available():
+        import PIL
+        pillow = PIL.__version__
+    return fingerprint([sys.version, pillow, *(run([tool, "-version"], 10)[0] for tool in ("ffmpeg", "ffprobe")),
+                        *(file_hash(path) for path in (__file__, fc_shots.__file__, fc_camera.__file__, fc_core.__file__))])
+
+
+def inspection_key(asset, max_seconds, thumbnails, tools):
+    from fc_camera import camera_of
+    probe = asset["probe"]
+    return fingerprint([tools, asset["sha256"], asset["kind"], probe, camera_of(asset),
+                        min(probe["duration"], max_seconds), thumbnails if asset["kind"] == "video" else None])
+
+
+def inspection_proof(folder, key, data):
+    files = {row["file"]: row["sha256"] for row in data.get("sheets", []) + data["thumbnails"]}
+    files["analysis.json"] = file_hash(folder / "analysis.json")
+    if data.get("decoded_pts_file"):
+        files[data["decoded_pts_file"]] = file_hash(folder / data["decoded_pts_file"])
+    return {"files": files, "proof": fingerprint([key, files])}
+
+
+def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8, reuse_key=None):
     """Shot list with measured cards, labelled contact sheets, pauses and thumbnails; never a semantic judgment."""
     source = confined(root, asset["path"], True)
     require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     final = Path(out_dir)
+    if reuse_key and final.is_dir():
+        message = f"Analysis of {final.name} is incomplete or has different inputs. Use a new --out folder."
+        path = confined(final, ".reuse.json")
+        require(path.is_file(), message)
+        receipt = read_json(path)
+        files = receipt.get("files") if isinstance(receipt, dict) else None
+        require(isinstance(files, dict) and "analysis.json" in files and receipt.get("proof") == fingerprint([reuse_key, files]), message)
+        for name, digest in files.items():
+            saved = confined(final, name)
+            require(saved.is_file() and file_hash(saved) == digest, f"{name} is missing or changed. Use a new --out folder.")
+        return read_json(final / "analysis.json")
     require(not final.exists(), f"Analysis directory already exists: {final.name}")
     final.parent.mkdir(parents=True, exist_ok=True)
     # Built beside the target and renamed at the end, so a failure leaves nothing that blocks a retry.
     folder = Path(tempfile.mkdtemp(prefix=".framecut-analysis-", dir=final.parent))
     try:
         result = _inspect(root, source, asset, folder, max_seconds, thumbnails)
+        key = reuse_key or inspection_key(asset, max_seconds, thumbnails, analysis_tools())
+        atomic_json(folder / ".reuse.json", inspection_proof(folder, key, result))
         os.rename(folder, final)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)

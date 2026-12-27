@@ -164,6 +164,52 @@ class Analysis(unittest.TestCase):
         self.assertEqual(frames.times, [f / 25 for f in range(15)])
         self.assertEqual(counts, [15])
 
+    def test_only_complete_unchanged_analyses_and_overviews_are_reused(self):
+        from unittest.mock import patch
+        from framecut import analyze_all
+        from fc_core import FrameCutError
+        path = self.root / 'clip.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=1',
+                        '-f', 'lavfi', '-i', 'sine=d=1', '-map', '0', '-map', '1', '-map', '1', str(path)], check=True)
+        clip = ingest(self.root, path.name, 'one')
+        project = {'assets': {'one': clip}}
+        inspect = lambda count=1: analyze_all(self.root, project, 'look', 8, count)
+        out = self.root / 'look'
+        first = inspect()
+        page = out / first['overview'][0]['file']
+        original = page.read_bytes()
+        with patch('fc_media.ffmpeg', side_effect=AssertionError('decoded again')):
+            self.assertEqual(inspect(), first)
+        with self.assertRaisesRegex(FrameCutError, '--out'):
+            inspect(2)
+        clip['probe']['audio_index'] = 2
+        with self.assertRaisesRegex(FrameCutError, '--out'):
+            inspect()
+        clip['probe']['audio_index'] = 1
+        with patch('fc_media.analysis_tools', return_value='different'):
+            with self.assertRaisesRegex(FrameCutError, '--out'):
+                inspect()
+        for saved in [page, *(out / 'one' / name for name in ('sheet-01.jpg', 'source-pts.json', 'frame-000.jpg', 'analysis.json'))]:
+            data = saved.read_bytes()
+            saved.write_bytes(data + b' ')
+            with self.assertRaises(FrameCutError):
+                inspect()
+            saved.unlink()
+            with self.assertRaises(FrameCutError):
+                inspect()
+            saved.write_bytes(data)
+        project['assets']['another'] = clip
+        second = inspect()
+        self.assertEqual({c['asset'] for c in second['overview'][0]['cells']}, {'one', 'another'})
+        self.assertNotEqual(first['overview'][0]['file'], second['overview'][0]['file'])
+        self.assertEqual(page.read_bytes(), original)
+        self.assertEqual(inspect(), second)
+        dest = out / 'one' / 'frame-000.jpg'
+        dest.rename(dest.with_name('safe.jpg'))
+        dest.symlink_to(dest.with_name('safe.jpg'))
+        with self.assertRaisesRegex(FrameCutError, 'Symlink'):
+            inspect()
+
     def test_command_prints_a_short_shot_table(self):
         self.analyze(shot(1, RED, 30) + shot(2, BLUE, 30))
         from framecut import analysis_summary

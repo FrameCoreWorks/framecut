@@ -388,12 +388,12 @@ def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None):
     return sheets, omitted
 
 
-def overview(entries, folder, ffmpeg):
+def overview(entries, folder, ffmpeg, prefix="overview"):
     """One set of sheets for many clips: `entries` are (asset id, source, probe, shots, onto); `onto` gives the filters for a size. Long shots show two pictures."""
     total = sum(len(shots) for _, _, _, shots, _ in entries)
     cells = [{"source": source, "probe": probe, "onto": onto, "asset": name, "shot": shot["shot"], "source_seconds": round(shot["start"] + share * shot["seconds"], 3)}
              for name, source, probe, shots, onto in entries for shot in shots for share in ((.25, .75) if shot["seconds"] >= 2 and total <= MAX_CELLS / 2 else (.5,))]
-    return draw_sheets(cells[:MAX_CELLS], folder, "overview", ffmpeg)[0], max(0, len(cells) - MAX_CELLS)
+    return draw_sheets(cells[:MAX_CELLS], folder, prefix, ffmpeg)[0], max(0, len(cells) - MAX_CELLS)
 
 
 def found_sheet(project, root, shots, target):

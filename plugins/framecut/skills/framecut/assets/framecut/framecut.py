@@ -156,33 +156,54 @@ def analysis_summary(data, out):
             "table": table[:150], "limitations": data["limitations"] + ([f"The table shows 150 of {len(table)} shots; the rest is in analysis.json."] if len(table) > 150 else [])}
 
 
+def analysis_overview(folder, entries, key):
+    """Reuse complete overviews only. Adding footage keeps the previous pages intact."""
+    from fc_shots import available, overview
+    from fc_media import ffmpeg
+    if not entries or not available():
+        return [], 0
+    record = confined(folder, f".overview-{key}.json")
+    if record.is_file():
+        data = read_json(record)
+        message = "Saved overview has changed. Use a new --out folder."
+        require(isinstance(data, dict) and data.get("proof") == fingerprint([key, data.get("sheets"), data.get("omitted")]), message)
+        for sheet in data["sheets"]:
+            page = confined(folder, sheet["file"])
+            require(page.is_file() and file_hash(page) == sheet["sha256"], message)
+        return data["sheets"], data["omitted"]
+    prefix = f"overview-{key[:16]}" if any(folder.glob("overview-*.jpg")) else "overview"
+    with tempfile.TemporaryDirectory(dir=folder) as stage:
+        sheets, omitted = overview(entries, Path(stage), ffmpeg, prefix)
+        for sheet in sheets:
+            target = confined(folder, sheet["file"])
+            require(not target.exists(), "Overview page exists. Use a new --out folder.")
+            os.link(Path(stage) / sheet["file"], target)
+        atomic_json(record, {"sheets": sheets, "omitted": omitted, "proof": fingerprint([key, sheets, omitted])})
+    return sheets, omitted
+
+
 def analyze_all(root, project, out, max_seconds, thumbnails):
     """Every picture and sound source, each in its own folder, plus one overview; finished analyses are reused."""
-    from fc_shots import available, overview
-    from fc_camera import camera_filters, camera_of
-    from fc_media import ffmpeg
+    from fc_camera import camera_filters
+    from fc_media import analysis_tools, inspection_key
     folder = confined_output(root, out)
     folder.mkdir(parents=True, exist_ok=True)
-    assets, entries, limits = {}, [], []
+    tools = analysis_tools()
+    assets, entries, limits, views = {}, [], [], []
     for name, asset in project["assets"].items():
         if asset["kind"] == "image":
             continue
-        saved = folder / name / "analysis.json"
-        data = read_json(saved) if saved.is_file() else None
-        require(not data or asset["kind"] != "video" or "picture_errors" in data,
-                f"The analysis of {name} predates picture error reporting. Use a new --out folder.")
-        if data and data["source_hash"] == asset["sha256"] and data["analyzed_seconds"] == min(asset["probe"]["duration"], max_seconds) and "silence_gate" in data and data.get("camera") == camera_of(asset):
-            require(file_hash(confined(root, asset["path"], True)) == asset["sha256"], f"Source changed: {name}", "stale_source")
-        else:
-            data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails)
+        key = inspection_key(asset, max_seconds, thumbnails, tools)
+        data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails, reuse_key=key)
         summary = analysis_summary(data, f"{out}/{name}")
         assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences", "picture_errors")}
         if summary["picture_errors"]:
             limits.append(f"{name} — {summary['limitations'][0]}")
         if data.get("shots"):
+            views.append((name, key))
             entries.append((name, confined(root, asset["path"], True), asset["probe"], data["shots"], lambda size, asset=asset: camera_filters(root, asset, size)))
     require(assets, "The project has no video or audio to analyze")
-    sheets, left_out = overview(entries, folder, ffmpeg) if available() else ([], 0)
+    sheets, left_out = analysis_overview(folder, entries, fingerprint(views))
     if left_out:
         limits.append(f"The overview leaves out {left_out} pictures; read those clips' own sheets.")
     return {"out": out, "assets": assets, "overview": sheets, "limitations": limits}

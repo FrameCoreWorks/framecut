@@ -202,7 +202,9 @@ Length does not change how a film is ordered; the render works in parts by itsel
 - The sound of a cut far into an MP4, MOV, M4A or WAV recording is read from just before the cut. Other containers are read from their start, which is slower with many cuts: convert those first.
 - The cache budget follows the film; the render stops before it starts only when the disk is too small.
 
-`analyze` looks at the first 30 minutes of a recording unless `--max-seconds` says more (at most 21600), and says so in `limitations`.
+`analyze` looks at the first 30 minutes unless `--max-seconds` sets a different length (at most 21600). Check `partial` and `picture_errors`. A window marked `analysis_end` may extend beyond the sample. For `unlocated` the decoder reported a problem without a reliable picture time.
+
+Repeat `analyze --asset all` with the same `--out` to resume or add sources. FrameCut checks the selected streams, colour settings, sample length, thumbnail count, measurement code, tools and saved files. Unchanged sources and overview pages need no decoding. Added pictures get a new overview alongside the original. Use the page names the command returns. Choose a fresh folder after changing settings or if a saved file is missing, altered or from a previous engine.
 
 ### Render time budget and long renders
 
