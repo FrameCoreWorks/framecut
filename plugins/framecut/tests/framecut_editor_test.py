@@ -171,6 +171,21 @@ class Contracts(unittest.TestCase):
         self.assertEqual(plan['cuts'][-1]['start'], 66)
         self.assertEqual(times.call_count, 2 * len(lines))
 
+    def test_rechecking_many_shots_reads_each_pause_once_in_source_order(self):
+        from unittest.mock import patch
+        from fractions import Fraction
+        p = synthetic()
+        seq = p['sequences'][0]
+        seq['clips'] = [{'id': f's{i}', 'asset': 'a', 'start': 30 * i, 'duration': 30, 'source_in': 1000 * (9 - i)}
+                        for i in range(10)]
+        spans = [{'start': i + .1, 'end': i + .9} for i in (5, 9, 4, 0)]
+        spans += [{'start': 3, 'end': 4}, {'start': 7, 'end': 7.1}, {'start': 7.2, 'end': 7.3}]
+        with patch('fc_captions.Fraction', side_effect=Fraction) as times:
+            plan = plan_silence_cuts(p, 'main', spans)
+        self.assertEqual(times.call_count, 2 * len(spans))
+        self.assertEqual([c['clip'] for c in plan['cuts']], ['s9', 's6', 's5', 's4', 's0'])
+        self.assertEqual([c['silence'] for c in plan['skipped']], [[7, 7.1], [7.2, 7.3]])
+
     def test_a_quiet_reply_is_protected_with_incomplete_speech_times(self):
         p = synthetic()
         spans = [{'start': 2, 'end': 4}, {'start': 6, 'end': 8}]

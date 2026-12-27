@@ -63,6 +63,7 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
     units = speech.get("words") or speech.get("segments", [])
     words = WordTimes([w for w in units if w.get("start") is not None and w.get("end") is not None])
     gaps = list(_untimed(units)) if len(words.units) < len(units) else []
+    pauses = WordTimes(silences) if len(clips) > 1 else None
     ids = {e["id"] for lane in ("clips", "audio", "overlays", "texts") for e in seq.get(lane, [])}
     cuts, skipped = [], []
     for index, clip in enumerate(clips):
@@ -70,8 +71,9 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
             continue
         rel_start, length = span_seconds(asset, clip, fps)
         end_frame = clip["start"] + clip["duration"]
-        for silence in silences:
-            s, e = Fraction(str(silence["start"])), Fraction(str(silence["end"]))
+        nearby = pauses.near(rel_start, rel_start + length) if pauses else ((row, None) for row in silences)
+        for silence, span in nearby:
+            s, e = span or (Fraction(str(silence["start"])), Fraction(str(silence["end"])))
             if e <= rel_start or s >= rel_start + length:
                 continue
             where = {"clip": clip["id"], "silence": [float(s), float(e)]}
