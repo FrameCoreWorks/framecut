@@ -337,6 +337,9 @@ def main(given, out, settings, report):
         music = np.memmap(told['backing'], np.float32, 'r')
         try:
             backing = remove_backing(source, music, work[1], told['backing_at'])
+            # A real pan needs no delay. Reject nearly identical channels that would amplify small differences.
+            if told.get('center') and (backing['offset_samples'] or not .95 <= abs(backing['gain']) <= 5):
+                raise ValueError('No clear stereo pan')
         except ValueError as error:
             Path(report).write_text(json.dumps({'backing_error': str(error)}))
             return

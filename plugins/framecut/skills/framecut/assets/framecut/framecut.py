@@ -315,7 +315,8 @@ def main(argv=None):
             q.add_argument("--strength", type=float, default=18, help="How many decibels lower the room gets, 0 (leave it) to 40")
             q.add_argument("--level", type=float, default=6, help="How far a quiet or loud line may be moved, 0 to 12 decibels")
             q.add_argument("--keep-tone", action="store_true", help="Leave boom, dullness and sharp s as recorded")
-            q.add_argument("--channel", choices=("auto", "mix", "left", "right"), default="auto", help="Which side of a stereo recording holds the voice")
+            q.add_argument("--channel", choices=("auto", "mix", "left", "right", "center"), default="auto",
+                           help="Use center only for identical dialogue on both sides with music panned to one side")
             q.add_argument("--backing", help="Ingested ID of the same music recording without the interview, to subtract before cleaning")
             q.add_argument("--backing-at", type=float, default=0, help="When the backing starts relative to the first interview sound in seconds, within two seconds (negative if already playing)")
             q.add_argument("--python", help="Python with onnxruntime and numpy (default: the one running FrameCut)")

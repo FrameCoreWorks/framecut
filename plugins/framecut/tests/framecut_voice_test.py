@@ -238,6 +238,30 @@ class VoiceTest(unittest.TestCase):
         save(self.root / 'a.wav', np.concatenate([a, gap]), np.concatenate([gap, b]))
         self.assertEqual(self.clean(self.project('a.wav'), tone=False)['channel'], 'mix')
 
+    def test_identical_dialogue_survives_music_on_both_channels(self):
+        speaker = lines(.05, .06, .05)
+        bed = np.random.default_rng(42).normal(0, .06, len(speaker))
+        save(self.root / 'dub.wav', speaker + .4 * bed, speaker + bed)
+        result = self.clean(self.project('dub.wav'), channel='center', tone=False, level=0)
+        self.assertEqual(result['channel'], 'center')
+        self.assertIn('center', [w['code'] for w in result['warnings']])
+        self.assertAlmostEqual(result['center']['gain'], -1.4 / .6, delta=.03)
+        done = load(self.root / result['voice']['path'])
+        self.assertEqual(len(done), len(speaker))
+        self.assertEqual(shift(speaker, done), 0)
+        self.assertGreater(float(done @ speaker) / np.linalg.norm(done) / np.linalg.norm(speaker), .98)
+
+    def test_center_refuses_mono_small_differences_and_separate_speakers(self):
+        voice = lines(.05, .06)
+        other = np.random.default_rng(12).normal(0, .05, len(voice))
+        gap = np.zeros(len(voice))
+        for channels in ((voice,), (voice, voice), (voice + other, voice + .9 * other),
+                         (np.r_[voice, gap], np.r_[gap, voice])):
+            save(self.root / 'test.wav', *channels)
+            with self.assertRaises(FrameCutError):
+                self.clean(self.project('test.wav'), channel='center')
+        self.assertFalse((self.root / 'media/cam-voice.wav').exists())
+
     def test_sides_that_cancel_are_not_added(self):
         voice = lines(.15, .15)
         save(self.root / 'a.wav', voice, -voice)

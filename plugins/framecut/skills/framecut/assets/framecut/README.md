@@ -362,13 +362,15 @@ Inside blur and pixelation on video inspect faces on each displayed frame in bat
 ### A clean voice
 
 ```bash
-python3 framecut.py clean-voice project.json --asset camera --voice media/camera-voice.wav --sample checks/voice.wav --out voice.json --ops-out voice-ops.json [--strength 18] [--level 6] [--keep-tone] [--channel auto|mix|left|right] [--python /absolute/isolated/bin/python]
+python3 framecut.py clean-voice project.json --asset camera --voice media/camera-voice.wav --sample checks/voice.wav --out voice.json --ops-out voice-ops.json [--strength 18] [--level 6] [--keep-tone] [--channel auto|mix|left|right|center] [--python /absolute/isolated/bin/python]
 python3 framecut.py apply project.json --ops voice-ops.json --base-revision N --reason "Clean voice"
 ```
 
 It processes the selected channel, cuts below 80 Hz and lowers room noise with the bundled [voice model](../voice/README.md). It corrects broad tone by up to 5 dB, softens sharp s sounds and brings the voice to -20 dB with peaks under -2 dB. `--strength` sets the room reduction in dB. Echo, singing and other voices can remain.
 
-For an interview dubbed over music, first ingest the same music recording alone, including the singer if present. Try a comparison before applying.
+For music under an interview, check each side first. If the dialogue is identical on the left and right and a steady song is louder on one side, try `--channel center` with `--sample`. The difference between channels supplies the music to subtract. **A speaker louder on one side can disappear.** Avoid this with separate microphones, moving people or different voices on each channel. Compare the sample before applying. This mode is always explicit.
+
+For mono or stereo when you have the separate music recording, ingest that track alone, including the singer if present. Try a comparison before applying.
 
 ```bash
 python3 framecut.py clean-voice project.json --asset tape --backing song --backing-at 12.4 --strength 0 --keep-tone --voice media/dialogue.wav --sample checks/compare.wav --out match.json --ops-out dialogue-ops.json
