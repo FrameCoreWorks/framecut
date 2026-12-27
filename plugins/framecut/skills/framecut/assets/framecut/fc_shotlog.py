@@ -53,6 +53,7 @@ def write_notes(project, analyses, notes, log):
         held = log["assets"].get(name)
         same = held and held["source_hash"] == data["source_hash"]
         log["assets"][name] = {"source_hash": data["source_hash"], "notes": held["notes"] if same else [],
+                               "picture_errors": data.get("picture_errors", []),
                                "shots": [{"shot": s["shot"], "start": s["start"], "end": s["end"]} for s in data.get("shots", [])]}
     for name, lines in notes.items():
         require(name in project["assets"] and name in log["assets"], f"No analysis of {name}; run analyze first")
@@ -95,6 +96,11 @@ def undescribed(entry, shots):
             yield {**shot, "start": start}
 
 
+def picture_risk(data, place):
+    hits = [e for e in data.get("picture_errors", []) if e["start"] < place["end"] and e["end"] > place["start"]]
+    return {"picture_errors": hits} if hits else {}
+
+
 def to_describe(project, analyses, log):
     """The shots nobody has described yet, each with the contact sheet that shows it."""
     rows = []
@@ -107,7 +113,7 @@ def to_describe(project, analyses, log):
         for sheet in data.get("sheets", []):
             for cell in sheet["cells"]:
                 where.setdefault(cell["shot"], folder + sheet["file"])
-        rows += [{"asset": name, "shot": s["shot"], "start": s["start"], "end": s["end"], "sheet": where.get(s["shot"])}
+        rows += [{"asset": name, "shot": s["shot"], "start": s["start"], "end": s["end"], "sheet": where.get(s["shot"]), **picture_risk(data, s)}
                  for s in undescribed(entry, data.get("shots", []))]
     return rows
 
@@ -170,8 +176,9 @@ def find_shots(project, log, queries, limit=12, asset=None, unused=False):
         if best < FITS or unused and row["used_in"]:
             continue
         around = " ".join(row["said"][max(0, (place or 0) - 6):(place or 0) + 14]) if row["said"] else ""
-        found.append({"score": round(best, 2), **{k: row[k] for k in ("asset", "shot", "start", "end", "note", "best")}, "said": around, "matched": matched, "used_in": row["used_in"]})
-    found.sort(key=lambda f: (-f["score"], not f["best"], f["end"] - f["start"], f["asset"], f["start"]))
+        found.append({"score": round(best, 2), **{k: row[k] for k in ("asset", "shot", "start", "end", "note", "best")},
+                      **picture_risk(log["assets"][row["asset"]], row), "said": around, "matched": matched, "used_in": row["used_in"]})
+    found.sort(key=lambda f: (-f["score"], "picture_errors" in f, not f["best"], f["end"] - f["start"], f["asset"], f["start"]))
     if len(found) > limit:
         limits.append(f"{len(found) - limit} weaker answers are left out; raise --limit to see them.")
     return {"queries": list(queries), "shots": found[:limit], "limitations": limits}

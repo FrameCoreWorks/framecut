@@ -252,10 +252,14 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
             if omitted:
                 result["limitations"].append(f"The contact sheets leave out the last {omitted} shots; analyze a shorter stretch to see them.")
         elif asset["kind"] == "video":
-            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-threads", "2", "-i", str(source),
+            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "level+info", "-threads", "2", "-i", str(source),
                           "-t", str(length), "-an", "-vf", "setpts=PTS-STARTPTS,select='gt(scene,0.3)',showinfo", "-f", "null", "-"], max(60, int(length * 3)))
             result["scenes"] = [float(x) for x in re.findall(r"pts_time:([\d.]+)", log)]
+            result["picture_errors"] = fc_shots.picture_errors(source, asset["probe"], length, run) if "[error]" in log else []
             result["limitations"].append("Pillow is missing, so there is no shot list or contact sheet and only strong hard cuts are listed in scenes; install Pillow and analyze again.")
+        if result.get("picture_errors"):
+            result["limitations"].insert(0, "Picture decode errors. Inspect before and after each estimated interval, including the next keyframe. "
+                                         "A detected cut or effect there may be damage. Cover bad pictures with a cutaway and check the sound separately.")
         for i in range(1 if asset["kind"] == "image" else thumbnails):
             # The last picture of a short clip can end before the nominal grid point, so stay inside the clip.
             t = 0 if asset["kind"] == "image" else min(max(0, (i + 0.5) * length / thumbnails), max(0, length - 0.15))

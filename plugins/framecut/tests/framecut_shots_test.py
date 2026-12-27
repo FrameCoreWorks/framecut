@@ -169,6 +169,51 @@ class Analysis(unittest.TestCase):
     def test_continuous_sound_has_no_pause(self):
         self.assertEqual(self.analyze(None, "anoisesrc=a=0.05:d=5:s=1")['silences'], [])
 
+    def test_an_avi_decoder_error_can_spoil_the_picture_up_to_the_next_keyframe(self):
+        from framecut import analysis_summary
+        from fc_shotlog import write_notes, to_describe, find_shots
+        path = self.root / 'tape.avi'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=25:d=3',
+                        '-c:v', 'mpeg4', '-q:v', '4', '-threads', '1', '-g', '25', '-bf', '0', str(path)], check=True)
+        before = ingest(self.root, path.name, 'tape')
+        self.assertFalse(inspect_media(self.root, before, self.root / 'good', thumbnails=1).get('picture_errors'))
+        packets = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_packets', '-of', 'json', str(path)]))['packets']
+        packet = packets[32]
+        size = int(packet['size'])
+        with path.open('r+b') as stream:
+            stream.seek(int(packet['pos']) + size // 6)
+            stream.write(bytes(size - size // 6))
+        tape = ingest(self.root, path.name, 'tape')
+        project = {'assets': {'tape': tape}, 'analyses': {}, 'sequences': []}
+        data = inspect_media(self.root, tape, self.root / 'bad', thumbnails=1)
+        window = [{'start': 1.28, 'end': 2.0, 'until': 'keyframe'}]
+        self.assertEqual(analysis_summary(data, 'bad')['picture_errors'], window)
+        log = write_notes(project, {'tape': data}, {'tape': {'1.3-1.8': 'flower *', '2.1-2.5': 'flower'}}, None)
+        self.assertTrue(any(r.get('picture_errors') for r in to_describe(project, {'tape': data}, None)))
+        found = find_shots(project, log, ['flower'])['shots']
+        self.assertEqual(found[0]['start'], 2.1)
+        self.assertFalse(found[0].get('picture_errors'))
+        self.assertEqual(found[1]['picture_errors'], window)
+        partial = inspect_media(self.root, tape, self.root / 'part', max_seconds=1.7, thumbnails=1)
+        self.assertEqual(partial['picture_errors'], [{'start': 1.28, 'end': 1.7, 'until': 'analysis_end'}])
+
+    def test_keyframes_with_errors_do_not_close_the_warning_and_cancellation_survives(self):
+        from fc_shots import picture_errors
+        from fc_core import FrameCutError
+        probe = {'video_index': 1, 'time_base': '1/25', 'start_pts': 50}
+        def check(rows):
+            return picture_errors('old', probe, 5, lambda *args: (rows, ''))
+        self.assertEqual(check(''), [{'start': 0, 'end': 5, 'until': 'unlocated'}])
+        self.assertEqual(check('frame|key_frame=0|best_effort_timestamp=75|log|level=16\n'
+                               'frame|key_frame=1|best_effort_timestamp=100|log|level=16\n'
+                               'frame|key_frame=1|best_effort_timestamp=125\n'
+                               'frame|key_frame=0|best_effort_timestamp=150|log|level=16\n'),
+                         [{'start': 1, 'end': 3, 'until': 'keyframe'}, {'start': 4, 'end': 5, 'until': 'analysis_end'}])
+        def cancel(*args):
+            raise FrameCutError('cancelled', 'stopped')
+        with self.assertRaisesRegex(FrameCutError, 'stopped'):
+            picture_errors('old', probe, 5, cancel)
+
     def test_quiet_recording_is_not_all_silence(self):
         result = self.analyze(None, "aevalsrc='0.012*sin(2*PI*180*t)*(lt(t,2)+gt(t,3))':s=48000:d=5")
         self.assertEqual(len(result['silences']), 1)

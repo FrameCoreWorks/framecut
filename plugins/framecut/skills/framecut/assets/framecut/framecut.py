@@ -150,6 +150,7 @@ def analysis_summary(data, out):
         table.append(f"S{s['shot']:02d} {start}-{end} bright {s['brightness']:.0f} contrast {s['contrast']:.0f} sharp {s.get('sharpness', '-')} "
                      f"motion {s['motion']} pan {s['pan'][0]}/{s['pan'][1]} shake {s['shake']}" + (f" sound {s['level_db']} dB" if s.get("level_db") is not None else ""))
     return {"out": out, "analyzed_seconds": data["analyzed_seconds"], "partial": data["partial"], "shots": len(table),
+            "picture_errors": data.get("picture_errors", []),
             "changes": {k: kinds.count(k) for k in sorted(set(kinds))}, "flashes": data.get("flashes", []), "silences": len(data["silences"]),
             "silence_gate": data.get("silence_gate"), "sheets": [f"{out}/{s['file']}" for s in data.get("sheets", [])],
             "table": table[:150], "limitations": data["limitations"] + ([f"The table shows 150 of {len(table)} shots; the rest is in analysis.json."] if len(table) > 150 else [])}
@@ -162,23 +163,29 @@ def analyze_all(root, project, out, max_seconds, thumbnails):
     from fc_media import ffmpeg
     folder = confined_output(root, out)
     folder.mkdir(parents=True, exist_ok=True)
-    assets, entries = {}, []
+    assets, entries, limits = {}, [], []
     for name, asset in project["assets"].items():
         if asset["kind"] == "image":
             continue
         saved = folder / name / "analysis.json"
         data = read_json(saved) if saved.is_file() else None
+        require(not data or asset["kind"] != "video" or "picture_errors" in data,
+                f"The analysis of {name} predates picture error reporting. Use a new --out folder.")
         if data and data["source_hash"] == asset["sha256"] and data["analyzed_seconds"] == min(asset["probe"]["duration"], max_seconds) and "silence_gate" in data and data.get("camera") == camera_of(asset):
             require(file_hash(confined(root, asset["path"], True)) == asset["sha256"], f"Source changed: {name}", "stale_source")
         else:
             data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails)
         summary = analysis_summary(data, f"{out}/{name}")
-        assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences")}
+        assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences", "picture_errors")}
+        if summary["picture_errors"]:
+            limits.append(f"{name} — {summary['limitations'][0]}")
         if data.get("shots"):
             entries.append((name, confined(root, asset["path"], True), asset["probe"], data["shots"], lambda size, asset=asset: camera_filters(root, asset, size)))
     require(assets, "The project has no video or audio to analyze")
     sheets, left_out = overview(entries, folder, ffmpeg) if available() else ([], 0)
-    return {"out": out, "assets": assets, "overview": sheets, "limitations": [f"The overview leaves out {left_out} pictures; read those clips' own sheets."] if left_out else []}
+    if left_out:
+        limits.append(f"The overview leaves out {left_out} pictures; read those clips' own sheets.")
+    return {"out": out, "assets": assets, "overview": sheets, "limitations": limits}
 
 
 def main(argv=None):

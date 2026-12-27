@@ -17,10 +17,11 @@ import re
 import shutil
 from array import array
 from bisect import bisect_left
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
-from fc_core import file_hash, require
+from fc_core import FrameCutError, file_hash, require
 
 W, H = 64, 36
 FRAME = W * H * 3
@@ -47,9 +48,10 @@ class Frames:
                 "free some or analyze a shorter stretch with --max-seconds", "resource_limit")
         encode = ["-fps_mode", "passthrough", "-enc_time_base", f"1:{CLOCK}"]
         try:
-            run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source), "-t", str(seconds), "-filter_complex",
+            _, errors = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source), "-t", str(seconds), "-filter_complex",
                  f"[0:{stream}]setpts=PTS-STARTPTS,scale={W}:{H}:flags=area,format=rgb24,split[a][b]",
                  "-map", "[a]", *encode, "-f", "rawvideo", str(self.raw), "-map", "[b]", *encode, "-f", "framecrc", str(clock)], max(60, int(seconds * 3)))
+            self.errors = bool(errors.strip())
             lines = [line.split(",") for line in clock.read_text().splitlines() if line and not line.startswith("#")]
         finally:
             clock.unlink(missing_ok=True)
@@ -261,6 +263,37 @@ def frame_rate(probe):
     return 25.0
 
 
+def picture_errors(source, probe, seconds, run):
+    """Only after a decode error. A predicted picture can carry damage until the next keyframe."""
+    unknown = [{"start": 0, "end": seconds, "until": "unlocated"}]
+    try:
+        listing, _ = run(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-threads", "1",
+                          "-select_streams", str(probe["video_index"]), "-read_intervals", f"%+{seconds}",
+                          "-show_frames", "-show_log", "16", "-show_entries", "frame=key_frame,best_effort_timestamp:log=level",
+                          "-of", "compact", str(source)], max(60, int(seconds * 3)))
+    except FrameCutError as exc:
+        if exc.code not in ("render_failed", "resource_limit"):
+            raise
+        return unknown
+    windows, opened = [], None
+    tick = Fraction(probe["time_base"])
+    for line in re.finditer(r"^frame\|.*", listing, re.M):
+        row = line.group()
+        stamp = re.search(r"\|best_effort_timestamp=(-?\d+)", row)
+        if not stamp:
+            return unknown
+        at = round(float((int(stamp[1]) - probe["start_pts"]) * tick), 6)
+        if "|log|level=" in row:
+            if opened is None and at < seconds:
+                opened = max(0, at)
+        elif opened is not None and "|key_frame=1|" in row and opened < at <= seconds:
+            windows.append({"start": opened, "end": at, "until": "keyframe"})
+            opened = None
+    if opened is not None:
+        windows.append({"start": opened, "end": seconds, "until": "analysis_end"})
+    return windows or unknown
+
+
 def shot_list(source, probe, seconds, folder, run):
     """Changes, flashes and shots with their measured cards. Times are seconds from the first picture."""
     fps = frame_rate(probe)
@@ -290,7 +323,8 @@ def shot_list(source, probe, seconds, folder, run):
                 shots.append(card(len(shots) + 1, start, stop, times, length, steps, tones, moves))
             start = b
         return {"changes": [{"kind": k, "start": round(times[a], 3), "end": round(times[b], 3)} for k, a, b in changes],
-                "flashes": [round(times[a], 3) for a, _ in flashes], "shots": shots}, times
+                "flashes": [round(times[a], 3) for a, _ in flashes], "shots": shots,
+                "picture_errors": picture_errors(source, probe, seconds, run) if frames.errors else []}, times
     finally:
         frames.close()
 
