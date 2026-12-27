@@ -104,6 +104,60 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(result['level_moves_db'], [0, 0])
         self.assertAlmostEqual(result['after']['lines_apart_db'], result['before']['lines_apart_db'], delta=1)
 
+    def test_subtract_known_music_without_shifting_the_interview(self):
+        speaker = lines(.06, .05, .07, .04)
+        at = 3 * RATE + 817
+        song = talk(6, .08, 227, 7) + np.random.default_rng(3).normal(0, .015, 6 * RATE)
+        source = speaker.copy()
+        source[at:at + len(song)] -= .7 * song
+        save(self.root / 'a.wav', source)
+        save(self.root / 'music.wav', song, song)
+        project = self.project('a.wav')
+        project['assets']['music'] = ingest(self.root, 'music.wav', 'music')
+        result = self.clean(project, backing='music', backing_at=3.2, level=0, tone=False, sample=self.root / 'sample.wav')
+        match = result['backing']
+        self.assertEqual(match['offset_samples'], at)
+        self.assertAlmostEqual(match['gain'], -.7, delta=.03)
+        self.assertEqual(match['source_hash'], project['assets']['music']['sha256'])
+        done = load(self.root / result['voice']['path'])
+        self.assertEqual(len(done), len(source))
+        self.assertEqual(shift(speaker, done), 0)
+        self.assertTrue((self.root / 'sample.wav').is_file())
+        self.assertGreater(float(done @ speaker) / np.linalg.norm(done) / np.linalg.norm(speaker), .98)
+        self.assertLess(abs(float(done[at:at + len(song)] @ song)) / (song @ song), .03)
+
+    def test_backing_already_playing_and_an_uncertain_section(self):
+        speaker = talk(16, .05)
+        music = np.random.default_rng(12).normal(0, .06, 16 * RATE + 13261).astype('f')
+        source = speaker + music[13261:]
+        source[2 * RATE:2 * RATE + RATE // 2] = 0
+        out = np.empty_like(source)
+        match = voice_clean.remove_backing(source, music, out, 0)
+        self.assertEqual(match['offset_samples'], -13261)
+        np.testing.assert_array_equal(out[2 * RATE:2 * RATE + RATE // 2], 0)
+        self.assertLess(level(out[3 * RATE:-RATE] - speaker[3 * RATE:-RATE]), -60)
+
+    def test_wrong_music_drift_and_a_copy_of_the_interview_are_refused(self):
+        voice = talk(6, .05)
+        song = np.random.default_rng(19).normal(0, .06, len(voice)).astype('f')
+        source = voice + song
+        wrong_mix = .4 * song + np.roll(song, 3403)
+        for bad in (np.zeros_like(song), np.sin(np.arange(len(song)) * .1), wrong_mix, song[:RATE],
+                    source * .8, np.interp(np.arange(len(song)) * 1.0001, np.arange(len(song)), song)):
+            with self.assertRaises(ValueError):
+                voice_clean.remove_backing(source, bad, np.empty_like(source), 0)
+        save(self.root / 'a.wav', source)
+        save(self.root / 'other.wav', wrong_mix)
+        project = self.project('a.wav')
+        project['assets']['song'] = ingest(self.root, 'other.wav', 'song')
+        for key in ('cam', 'unknown', 'song'):
+            with self.assertRaises(FrameCutError):
+                self.clean(project, backing=key)
+        self.assertFalse((self.root / 'media/cam-voice.wav').exists())
+        save(self.root / 'other.wav', song)
+        with self.assertRaisesRegex(FrameCutError, 'Backing changed'):
+            self.clean(project, backing='song')
+
     def test_alternating_voices_inside_one_line(self):
         source = lines(.15, .024, .15, .024, gap=.06)
         save(self.root / 'a.wav', source)

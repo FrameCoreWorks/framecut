@@ -28,6 +28,80 @@ def db(power):
     return 10 * np.log10(np.maximum(power, 1e-12))
 
 
+def backing_offset(source, music, guess):
+    """Look for the same waveform at several independent places. A beat or a held note alone repeats too often."""
+    step, radius = RATE // 2, 2 * RATE
+    first, end = max(0, -guess), min(len(music), len(source) - guess)
+    count = min(11, (end - first) // step)
+    if count < 3:
+        raise ValueError('Need at least 1.5 seconds of overlap with the backing track')
+    offsets = []
+    for start in np.linspace(first, end - step, count, dtype=int):
+        left = max(0, start + guess - radius)
+        audio = source[left:start + guess + step + radius]
+        part = music[start:start + step]
+        size = 1 << (len(audio) - 1).bit_length()
+        # Downweight dominant harmonics. Only compare positions with a full half-second of real overlap.
+        cross = np.fft.rfft(audio, size) * np.fft.rfft(part, size).conj()
+        corr = np.abs(np.fft.irfft(cross / np.sqrt(np.abs(cross) + 1e-9), size)[:len(audio) - step + 1])
+        at = int(corr.argmax())
+        peak = corr[at]
+        corr[max(0, at - 48):at + 49] = 0
+        if peak > 1.65 * max(1e-6, corr.max()):
+            offsets.append(int(left + at - start))
+    # At an edge a partial bar can match its reprise. Demand a consensus across the song.
+    lag = round(float(np.median(offsets))) if offsets else 0
+    matched = sum(abs(v - lag) <= 1 for v in offsets)
+    if matched < max(3, .8 * len(offsets)):
+        raise ValueError('No steady match within two seconds. Check --backing-at and use the same performance without edits or drift')
+    return lag, matched
+
+
+def remove_backing(source, music, target, guess):
+    """Cancel only a verified fixed mix. Work in short blocks even on a long interview."""
+    offset, matches = backing_offset(source, music, guess)
+    first, skip = max(0, offset), max(0, -offset)
+    length = min(len(source) - first, len(music) - skip)
+    step = RATE // 2
+    parts = []
+    for start in range(0, length, step):
+        n = min(step, length - start)
+        m = music[skip + start:skip + start + n]
+        a = source[first + start:first + start + n]
+        parts.append((m @ m, m @ a, a @ a))
+    power, shared, total = np.asarray(parts, dtype=float).T
+    gain = float(shared.sum() / max(1e-12, power.sum()))
+    fraction = gain * shared.sum() / max(1e-12, total.sum())
+    # A re-encode of the interview would match almost perfectly. A different mix can share just the drum track.
+    if not .02 < fraction < .98:
+        raise ValueError('Too little backing, or almost the whole recording would disappear. Use only the backing track')
+    reliable = np.abs(shared - gain * power) < .4 * abs(gain) * power
+    if power[reliable].sum() < .95 * power.sum():
+        raise ValueError('The backing level or mix changes. Use the original music at a steady level')
+    gain = float(shared[reliable].sum() / power[reliable].sum())
+    target[:] = source
+    # Leave uncertain parts alone. Ease into and out of each continuous run without moving a single sample.
+    edges = np.flatnonzero(np.diff(reliable.astype(int), prepend=0, append=0))
+    for lo, hi in edges.reshape(-1, 2):
+        a, b = lo * step, min(length, hi * step)
+        fade = min(HOP, (b - a) // 2)
+        for pos in range(a, b, 1 << 20):
+            stop = min(b, pos + (1 << 20))
+            target[first + pos:first + stop] -= gain * music[skip + pos:skip + stop]
+        if fade:
+            ramp_in = np.linspace(1, 0, fade, dtype=np.float32)
+            target[first + a:first + a + fade] += ramp_in * gain * music[skip + a:skip + a + fade]
+            target[first + b - fade:first + b] += ramp_in[::-1] * gain * music[skip + b - fade:skip + b]
+    # Require at least 100 ms in which the backing was clearly exposed and fell by 8 dB or more.
+    # A delayed second copy, for instance, can give a consistent match but leave an audible echo.
+    before = energies(source[first:first + length])
+    after = energies(target[first:first + length])
+    if np.count_nonzero((before > 1e-7) & (after < before * 10 ** (-8 / 10))) < 10:
+        raise ValueError('No clear passage of music could be removed. Check for a different mix or echo')
+    return dict(offset_samples=offset, gain=round(gain, 6), matched_sections=matches,
+                overlap_seconds=round(length / RATE, 3), listen_at=(first + int(np.argmax(power * reliable)) * step) / RATE)
+
+
 def quieten(source, target, strength, workers=1):
     """The model's voice with the room `strength` decibels lower goes to `target`; the energy of the bare voice in each 10 ms comes back."""
     import onnxruntime
@@ -258,12 +332,23 @@ def main(given, out, settings, report):
     work = [np.memmap(f'{out}.{n}', np.float32, 'w+', shape=size) for n in range(2)]
     result = np.memmap(out, np.float32, 'w+', shape=size)
     before = energies(source)
+    input_sound, backing = source, None
+    if 'backing' in told:
+        music = np.memmap(told['backing'], np.float32, 'r')
+        try:
+            backing = remove_backing(source, music, work[1], told['backing_at'])
+        except ValueError as error:
+            Path(report).write_text(json.dumps({'backing_error': str(error)}))
+            return
+        input_sound = work[1]
     if told['strength'] > 0:
-        bare = quieten(source, work[0], told['strength'], told.get('workers', 1))
+        bare = quieten(input_sound, work[0], told['strength'], told.get('workers', 1))
     else:
-        work[0][:], bare = source[:], before
+        work[0][:], bare = input_sound[:], energies(input_sound) if backing else before
     speech, lines = lines_of(bare)
     notes, facts = [], {'seconds': round(len(source) / RATE, 2), 'lines': len(lines), 'speech_share': round(float(speech.mean()), 2), 'before': picture(before, speech, lines)}
+    if backing:
+        facts['backing'] = backing
     if not lines:
         result[:] = source[:]
         facts.update(after=facts['before'], notes=['no_speech'], tone={}, s_softened=0, level_moves_db=[0, 0], gain_db=0)
@@ -310,6 +395,8 @@ def main(given, out, settings, report):
         notes.append('clipped')
     # Two passages for the ear: the line that was hardest to follow, and the loudest.
     facts['listen_at'] = round(lines[int(np.argmin([db(before[a:b][speech[a:b]].mean()) for a, b in lines]))][0] * HOP / RATE, 2)
+    if backing:
+        facts['listen_at'] = max(0, backing.pop('listen_at') - 4.5)
     facts['notes'] = notes
     result.flush()
     Path(report).write_text(json.dumps(facts))

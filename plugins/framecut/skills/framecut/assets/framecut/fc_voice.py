@@ -23,6 +23,7 @@ SAY = {
     'one_side': 'The voice is on one side only (or much clearer there): that side was taken for both',
     'against': 'The two sides cancel each other out when added: only the left one was taken',
     'two_sides': 'Different voices on the left and on the right: both were kept, in the middle',
+    'backing': 'Check the sample before applying. Everything on the matched track can disappear, including a speaker if you supplied the wrong recording',
 }
 
 
@@ -67,7 +68,8 @@ def side(raw):
     return 'mix', None
 
 
-def clean_voice(project, asset_id, root, target, sample=None, strength=18.0, level=6.0, tone=True, channel='auto', python=None, timeout=7200):
+def clean_voice(project, asset_id, root, target, sample=None, strength=18.0, level=6.0, tone=True, channel='auto', python=None, timeout=7200,
+                backing=None, backing_at=0):
     from fc_media import ffmpeg, run
     require(asset_id in project['assets'], f'Unknown asset: {asset_id}')
     asset = project['assets'][asset_id]
@@ -75,6 +77,8 @@ def clean_voice(project, asset_id, root, target, sample=None, strength=18.0, lev
     require(0 <= strength <= 40, '--strength is 0 (keep the room) to 40 decibels')
     require(0 <= level <= 12, '--level is 0 (leave the levels) to 12 decibels')
     require(channel in ('auto', 'mix', 'left', 'right'), '--channel is auto, mix, left or right')
+    require(not backing_at or backing, '--backing-at needs --backing')
+    require(-LONGEST <= backing_at <= LONGEST, '--backing-at must be within three hours')
     require(float(asset['probe']['duration']) <= LONGEST, 'Longer than three hours: cut the recording first', 'resource_limit')
     source = confined(root, asset['path'], True)
     require(file_hash(source) == asset['sha256'], 'Source changed', 'stale_source')
@@ -101,7 +105,22 @@ def clean_voice(project, asset_id, root, target, sample=None, strength=18.0, lev
             raw.unlink()
         else:
             channel, plain = 'mix', raw
-        told.write_text(json.dumps({'strength': strength, 'level': level, 'tone': tone, 'workers': max(1, min(4, os.cpu_count() or 1))}))
+        settings = {'strength': strength, 'level': level, 'tone': tone, 'workers': max(1, min(4, os.cpu_count() or 1))}
+        if backing is not None:
+            bed = project['assets'].get(backing)
+            require(bed and bed['probe'].get('has_audio'), f'Need a backing asset with sound: {backing}')
+            require(bed['sha256'] != asset['sha256'], 'The backing must be a separate music recording without the interview')
+            require(float(bed['probe']['duration']) <= LONGEST, 'Backing exceeds three hours', 'resource_limit')
+            path = confined(root, bed['path'], True)
+            require(file_hash(path) == bed['sha256'], 'Backing changed', 'stale_source')
+            track = temp / 'backing.f32'
+            channels = next(s.get('channels') for s in bed['probe']['streams'] if s['index'] == bed['probe']['audio_index'])
+            mono = 'pan=mono|c0=0.5*c0+0.5*c1' if channels == 2 else 'aformat=channel_layouts=mono'
+            ffmpeg(['-protocol_whitelist', 'file,pipe', '-i', str(path), '-map', f"0:{bed['probe']['audio_index']}", '-vn', '-af',
+                    f'asetpts=PTS-STARTPTS,aresample={RATE}:async=1:first_pts=0,aformat=sample_fmts=flt,{mono}', '-f', 'f32le', str(track)], timeout)
+            require(track.stat().st_size, f'{backing}: no sound could be read')
+            settings.update(backing=str(track), backing_at=round(backing_at * RATE))
+        told.write_text(json.dumps(settings))
         try:
             run([str(Path(python or sys.executable).absolute()), str(Path(__file__).resolve().with_name('voice_clean.py')), str(plain), str(clean), str(told), str(read)], timeout)
         except FrameCutError as error:
@@ -109,6 +128,11 @@ def clean_voice(project, asset_id, root, target, sample=None, strength=18.0, lev
                 raise FrameCutError('missing_capability', PLAN) from error
             raise
         facts = json.loads(read.read_text())
+        if 'backing_error' in facts:
+            raise FrameCutError('backing_mismatch', facts['backing_error'])
+        if backing is not None:
+            facts['backing'].update(asset=backing, source_hash=bed['sha256'])
+            notes.append('backing')
         notes += facts.pop('notes')
         at, sound = facts.pop('listen_at', 0), ['-f', 'f32le', '-ar', str(RATE), '-ac', '1']
         useful = 'no_speech' not in notes

@@ -368,6 +368,14 @@ python3 framecut.py apply project.json --ops voice-ops.json --base-revision N --
 
 It processes the selected channel, cuts below 80 Hz and lowers room noise with the bundled [voice model](../voice/README.md). It corrects broad tone by up to 5 dB, softens sharp s sounds and brings the voice to -20 dB with peaks under -2 dB. `--strength` sets the room reduction in dB. Echo, singing and other voices can remain.
 
+For an interview dubbed over music, first ingest the same music recording alone, including the singer if present. Try a comparison before applying.
+
+```bash
+python3 framecut.py clean-voice project.json --asset tape --backing song --backing-at 12.4 --strength 0 --keep-tone --voice media/dialogue.wav --sample checks/compare.wav --out match.json --ops-out dialogue-ops.json
+```
+
+Here the song starts 12.4 seconds after the first sound on the tape. Use a negative value if it was already playing. The default is zero. FrameCut searches within two seconds for a steady match at 48 kHz and subtracts it before the regular processing. See `backing` for the signed offset in samples, the gain and the number of matching passages. It leaves uncertain sections alone. A different performance, changes of speed, edits or a moving level can prevent a match. A refusal writes no voice or operation. **Any matched sound can disappear.** Never supply a track containing the interview. Check the original, the sample and both ends of the overlap for lost words, echoes or a change of room sound.
+
 The gain can move up or down by `--level` dB before the final loudness adjustment. Sustained level changes can split a line for this measurement even without a pause. Check the times in `level_changes_seconds` against the recording. The meter cannot identify speakers or distinguish an intentional change in delivery. Use a smaller value or `--level 0` to keep the original dynamics.
 
 The result is a mono sound file on the recording's own clock. `set_voice` (`{"op":"set_voice","id":"camera","value":{"path":"...","sha256":"..."}}`) lays it under every clip and audio event of that recording, also ones cut later; the recording, its transcript and all cuts stay as they are, and `"value":null` takes it off. Existing `gain_db` values were set for the old level: read the mix again.

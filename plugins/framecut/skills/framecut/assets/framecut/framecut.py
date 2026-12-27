@@ -316,6 +316,8 @@ def main(argv=None):
             q.add_argument("--level", type=float, default=6, help="How far a quiet or loud line may be moved, 0 to 12 decibels")
             q.add_argument("--keep-tone", action="store_true", help="Leave boom, dullness and sharp s as recorded")
             q.add_argument("--channel", choices=("auto", "mix", "left", "right"), default="auto", help="Which side of a stereo recording holds the voice")
+            q.add_argument("--backing", help="Ingested ID of the same music recording without the interview, to subtract before cleaning")
+            q.add_argument("--backing-at", type=float, default=0, help="When the backing starts relative to the first interview sound in seconds, within two seconds (negative if already playing)")
             q.add_argument("--python", help="Python with onnxruntime and numpy (default: the one running FrameCut)")
             q.add_argument("--ops-out", required=True, help="New project-relative JSON with the operation, ready for `apply --ops`")
         if name == "compare-takes":
@@ -637,7 +639,8 @@ def main(argv=None):
             elif cmd == "clean-voice":
                 from fc_voice import clean_voice
                 result = clean_voice(project, args.asset, root, confined_output(root, args.voice), confined_output(root, args.sample) if args.sample else None,
-                                     args.strength, args.level, not args.keep_tone, args.channel, args.python)
+                                     args.strength, args.level, not args.keep_tone, args.channel, args.python,
+                                     backing=args.backing, backing_at=args.backing_at)
                 atomic_json(confined_output(root, args.out), {k: v for k, v in result.items() if k != "operations"})
                 if result["operations"]:
                     atomic_json(confined_output(root, args.ops_out), result["operations"])
