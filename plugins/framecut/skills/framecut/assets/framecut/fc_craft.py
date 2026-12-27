@@ -125,11 +125,11 @@ def measure(project, seq, kind, quiet=(), check_lengths=True):
             run = i
 
     live = [c for c in seq["clips"] if assets[c["asset"]]["probe"].get("has_audio") and assets[c["asset"]]["kind"] == "video" and not c.get("mute") and not c.get("freeze") and c["id"] not in quiet]
-    laid_sound = [(event_start(e, seq), event_start(e, seq) + e["duration"]) for e in seq.get("audio", []) if not e.get("mute")]
+    laid_sound = [(event_start(e, seq), event_start(e, seq) + e["duration"]) for e in seq.get("audio", []) if not e.get("mute") and e["id"] not in quiet]
     sounding = [(c["start"], c["start"] + c["duration"]) for c in live] + laid_sound
     silent = [(a, b) for a, b in _uncovered(sounding, total) if (b - a) / fps > limit["silence"]]
     if not sounding:
-        report("no_sound", "The film has no sound at all: no clip sound, music, voice or effect")
+        report("no_sound", f"No active recording, score or effect peaks above {SILENT_DB} dB. Check the mix unless silence is intended.")
     elif silent:
         report("silent_stretch", "Nothing sounds at " + ", ".join(f"{float(a / fps):.2f}-{float(b / fps):.2f} s" for a, b in silent[:8]) + ": carry room tone, music or an effect through, unless the silence is the idea")
     joins = [s["at"] for s in shots[1:]]
@@ -151,23 +151,30 @@ def measure(project, seq, kind, quiet=(), check_lengths=True):
 
 
 def quiet_clips(project, root, seq):
-    """Clips whose own recording holds only digital silence: they have a sound track, and the viewer hears nothing."""
+    """Camera and independent events below the threshold before summing and mastering."""
+    from fc_audio import audio_input
     from fc_media import run
-    fps, assets, quiet = ratio(seq["fps"]), project["assets"], set()
+    from fc_render import audio_events, dialogue_spans, event_audio
+    fps, assets = ratio(seq["fps"]), project["assets"]
+    live = audio_events(project, seq)
+    independent = {e["id"] for e in seq.get("audio", [])}
+    dialogue = dialogue_spans(project, seq, live) if any(e.get("bus") == "music" for e in live) else []
 
     def peak(clip):
         asset = assets[clip["asset"]]
-        start, length = map(float, span_seconds(asset, clip, fps))
-        stream = asset["probe"].get("audio_index")
-        _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-protocol_whitelist", "file,pipe", "-i", str(confined(root, asset["path"], True)),
-                      "-map", f"0:{stream}" if stream is not None else "0:a:0", "-af", "volumedetect", "-f", "null", "-"], 120)
+        if clip.get("speed_curve"):
+            # A ramp needs a separate varispeed render. Check its complete recording here.
+            opened, stream, filters = audio_input(root, asset, *span_seconds(asset, clip, fps), 48000)
+            filters.append(f"volume={clip.get('gain_db', 0)}dB")
+        else:
+            opened, stream, filters, _, _ = event_audio(root, asset, clip, seq, fps, clip["id"] in independent, dialogue)
+        _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", *opened,
+                      "-map", f"0:{stream}", "-af", ",".join([*filters, "volumedetect"]), "-f", "null", "-"], 120)
         found = re.search(r"max_volume: (-?[\d.]+|-inf) dB", log)
         return clip["id"], float(found.group(1)) if found else None
 
-    live = [c for c in seq["clips"] if assets[c["asset"]]["kind"] == "video" and assets[c["asset"]]["probe"].get("has_audio") and not c.get("mute") and not c.get("freeze")]
     with ThreadPoolExecutor(4) as pool:
-        quiet.update(name for name, level in pool.map(peak, live) if level is not None and level < SILENT_DB)
-    return quiet
+        return {name for name, level in pool.map(peak, live) if level is not None and level < SILENT_DB}
 
 
 class View:
@@ -484,6 +491,9 @@ def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=No
     quiet = quiet_clips(project, root, seq) if root is not None else ()
     result, shots = measure(project, seq, kind, quiet, check_lengths)
     result["joins"], sheets, limitations = [], [], []
+    if root is not None and any(e.get("speed_curve") and not e.get("mute") and project["assets"][e["asset"]]["probe"].get("has_audio")
+                                for e in [*seq["clips"], *seq.get("audio", [])]):
+        limitations.append("On speed ramps, silence was checked before retiming and gain automation.")
     if analysis is not None:
         damage, limits = picture_damage(project, seq, root, analysis)
         result["findings"].extend(damage)

@@ -349,6 +349,39 @@ class Pictures(unittest.TestCase):
         _, full = self.check("quiet", (0.4, 40, {}), (4.4, 60, {}), (8.5, 50, {}))
         self.assertEqual([f["message"][:33] for f in full["findings"] if f["code"] == "silent_stretch"], ["Nothing sounds at 4.00-6.00 s: ca"])
 
+    def test_the_sound_under_a_cut_must_actually_play(self):
+        from fc_craft import measure, quiet_clips
+        p = json.loads((self.root / "project.json").read_text())
+        tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+        seq = project({"source_in": 0, "duration": 25, "gain_db": -70},
+                      {"source_in": 5*tick, "duration": 25, "mute": True},
+                      audio=[{"id": "song", "asset": "cam", "source_in": 9*tick, "bus": "music",
+                              "anchor": {"clip": "c1", "offset": 0}, "duration": 50}])["sequences"][0]
+        quiet = quiet_clips(p, self.root, seq)
+        self.assertEqual(quiet, {"song", "c1"})
+        report, _ = measure(p, seq, "short", quiet)
+        self.assertIn("no_sound", codes(report))
+        self.assertEqual(report["cuts_with_sound_running_across"], 0)
+        seq["audio"][0]["source_in"] = tick
+        seq["clips"][0].update(gain_db=0, keyframes={"gain_db": [{"frame": 0, "value": -70}]})
+        quiet = quiet_clips(p, self.root, seq)
+        self.assertEqual(quiet, {"c1"})
+        report, _ = measure(p, seq, "short", quiet)
+        self.assertNotIn("no_sound", codes(report))
+        self.assertEqual(report["cuts_with_sound_running_across"], 1)
+
+    def test_an_applied_voice_can_change_which_part_of_a_recording_is_silent(self):
+        from fc_craft import quiet_clips
+        p = json.loads((self.root / "project.json").read_text())
+        asset = p["assets"]["cam"]
+        tick = asset["probe"]["clock"]["den"]
+        seq = project({"source_in": 0, "duration": 25}, {"source_in": 9*tick, "duration": 25})["sequences"][0]
+        self.assertEqual(quiet_clips(p, self.root, seq), {"c2"})
+        voice = self.root / "late.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=4,adelay=8000", str(voice)], check=True)
+        asset["voice"] = {"path": voice.name}
+        self.assertEqual(quiet_clips(p, self.root, seq), {"c1"})
+
     def test_the_same_picture_again_from_another_moment(self):
         _, full = self.check("alike", (0.2, 30, {}), (4.5, 45, {}), (2.4, 38, {}))
         self.assertEqual([f["clips"] for f in full["findings"] if f["code"] == "looks_the_same"], [["c1", "c3"]])
