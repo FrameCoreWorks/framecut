@@ -360,7 +360,7 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha, span
         ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(count),*encoding,str(output)], timeout)
 
 
-def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
+def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, still_cache=None):
     from fc_media import run
     from fc_mask import masked
     from fc_steady import steadied
@@ -370,6 +370,14 @@ def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
     still = asset['kind'] == 'image' or event.get('freeze')
     size = working_size(asset, event, delivery)
     command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
-    raw, _ = run(command, timeout, binary=True)
+    # The same hold can have many structural moments. Reuse only the last source picture in this board.
+    if still and still_cache is not None:
+        key = tuple(command)
+        if key not in still_cache:
+            still_cache.clear()
+            still_cache[key] = run(command, timeout, binary=True)[0]
+        raw = still_cache[key]
+    else:
+        raw, _ = run(command, timeout, binary=True)
     require(len(raw) == size[0] * size[1] * 4, 'Requested frame could not be decoded', 'render_failed')
     return transform(Image.frombytes('RGBA', size, raw), event, delivery, frame, alpha)

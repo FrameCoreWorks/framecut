@@ -438,6 +438,30 @@ class Media(unittest.TestCase):
         for sheet in result['sheets']:
             self.assertEqual(file_hash(self.root/sheet), receipt['files'][str((self.root/sheet).relative_to(folder))])
 
+    def test_a_held_source_decodes_once_but_each_panel_has_its_own_zoom(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from fc_board import composed_frame
+        from fc_media import run
+        clip = self.p['sequences'][0]['clips'][0]
+        clip.update(freeze=True, keyframes={'zoom': [{'frame': 0, 'value': 1}, {'frame': 44, 'value': 1.3}]})
+        with patch('fc_media.run', wraps=run) as calls:
+            storyboard(self.p, self.root, 'wide', 'zoom')
+            self.assertEqual(sum('rawvideo' in call.args[0] for call in calls.call_args_list), 1)
+        panels = read_json(self.root/'zoom/board.json')['panels']
+        self.assertEqual(len({p['sha256'] for p in panels}), 3)
+        plan = compile_project(self.p, self.root, 'wide')
+        for panel in panels:
+            with Image.open(self.root/'zoom'/panel['image']) as picture:
+                self.assertEqual(picture.tobytes(), composed_frame(self.p, self.root, plan, panel['frame']).tobytes())
+        # A different source time needs a different picture even when all other settings match.
+        cache = {}
+        a = composed_frame(self.p, self.root, plan, 0, still_cache=cache)
+        plan['sequence']['clips'][0]['source_in'] = self.p['assets']['a']['probe']['clock']['den']
+        b = composed_frame(self.p, self.root, plan, 0, still_cache=cache)
+        self.assertNotEqual(a.tobytes(), b.tobytes())
+        self.assertEqual(len(cache), 1)
+
     def test_job_cancel_resume_and_completed_state_survive_processes(self):
         from fc_jobs import start,cancel,status,resume
         self.p=commit_revision(self.root/'project.json',self.p,1,'fixture')

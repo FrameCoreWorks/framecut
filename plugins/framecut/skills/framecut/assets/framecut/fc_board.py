@@ -43,7 +43,7 @@ def transition_still(Image, outgoing, incoming, progress, style):
     return Image.blend(outgoing, incoming, progress)
 
 
-def picture_layers(project, root, plan, frame, timeout, measure=False):
+def picture_layers(project, root, plan, frame, timeout, measure=False, still_cache=None):
     """Decode each visible picture once. For readability also keep the ink masks and what lies under them."""
     Image = pillow()
     seq,d = plan['sequence'],plan['deliverable']
@@ -52,7 +52,7 @@ def picture_layers(project, root, plan, frame, timeout, measure=False):
     canvas = Image.new('RGBA',(d['width'],d['height']),seq.get('background','#000000'))
     active = [c for c in seq['clips'] if c['start'] <= frame < c['start']+c['duration']]
     for i,event in enumerate(active):
-        picture = clip_frame(root,project['assets'][event['asset']],event,d,fps,frame-event['start'],timeout)
+        picture = clip_frame(root,project['assets'][event['asset']],event,d,fps,frame-event['start'],timeout,still_cache=still_cache)
         overlap = event.get('transition',0)
         if overlap and frame < event['start']+overlap and i:
             style = event.get('transition_style','dissolve')
@@ -71,7 +71,7 @@ def picture_layers(project, root, plan, frame, timeout, measure=False):
         layer_d['width'] = max(2,round(d['width']*event['rect'][2]/2)*2)
         layer_d['height'] = max(2,round(d['height']*event['rect'][3]/2)*2)
         straight = event.get('alpha') == 'straight'
-        picture = clip_frame(root,project['assets'][event['asset']],event,layer_d,fps,frame-start,timeout,straight)
+        picture = clip_frame(root,project['assets'][event['asset']],event,layer_d,fps,frame-start,timeout,straight,still_cache)
         at = round(d['width']*event['rect'][0]), round(d['height']*event['rect'][1])
         if measure and straight:
             if bare is None:
@@ -108,8 +108,8 @@ def add_writing(root, plan, frame, timeout, pictures):
         return result
 
 
-def composed_frame(project, root, plan, frame, timeout=600):
-    picture, _, _ = picture_layers(project, root, plan, frame, timeout)
+def composed_frame(project, root, plan, frame, timeout=600, still_cache=None):
+    picture, _, _ = picture_layers(project, root, plan, frame, timeout, still_cache=still_cache)
     return add_writing(root, plan, frame, timeout, [picture])[0]
 
 
@@ -189,9 +189,10 @@ def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.framecut-board-',dir=output.parent) as tmp:
         directory=Path(tmp); (directory/'frames').mkdir()
+        still_cache = {}
         for i,panel in enumerate(entries):
             checkpoint('storyboard',frame=i,total=len(entries),force=True,unit='panels')
-            image = composed_frame(project,root,plan,panel['frame'],timeout)
+            image = composed_frame(project,root,plan,panel['frame'],timeout,still_cache)
             panel['image']=f'frames/{panel["id"]}.png'
             image.save(directory/panel['image'])
             panel['sha256']=file_hash(directory/panel['image'])
