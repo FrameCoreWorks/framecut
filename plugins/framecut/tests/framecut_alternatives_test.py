@@ -45,6 +45,47 @@ class Compare(unittest.TestCase):
         r = self.pair([{"source_in": 5000 + n * 200, "duration": 50} for n in range(8)])
         self.assertEqual((r["verdict"], r["shared_footage"]), ("different_film", 0.0))
 
+    def test_a_loop_does_not_fill_in_footage_it_never_shows(self):
+        whole = [{"source_in": 0, "duration": 25}]
+        loop = [{"source_in": 0, "duration": 10}] * 5
+        for a, b in ((whole, loop), (loop, whole)):
+            result = compare_edits(films(a=a, b=b), ["a", "b"])["pairs"][0]
+            self.assertEqual((result["shared_footage"], result["verdict"]), (.4, "different_film"))
+
+    def test_each_reprise_matches_once_in_playback_order(self):
+        motif = [A[0], A[1], A[0], A[2]]
+        copy = [{**c, "duration": 40} for c in motif]
+        for a, b in ((motif, copy), (copy, motif)):
+            result = compare_edits(films(a=a, b=b), ["a", "b"])["pairs"][0]
+            self.assertEqual((result["shared_order"], result["verdict"]), (1, "same_film"))
+        reverse = compare_edits(films(a=motif, b=motif[::-1]), ["a", "b"])["pairs"][0]
+        self.assertEqual(reverse["verdict"], "another_order")
+
+    def test_common_seconds_are_independent_of_splits_and_asset_names(self):
+        whole = [{"source_in": 0, "duration": 50}]
+        pieces = [{"source_in": 0, "duration": 25}, {"source_in": 20, "duration": 25}]
+        result = compare_edits(films(a=whole, b=pieces), ["a", "b"])["pairs"][0]
+        self.assertEqual(result["shared_footage"], .9)
+        pieces[1].update(asset="spare", source_in=25)
+        p = films(a=whole, b=pieces)
+        self.assertEqual(compare_edits(p, ["a", "b"])["pairs"][0]["shared_footage"], 1)
+        p["assets"]["spare"]["sha256"] = "b" * 64
+        self.assertEqual(compare_edits(p, ["a", "b"])["pairs"][0]["shared_footage"], .5)
+
+    def test_fast_music_repeats_count_as_shots_too(self):
+        hits = [{"source_in": i * 25, "duration": 4} for i in range(8)]
+        result = compare_edits(films(a=hits, b=hits[::-1]), ["a", "b"])["pairs"][0]
+        self.assertEqual((result["verdict"], result["shared_order"]), ("another_order", 0))
+        loops = [hits[0]] * 1000
+        result = compare_edits(films(a=loops, b=loops), ["a", "b"])["pairs"][0]
+        self.assertEqual((result["shared_order"], result["same_ending"]), (1, True))
+
+    def test_a_hold_is_one_specific_picture_not_all_the_seconds_after_it(self):
+        held = {"source_in": 0, "duration": 200, "freeze": True}
+        for change, overlap in (({"duration": 25}, 1), ({"source_in": 50}, 0), ({"freeze": False}, 0)):
+            p = films(a=[held], b=[{**held, **change}])
+            self.assertEqual(compare_edits(p, ["a", "b"])["pairs"][0]["shared_footage"], overlap)
+
     def test_only_unmuted_music_counts_and_identical_files_can_have_different_ids(self):
         p = films(one=A, two=A)
         p["assets"]["copy"] = dict(p["assets"]["song"])

@@ -9,6 +9,7 @@ import os
 import random
 import tempfile
 from fractions import Fraction
+from itertools import combinations
 from pathlib import Path
 
 from fc_core import atomic_json, confined, event_start, identifier, keys, ratio, require, span_seconds
@@ -23,13 +24,51 @@ def _shots(project, seq):
     for clip in sorted(seq["clips"], key=lambda c: c["start"]):
         asset = project["assets"][clip["asset"]]
         start, length = map(float, span_seconds(asset, clip, fps))
-        still = asset["kind"] == "image" or clip.get("freeze")
-        found.append({"id": clip["id"], "source": asset["sha256"], "from": start, "to": start + (float(clip["duration"] / fps) if still else length)})
+        source = asset["sha256"]
+        if asset["kind"] == "image" or clip.get("freeze"):
+            # A hold shows one picture. It uses none of the moving footage that follows it.
+            if asset["kind"] != "image":
+                source += f"@{start}"
+            start, length = 0, float(clip["duration"] / fps)
+        found.append({"source": source, "from": start, "to": start + length})
     return found
 
 
-def _common(a, b):
-    return max(0.0, min(a["to"], b["to"]) - max(a["from"], b["from"])) if a["source"] == b["source"] else 0.0
+def _shared_footage(a, b):
+    """Each source second counts as many times as BOTH edits use it, even across splits and overlapping trims."""
+    total = min(sum(s["to"] - s["from"] for s in shots) for shots in (a, b))
+    edges = [(s["source"], s[key], side, change) for side, shots in enumerate((a, b))
+             for s in shots for key, change in (("from", 1), ("to", -1))]
+    active = [0, 0]
+    shared = last = 0.0
+    for _, at, side, change in sorted(edges):
+        # Both counts are zero between sources.
+        shared += min(active) * (at - last)
+        active[side] += change
+        last = at
+    return min(1.0, shared / total) if total else 0.0
+
+
+def _same_shot(a, b):
+    if a["source"] != b["source"]:
+        return False
+    common = min(a["to"], b["to"]) - max(a["from"], b["from"])
+    return common > .2 or common >= min(a["to"] - a["from"], b["to"] - b["from"]) / 2
+
+
+def _shared_order(a, b):
+    """Pair each return of a motif with its next unused appearance, then count pairs in the same order."""
+    remaining = dict(enumerate(b))
+    positions = []
+    for shot in a:
+        match = next((i for i, other in remaining.items() if _same_shot(shot, other)), None)
+        if match is not None:
+            positions.append(match)
+            del remaining[match]
+    n = len(positions)
+    if n < 2:
+        return None
+    return round(sum(x < y for x, y in combinations(positions, 2)) / (n * (n - 1) // 2), 2)
 
 
 def compare_edits(project, names):
@@ -49,14 +88,8 @@ def compare_edits(project, names):
     for i, one in enumerate(names):
         for two in names[i + 1:]:
             a, b = cuts[one], cuts[two]
-            shared = [(x, y) for x, s in enumerate(a) for y, t in enumerate(b) if _common(s, t) > .2]
-            # Union on the shorter film: how much of its picture the other film also shows.
-            short, long = (a, b) if sum(s["to"] - s["from"] for s in a) <= sum(s["to"] - s["from"] for s in b) else (b, a)
-            total = sum(s["to"] - s["from"] for s in short)
-            share = min(1.0, sum(min(s["to"] - s["from"], sum(_common(s, t) for t in long)) for s in short) / total) if total else 0.0
-            ordered = [(p[0] - q[0]) * (p[1] - q[1]) for k, p in enumerate(shared) for q in shared[k + 1:] if p[0] != q[0] and p[1] != q[1]]
-            order = round(sum(v > 0 for v in ordered) / len(ordered), 2) if ordered else None
-            opening, ending = _common(a[0], b[0]) > .2, _common(a[-1], b[-1]) > .2
+            share, order = _shared_footage(a, b), _shared_order(a, b)
+            opening, ending = _same_shot(a[0], b[0]), _same_shot(a[-1], b[-1])
             verdict = "different_film" if share < SAME else "another_order" if order is not None and order < ORDER else "same_film"
             pairs.append({"sequences": [one, two], "verdict": verdict, "shared_footage": round(share, 2), "shared_order": order, "same_opening": opening, "same_ending": ending,
                           "same_music": bool(music[one] & music[two])})
