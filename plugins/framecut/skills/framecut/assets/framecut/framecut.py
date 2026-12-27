@@ -8,6 +8,7 @@ import csv
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -27,6 +28,15 @@ def project_file(argument):
     home or volume folder); the project file itself must still not be a symlink."""
     path = Path(os.path.abspath(argument))
     return Path(os.path.realpath(path.parent)) / path.name
+
+
+def dry_run_command(path, revision, ops, reason):
+    """A plan may live in a project folder far from the running script and the caller."""
+    args = [sys.executable, str(Path(__file__).resolve()), "apply", str(path), "--ops", str(path.parent / ops),
+            "--base-revision", str(revision), "--reason", reason, "--dry-run"]
+    if sys.platform == "win32":  # PowerShell
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    return shlex.join(args)
 
 
 def project_init(path, name, brief=None):
@@ -784,7 +794,7 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "removed_frames", "removed_seconds", "skipped") if k in plan}
                 result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out,
-                              next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then review the joins"
+                              next=dry_run_command(path, project["revision"], args.ops_out, "trim selected pauses")
                               if plan["operations"] else "Nothing to apply. Check the skipped pauses and keep the current cut.")
             elif cmd == "plan-assembly":
                 from fc_assembly import plan_assembly
@@ -800,7 +810,7 @@ def main(argv=None):
                 if "cutaways" in plan:
                     result["cutaways"] = len(plan["cutaways"])
                 result.update(shots=len(plan["shots"]), audio=len(plan["audio"]), dry_run=plan["dry_run"]["status"], plan=args.out, ops=args.ops_out,
-                              next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --reason \"assembly\" (add --dry-run to see the impact first)")
+                              next=dry_run_command(path, project["revision"], args.ops_out, "assembly"))
             elif cmd == "beats":
                 from fc_editor import beat_grid
                 asset = project["assets"][args.asset]
@@ -865,7 +875,8 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "entry_frame", "landing_frame", "head_cut_seconds", "entry_beat_seconds", "fade_in_frames", "warnings")}
-                result.update(plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then listen to the entry and the ending")
+                result.update(plan=args.out, ops=args.ops_out, next=dry_run_command(path, project["revision"], args.ops_out, "backtime music"),
+                              review="Listen to the entry and the ending.")
             elif cmd == "qa-frames":
                 from fc_qa import qa_frames
                 require(args.max_memory_mb is None or 64 <= args.max_memory_mb <= 65536, "--max-memory-mb must be 64..65536")

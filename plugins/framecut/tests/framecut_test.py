@@ -302,6 +302,31 @@ class Media(unittest.TestCase):
 
     def tearDown(self): self.tmp.cleanup()
 
+    def test_planner_next_step_runs_from_another_folder_without_saving(self):
+        import io
+        import shlex
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from framecut import dry_run_command, main
+        project = self.root / "speaker's edit.json"
+        self.p['sequences'][0]['texts'] = []
+        atomic_json(project, self.p)
+        original = project.read_bytes()
+        atomic_json(self.root / 'notes.json', [{'start': .3, 'end': 1.3}])
+        atomic_json(self.root / 'shots.json', {'sequence': 'new', 'fps': 30, 'clips': [{'asset': 'a', 'in': 0, 'out': 2}]})
+        for command, args in [('plan-cuts', ['--sequence', 'main', '--silences', 'notes.json']),
+                              ('plan-assembly', ['--spec', str(self.root / 'shots.json')]),
+                              ('backtime-music', ['--sequence', 'main', '--asset', 'a', '--land-at', '2.5'])]:
+            with redirect_stdout(io.StringIO()) as out, patch('sys.platform', 'linux'):
+                self.assertEqual(main([command, str(project), *args, '--out', command + '.json', '--ops-out', command + ' joins.ops']), 0)
+            argv = shlex.split(json.loads(out.getvalue())['next'])
+            self.assertIn('--dry-run', argv)
+            result = subprocess.run(argv, cwd=self.root.parent, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(result.stdout)['status'], 'dry_run')
+            self.assertEqual(project.read_bytes(), original)
+        with patch('sys.platform', 'win32'):
+            self.assertIn("speaker''s edit.json'", dry_run_command(project, 1, 'joins.ops', 'assembly'))
+
     def test_cli_hashes_once_on_compile_and_again_after_preview(self):
         import io
         from contextlib import redirect_stdout, redirect_stderr
