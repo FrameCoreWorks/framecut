@@ -820,6 +820,8 @@ def main(argv=None):
                 grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents,
                                  beats_per_bar=args.beats_per_bar, downbeat=args.downbeat_at)
                 grid["source_hash"] = asset["sha256"]
+                if grid["analyzed_seconds"] + .1 < asset["probe"]["duration"]:
+                    grid["warnings"].append(f"partial_map: beats cover only the first {grid['analyzed_seconds']:g} s of this recording. Check the rest by ear.")
                 if args.click:
                     from fc_editor import write_click
                     require(grid["beats"], "No beats to click: the song has no steady pulse; supply --bpm")
@@ -849,7 +851,8 @@ def main(argv=None):
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = read_json(confined(root, args.beats, True))
                 require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
-                plan = plan_fit(project, args.sequence, args.asset, source, audible_end(source, args.threshold_db), grid, args.start_frame, args.end_frame,
+                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
+                plan = plan_fit(project, args.sequence, args.asset, source, ending, grid, args.start_frame, args.end_frame,
                                 args.stretch, args.max_joins, args.id, args.gain_db)
                 if args.joins_out and plan["joins"]:
                     from fc_render import Cache
@@ -869,7 +872,7 @@ def main(argv=None):
                 if args.beats:
                     grid = read_json(confined(root, args.beats, True))
                     require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
-                ending = audible_end(source, args.threshold_db)
+                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
                 plan = plan_music_backtime(project, args.sequence, args.asset, ending, args.end_frame, args.start_frame, args.land_at, grid,
                                            args.fade_in_frames, args.id, args.gain_db)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])

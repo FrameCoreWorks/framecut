@@ -484,8 +484,18 @@ class Backtime(unittest.TestCase):
 
     def test_end_detection_includes_the_partial_last_block(self):
         from unittest.mock import patch
-        with patch('fc_editor._decode', return_value=[0] * 220 + [12000] * 54):
+        with patch('fc_media.probe', return_value={'duration': .1}), patch('fc_editor._decode', return_value=[0] * 220 + [12000] * 54):
             self.assertAlmostEqual(audible_end('ending.wav'), 274 / 11025, places=4)
+
+    def test_ending_is_after_the_first_decode_window_even_with_silence_at_the_tail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / 'encore.wav'
+            with wave.open(str(file), 'wb') as stream:
+                stream.setparams((1, 2, 11025, 0, 'NONE', 'not compressed'))
+                sound = array.array('h', [0]) * (5 * 11025)
+                sound[30000:31920] = array.array('h', [9000, -9000]) * 960
+                stream.writeframes(sound.tobytes())
+            self.assertAlmostEqual(audible_end(file, max_seconds=1), 31920 / 11025, delta=.011)
 
     def test_replaces_its_own_event_and_flags_other_music(self):
         p = with_music(20)

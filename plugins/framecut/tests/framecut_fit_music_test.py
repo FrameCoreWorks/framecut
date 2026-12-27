@@ -121,6 +121,17 @@ class FitMusic(unittest.TestCase):
         self.assertEqual(plan['joins'], [])
         self.assertAlmostEqual(plan['speed_percent'], 101, delta=.1)
 
+    def test_a_partial_map_limits_join_search_but_the_song_keeps_its_ending(self):
+        import fc_fit
+        from unittest.mock import patch
+        grid = {**self.grid, 'beats': [b for b in self.grid['beats'] if b < 30], 'analyzed_seconds': 30}
+        with patch('fc_fit.portraits', wraps=fc_fit.portraits) as details, patch('fc_fit._floats', wraps=fc_fit._floats) as attacks:
+            plan = self.plan(34, grid=grid)
+        self.assertTrue(plan['joins'])
+        self.assertEqual((details.call_args.args[-1], attacks.call_args.args[-1]), (31, 31))
+        self.assertTrue(any(w.startswith('partial_map:') for w in plan['warnings']))
+        self.assertAlmostEqual(self.pieces(plan)[-1][3], self.ending, delta=.06)
+
     def test_no_speed_change_when_the_editor_forbids_it(self):
         plan = self.plan(26, stretch=0)
         self.assertEqual(plan['speed_percent'], 100)

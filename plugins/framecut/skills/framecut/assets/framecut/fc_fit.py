@@ -172,11 +172,14 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     words = [(w["start"], w["end"]) for w in analysis.get("words", []) if w.get("start") is not None]
     longer = wanted > ending
     warnings = [] if known else ["bars_unknown: the bar lines of this song are uncertain; listen to every join, or run `beats` again with --downbeat-at"]
-    edges = joins(portraits(source, beats, ending + 1), beats, count, first, words, longer) if abs(ending / wanted - 1) > min(stretch, .002) else []
+    mapped = min(ending, grid.get("analyzed_seconds", beats[-1] + beats[-1] - beats[-2]))
+    if mapped + .1 < ending:
+        warnings.append(f"partial_map: joins can only use the first {mapped:g} s. The original ending is at {ending:g} s.")
+    edges = joins(portraits(source, beats, mapped + 1), beats, count, first, words, longer) if abs(ending / wanted - 1) > min(stretch, .002) else []
     best = chain(edges, beats, ending, wanted, stretch, most)
     require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
     _, path, length = best
-    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", ending + 1) if path else []
+    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", mapped + 1) if path else []
     told, moves = [], []
     for cost, differs, i, j in path:
         shift, alike = aligned(sound, beats[i], beats[j])

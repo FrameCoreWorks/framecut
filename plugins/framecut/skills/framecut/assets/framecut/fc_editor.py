@@ -162,12 +162,13 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
     return plan
 
 
-def _decode(path, rate, max_seconds, timeout, audio_filter=None):
+def _decode(path, rate, max_seconds, timeout, audio_filter=None, *, start=0):
     from fc_media import ffmpeg
     with tempfile.TemporaryDirectory(prefix=".framecut-beats-") as tmp:
         pcm = Path(tmp) / "mono.pcm"
         extra = ["-af", audio_filter] if audio_filter else []
-        ffmpeg(["-i", str(path), "-t", str(max_seconds), "-vn", *extra, "-ac", "1", "-ar", str(rate), "-f", "s16le", str(pcm)], timeout)
+        seek = ["-ss", f"{start:.9f}"] if start else []
+        ffmpeg([*seek, "-i", str(path), "-t", str(max_seconds), "-vn", *extra, "-ac", "1", "-ar", str(rate), "-f", "s16le", str(pcm)], timeout)
         samples = array.array("h")
         samples.frombytes(pcm.read_bytes())
     return samples
@@ -261,17 +262,24 @@ def write_click(path, out, grid, seconds=None, accent_every=None, downbeat=0, ti
     return {"path": str(out), "clicks": len(grid), "seconds": round(len(mixed) / rate, 3)}
 
 
-def audible_end(path, threshold_db=-50, max_seconds=1200, timeout=300):
-    """Seconds from the file's start to the end of its last sound above threshold_db (10 ms blocks): the track's real ending,
-    without trailing digital silence."""
+def audible_end(path, threshold_db=-50, max_seconds=1200, timeout=300, *, duration=None):
+    """Find the final sound above threshold in 10 ms blocks. Bound each decode, not the track."""
     rate, block = 11025, 110
-    samples = _decode(path, rate, max_seconds, timeout)
-    require(len(samples) > block, "The music file has no decodable audio")
+    if duration is None:
+        from fc_media import probe
+        duration = probe(path)["duration"]
+    require(max_seconds > 0, "Music analysis window must be positive")
     limit = (32768 * 10 ** (threshold_db / 20)) ** 2
-    for first in reversed(range(0, len(samples), block)):
-        chunk = samples[first:first + block]
-        if sum(v * v for v in chunk) / len(chunk) > limit:
-            return round((first + len(chunk)) / rate, 4)
+    stop = duration
+    window = min(60, max_seconds) if duration > max_seconds else max_seconds
+    while stop > 0:
+        start = max(0, stop - window)
+        samples = _decode(path, rate, stop - start, timeout, start=start)
+        for first in reversed(range(0, len(samples), block)):
+            chunk = samples[first:first + block]
+            if sum(v * v for v in chunk) / len(chunk) > limit:
+                return min(stop, round(start + (first + len(chunk)) / rate, 4))
+        stop, window = start, max_seconds
     raise FrameCutError("invalid_input", f"No sound above {threshold_db} dBFS in the music file")
 
 
