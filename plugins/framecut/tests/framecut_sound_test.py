@@ -34,6 +34,16 @@ class SoundCues(unittest.TestCase):
         self.assertEqual(r["free_of_speech"], [[0.0, 1.0], [2.0, 3.9], [4.5, 10.0]])
         self.assertEqual(r["warnings"], [])
 
+    def test_sound_can_follow_the_insert_and_return_but_speech_continues_under_both(self):
+        moves = [{"frame": n, "value": v} for n, v in [(5, 1), (10, 1.1), (30, 1), (35, 1.1), (65, 1), (70, 1.1)]]
+        p = project({"duration": 100, "keyframes": {"scale": moves}}, words=WORDS, overlays=[
+            {"id": "hands", "asset": "spare", "start": 20, "duration": 40, "rect": [0, 0, 1, 1]},
+            {"id": "inset", "asset": "spare", "start": 75, "duration": 10, "rect": [0, 0, .3, .3]}])
+        r = sound_cues(p, "main")
+        self.assertEqual([(m["frame"], m["what"]) for m in r["moments"]],
+                         [(5, "move"), (20, "overlay"), (60, "cut"), (65, "move"), (75, "overlay")])
+        self.assertEqual(r["speech"], [[1, 2], [3.9, 4]])
+
     def test_a_clip_nobody_transcribed_counts_as_speech_and_says_so(self):
         r = sound_cues(project(*CLIPS), "main")
         self.assertEqual(r["speech"], [[0.0, 6.0]])

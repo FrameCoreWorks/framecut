@@ -9,6 +9,7 @@ from fractions import Fraction
 from statistics import median
 
 from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, span_seconds
+from fc_time import visible_clips
 
 SOUND_MAP = "framecore-sound-map/1"
 MUSIC_FIELDS = ("asset", "beats", "from", "from_bar", "lead_frames", "gain_db", "fade", "id")
@@ -158,7 +159,7 @@ def check_music(project, sequence_id, grid):
         start, _ = span_seconds(project["assets"][event["asset"]], event, fps)
         at = event_start(event, seq)
         songs.append((at, at + event["duration"], Song(grid, fps, start, at)))
-    clips = sorted(seq["clips"], key=lambda c: c["start"])
+    clips = visible_clips(project, seq)
     moments = [(c["id"], c["start"] + c.get("transition", 0)) for c in clips]
     cuts = []
     for clip_id, frame in moments[1:]:

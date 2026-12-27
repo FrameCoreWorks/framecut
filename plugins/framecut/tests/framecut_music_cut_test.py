@@ -199,6 +199,14 @@ class Checking(Base):
         f = next(f for f in r["findings"] if f["code"] == "section_without_cut")
         self.assertIn("B", f["message"])
 
+    def test_full_inserts_replace_hidden_cuts_and_return_to_the_song(self):
+        g = grid(bpm=120, first=0)
+        result = self.plan(*[{"asset": "cam", "in": 0, "beats": 2} for _ in range(4)], g=g,
+                           cutaways=[{"asset": "short", "id": "hands", "in": 0, "at": .84, "seconds": 1.36}])
+        p, _ = apply_operations(project(), result["operations"])
+        cuts = check_music(p, "main", g)["cuts"]
+        self.assertEqual([(c["clip"], c["frame"]) for c in cuts], [("hands", 21), ("c03", 55), ("c04", 75)])
+
     def test_the_same_length_over_and_over_is_mentioned(self):
         self.assertIn("even_rhythm", self.codes(self.check(self.bars(12))))
 
