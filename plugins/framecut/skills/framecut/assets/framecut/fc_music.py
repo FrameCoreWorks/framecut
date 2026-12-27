@@ -5,6 +5,7 @@ Every cut is computed from the song's own time and rounded once, so rounding nev
 from __future__ import annotations
 
 import bisect
+import copy
 from fractions import Fraction
 from statistics import median
 
@@ -28,23 +29,29 @@ def _exact(seconds):
 class Song:
     """A music map laid against a timeline: song second `start` plays on frame `at`."""
 
-    def __init__(self, grid, fps, start=Fraction(0), at=0, lead=0, event=None):
+    def __init__(self, grid, fps, start=Fraction(0), at=0, lead=0):
         require(grid.get("beats") and grid.get("bars"), "This song has no steady beats to count; cut with in and out seconds, or give beats a known --bpm", "no_beats")
         self.pace = pace(fps)
         self.grid, self.fps, self.start, self.at, self.lead = grid, fps, start, at, lead
-        curve = (event or {}).get("speed_curve", [])
-        # fit-music represents a constant pitch change by two equal speed keys.
-        speed = curve[0]["speed"] if curve else (event or {}).get("speed")
-        self.speed = ratio(speed) if speed else 1
-        self.ramp = event if any(ratio(k["speed"]) != self.speed for k in curve) else None
-        if self.ramp:
-            self.end = start + source_offset(event, event["duration"], fps)
+        self.speed, self.ramp = 1, None
         self.beats = [_exact(b) for b in grid["beats"]]
+        self.sections = [(_exact(s["start"]), _exact(s["end"]), s) for s in grid.get("sections", [])]
         self.lines = [_exact(b["start"]) for b in grid["bars"]] + [_exact(grid["bars"][-1]["end"])]
         self.numbers = [b["bar"] for b in grid["bars"]] + [grid["bars"][-1]["bar"] + 1]
         # The last bar line ends the last beat even when the map has a partial bar.
         last = bisect.bisect_left(self.beats, self.lines[-1] - Fraction(1, 100))
         self.ends = self.beats[:last] + self.lines[-1:]
+
+    def excerpt(self, event, at, start, length):
+        """Each played piece has its own clock but reads the same beat and bar tables."""
+        part = copy.copy(self)
+        part.at, part.start, part.end = at, start, start + length
+        # fit-music represents a constant pitch change by two equal speed keys.
+        curve = event.get("speed_curve", [])
+        speed = curve[0]["speed"] if curve else event.get("speed")
+        part.speed = ratio(speed) if speed else 1
+        part.ramp = event if any(ratio(k["speed"]) != part.speed for k in curve) else None
+        return part
 
     def second(self, ref, name):
         """Song seconds of a reference: a number, {"bar": 9} or {"bar": 9, "beat": 3}."""
@@ -112,8 +119,9 @@ class Song:
             first = bisect.bisect_left(self.beats, self.lines[line] - Fraction(1, 100))
             stop = bisect.bisect_right(self.beats, inside + Fraction(1, 100))
             row.update(bar=self.numbers[line], beat=stop - first or 1)
-        for s in self.grid.get("sections", []):
-            if _exact(s["start"]) - Fraction(1, 100) <= inside < _exact(s["end"]) - Fraction(1, 100):
+        within = inside + Fraction(1, 100)
+        for start, end, s in self.sections:
+            if start <= within < end:
                 row["section"] = s["letter"]
         if on_beat:
             row["place"] = "bar" if row["beat"] == 1 else "beat"
@@ -184,10 +192,11 @@ def check_music(project, sequence_id, grid):
     playing = [e for e in seq.get("audio", []) if not e.get("mute") and project["assets"][e["asset"]]["sha256"] == grid.get("source_hash")]
     require(playing, "The song of this beats file does not play in the sequence", "stale_source")
     songs = []
+    score = Song(grid, fps)
     for event in sorted(playing, key=lambda e: event_start(e, seq)):
-        start, _ = span_seconds(project["assets"][event["asset"]], event, fps)
+        start, length = span_seconds(project["assets"][event["asset"]], event, fps)
         at = event_start(event, seq)
-        songs.append((at, at + event["duration"], Song(grid, fps, start, at, event=event)))
+        songs.append((at, at + event["duration"], score.excerpt(event, at, start, length)))
     clips = visible_clips(project, seq)
     moments = [(c["id"], c["start"] + c.get("transition", 0)) for c in clips]
     cuts = []
@@ -203,15 +212,16 @@ def check_music(project, sequence_id, grid):
     off = [c for c in cuts if c["place"] in ("late", "early")]
     if off:
         report("off_the_beat", f"{len(off)} of {len(cuts)} cuts miss the beat: " + ", ".join(f"{c['clip']} {abs(c['off_frames'])} frames {c['place']}" for c in off[:12]), [c["clip"] for c in off])
-    beats = songs[0][2].beats
+    beats = score.beats
     beat = median(b - a for a, b in zip(beats, beats[1:]))
     period = float(beat * fps / songs[0][2].speed)
     slip = _drifts([(c["frame"], c["off_frames"]) for c in cuts if c["place"] != "outside_the_map"], period) if len(songs) == 1 else None
     if slip:
         report("drift", f"The cuts slip by about {abs(slip):.0f} frames against the song from beginning to end: lengths were added up instead of computed from the song. Name shot ends in bars or beats")
     for at, end, song in songs:
-        for s in grid.get("sections", []):
-            second = _exact(s["start"])
+        for second, _, s in song.sections:
+            if not song.start < second < song.end:
+                continue
             frame = song.frame(second)
             period = float(song.offset(second + beat / 2) - song.offset(second - beat / 2))
             if at + period < frame < end - period and not any(abs(m - frame) <= period / 2 for _, m in moments):

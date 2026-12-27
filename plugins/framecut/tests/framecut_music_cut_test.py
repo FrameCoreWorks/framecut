@@ -264,6 +264,19 @@ class Checking(Base):
         p, _ = apply_operations(p, [{"op": "set_audio", "sequence": "main", "value": parts}])
         self.assertEqual([(row["frame"], row["bar"]) for row in check_music(p, "main", g)["cuts"]], [(50, 3), (100, 4)])
 
+    def test_repeated_music_shares_one_map_without_sharing_its_clock(self):
+        from unittest.mock import patch
+        import fc_music
+        g = grid(bpm=120, first=0)
+        p, _ = apply_operations(project(), self.plan(*[{"asset": "cam", "in": 0, "bars": 1} for _ in range(8)], g=g)["operations"])
+        first, = p["sequences"][0]["audio"]
+        parts = [{**first, "id": f"m{i}", "start": i * 50, "duration": 50, "source_in": (7 - i) * 2 * 48000} for i in range(8)]
+        p, _ = apply_operations(p, [{"op": "set_audio", "sequence": "main", "value": parts}])
+        with patch("fc_music._exact", wraps=fc_music._exact) as exact:
+            report = check_music(p, "main", g)
+        self.assertEqual([cut["bar"] for cut in report["cuts"]], list(range(7, 0, -1)))
+        self.assertEqual(exact.call_count, len(g["beats"]) + len(g["bars"]) + 1 + 2 * len(g["sections"]))
+
     def test_a_sequence_without_the_song_is_refused(self):
         with self.assertRaises(FrameCutError):
             self.check([40, 40], g={**grid(), "source_hash": "f" * 64})
