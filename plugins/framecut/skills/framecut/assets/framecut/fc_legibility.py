@@ -41,6 +41,28 @@ def _alike(first, second):
     return sum(n for step, n in enumerate(apart) if step < near) / whole, apart
 
 
+def _tones(picture, mask):
+    counts = picture.histogram(mask)
+    return [sum(counts[i:i + 256 // BINS]) for i in range(0, 256, 256 // BINS)]
+
+
+def _across_edge(tone, ink, part, reach):
+    """A dark outline can fall in the next cell. Follow only connected ink across the edge."""
+    from PIL import Image, ImageChops, ImageFilter
+    x, y, r, b = part
+    area = (x - reach, y - reach, r + reach, b + reach)
+    nearby, shades = ink.crop(area), tone.crop(area)
+    possible = _tones(shades, nearby)
+    if _alike(possible, possible)[0] == 1:
+        return False
+    joined = Image.new('L', nearby.size)
+    joined.paste(ink.crop(part), (reach, reach))
+    for _ in range(reach):
+        joined = ImageChops.darker(nearby, joined.filter(ImageFilter.MaxFilter(3)))
+    drawn = _tones(shades, joined)
+    return 1 - _alike(drawn, drawn)[0] >= OUTLINED
+
+
 def weak_places(picture, alpha, covered=None):
     """Where what is written looks like what is right beside it: box in pixels, middle contrast and the share that is lost. Second value: cells measured."""
     from PIL import Image, ImageChops, ImageFilter
@@ -67,14 +89,13 @@ def weak_places(picture, alpha, covered=None):
         for x in range(0, tone.width, cell):
             part = (x, y, min(tone.width, x + cell), min(tone.height, y + cell))
             here = tone.crop(part)
-            drawn, around_it = [[sum(counts[i:i + 256 // BINS]) for i in range(0, 256, 256 // BINS)]
-                                for counts in (here.histogram(mask.crop(part)) for mask in (ink, beside))]
+            drawn, around_it = (_tones(here, mask.crop(part)) for mask in (ink, beside))
             size = sum(drawn)
             if size < cell * cell * .02 or not sum(around_it):
                 continue                                     # a few stray pixels, or the inside of a large shape
             measured += 1
             share, apart = _alike(drawn, around_it)
-            if share > LOST_SHARE and 1 - _alike(drawn, drawn)[0] < OUTLINED:
+            if share > LOST_SHARE and 1 - _alike(drawn, drawn)[0] < OUTLINED and not _across_edge(tone, ink, part, reach):
                 weak[x // cell, y // cell] = (size, share, [n * size / sum(apart) for n in apart])
     found = []
     while weak:

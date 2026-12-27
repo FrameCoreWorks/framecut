@@ -65,6 +65,26 @@ class Measure(unittest.TestCase):
         self.assertEqual(on('#d9e2ea', card(outline=4))[0], [])
         self.assertEqual(on('#d9e2ea', card(shade=170))[0], [])
 
+    def test_outline_cut_by_the_grid_and_a_separate_faint_rule(self):
+        layer = Image.new('RGBA', (360, 640))
+        pen = ImageDraw.Draw(layer)
+        pen.rectangle((80, 80, 240, 101), fill='#101010')
+        pen.rectangle((82, 82, 238, 99), fill='white')
+
+        def measure():
+            base = Image.new('RGBA', layer.size, '#273038')
+            base.alpha_composite(layer)
+            return weak_places(base, layer.getchannel('A'))
+
+        # Only the bottom two pixels fall below a cell boundary at y=100.
+        places, cells = measure()
+        self.assertGreater(cells, 8)
+        self.assertEqual(places, [])
+        pen.line((80, 99, 240, 99), fill=(0, 0, 0, 0))
+        places, count = measure()
+        self.assertEqual(count, cells)
+        self.assertEqual([p['box'] for p in places], [(80, 100, 241, 102)])
+
     def test_slightly_transparent_thin_letters_are_measured_too(self):
         self.assertTrue(on('#d9e2ea', card(fill=(255, 255, 255, 215), size=30))[0])
 
