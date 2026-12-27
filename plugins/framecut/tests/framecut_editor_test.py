@@ -459,6 +459,34 @@ class Backtime(unittest.TestCase):
         self.assertEqual(plan['event']['start'] + plan['event']['duration'], 270)
         self.assertAlmostEqual(plan['head_cut_seconds'] + 240 / 30, 17.5, places=4)
 
+    def test_backtime_does_not_ask_for_aac_padding_or_cut_off_the_last_note(self):
+        p = with_music(3)
+        padded = plan_music_backtime(p, 'main', 'm', ending=3.0032)
+        self.assertEqual((padded['entry_frame'], padded['track_ending_seconds']), (210, 3))
+        for end in (48, 240):  # Both a cut head and a slot longer than the song.
+            plan = plan_music_backtime(p, 'main', 'm', ending=3.0032, end_frame=end, land_at=2.747)
+            event = plan['event']
+            hit = event['start'] + (2.747 - event['source_in'] / 48000) * 30
+            self.assertEqual(math.floor(hit), end)
+            self.assertAlmostEqual(event['source_in'] / 48000 + event['duration'] / 30, 3)
+            self.assertTrue(any(w.startswith('tail_to_frame') for w in plan['warnings']))
+            if end == 240:
+                self.assertTrue(any(f'to {event["start"]};' in w for w in plan['warnings']))
+
+    def test_short_slot_fits_the_default_fade_but_reports_an_impossible_request(self):
+        p = with_music(4)
+        for frames in (1, 3, 10):
+            plan = plan_music_backtime(p, 'main', 'm', ending=4, start_frame=300 - frames)
+            self.assertLess(plan['fade_in_frames'], frames)
+            self.assertEqual(plan['event']['duration'], frames)
+            with self.assertRaisesRegex(FrameCutError, 'fade-in'):
+                plan_music_backtime(p, 'main', 'm', ending=4, start_frame=300 - frames, fade_in_frames=frames)
+
+    def test_end_detection_includes_the_partial_last_block(self):
+        from unittest.mock import patch
+        with patch('fc_editor._decode', return_value=[0] * 220 + [12000] * 54):
+            self.assertAlmostEqual(audible_end('ending.wav'), 274 / 11025, places=4)
+
     def test_replaces_its_own_event_and_flags_other_music(self):
         p = with_music(20)
         p['sequences'][0]['audio'] = [{'id': 'music', 'asset': 'm', 'start': 0, 'duration': 30, 'bus': 'music'},
