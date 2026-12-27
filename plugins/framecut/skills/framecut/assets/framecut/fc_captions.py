@@ -147,12 +147,19 @@ def project_captions(project, seq):
     heard = lambda x: {"word": x["text"], "start": x["start"] / seconds, "end": x["end"] / seconds}
     too_long = lambda group, incoming: (len(group) >= style.get("max_words", 6) or len(" ".join(x["text"] for x in group) + " " + incoming["text"]) > 70)
     # A pause or a filler cut out of one speaker's sentence leaves two clips but one sentence for the viewer.
-    same_sentence = lambda a, b: (a["asset"] == b["asset"] and 0 <= b["source_start"] - a["source_end"] <= 20 and not ends_sentence(a["text"])
-                                  and a.get("speaker") == b.get("speaker"))
+    def new_cue(a, b):
+        if a["kind"] == "segment" or b["kind"] == "segment" or a.get("speaker") != b.get("speaker") or ends_sentence(a["text"]):
+            return True
+        if a["clip"] != b["clip"] and (a["asset"] != b["asset"] or not 0 <= b["source_start"] - a["source_end"] <= 20):
+            return True
+        # Keep a trailing word with its sentence when even the hesitation
+        # plus that word would be too short to read as a separate subtitle.
+        if style.get("mode") != "kinetic" and ends_sentence(b["text"]) and b["end"] - a["end"] < fps * owner.SUBTITLE_MIN_S:
+            return False
+        return b["start"] - a["end"] > fps / 2
+
     for w in result:
-        # A new clip, a segment, a pause or a finished sentence always starts a new cue.
-        if current and ((w["clip"] != current[-1]["clip"] and not same_sentence(current[-1], w)) or w["kind"] == "segment" or current[-1]["kind"] == "segment"
-                        or w["start"] - current[-1]["end"] > fps / 2 or (len(current) >= 2 and ends_sentence(current[-1]["text"]))):
+        if current and new_cue(current[-1], w):
             groups.append(current); current = []
         # Too long: end the cue at a natural break (punctuation, clause start, pause), never after a one-letter word.
         while current and too_long(current, w):

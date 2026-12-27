@@ -163,6 +163,24 @@ class Grouping(unittest.TestCase):
         self.assertEqual(self.groups('Remember me as Mr. Caruso. He did', 'en', 8), [['Remember', 'me', 'as', 'Mr.', 'Caruso.'], ['He', 'did']])
         self.assertEqual(self.groups('Zapraszam do dr. Nowaka jutro', 'pl', 8), [['Zapraszam', 'do', 'dr.', 'Nowaka', 'jutro']])
 
+    def test_a_one_word_answer_does_not_run_into_the_next_sentence(self):
+        self.assertEqual(self.groups('No. He waited.', 'en', 8), [['No.'], ['He', 'waited.']])
+
+    def test_short_sentence_end_keeps_its_instruction_across_a_brief_hesitation(self):
+        words = [('Keep', 0, .4), ('the', .4, .5), ('soil', .5, .8), ('wet.', 1.4, 1.52), ('Wait.', 1.52, 2)]
+        self.assertEqual(self.joined(words, [(0, 2)]), ['Keep the soil wet.', 'Wait.'])
+        self.assertEqual(self.joined([*words[:3], ('wet.', 3, 3.1)], [(0, 4)]), ['Keep the soil', 'wet.'])
+
+    def test_two_speakers_in_one_recording_have_separate_cues(self):
+        from fc_captions import project_captions
+        words = [{'id': 'w1', 'text': 'really', 'speaker': 'A', 'start': .1, 'end': .8},
+                 {'id': 'w2', 'text': 'yes', 'speaker': 'B', 'start': .9, 'end': 1.6}]
+        project = {'revision': 1, 'assets': {'a': {'probe': {'time_base': '1/1000', 'start_pts': 0}}},
+                   'analyses': {'a': {'words': words}}}
+        seq = {'id': 'main', 'fps': {'num': 25, 'den': 1}, 'duration': 50,
+               'clips': [{'id': 'c', 'asset': 'a', 'start': 0, 'duration': 50}]}
+        self.assertEqual([g[0]['speaker'] for g in project_captions(project, seq)['groups']], ['A', 'B'])
+
     def test_a_cut_to_another_recording_or_backwards_still_starts_a_new_cue(self):
         self.assertEqual(self.joined(self.SPOKEN, [(1.0, 2.0), (5.0, 6.0)], lambda i: 'ab'[i]), ['I want to be', 'someone here.'])
         self.assertEqual(self.joined(self.SPOKEN, [(9.0, 10.0), (5.0, 6.0)]), ['He did', 'someone here.'])
