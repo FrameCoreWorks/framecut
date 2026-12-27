@@ -11,7 +11,7 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / 'skills/framecut'
 TOOL = SKILL / 'assets/taste/taste.py'
 # Creative Studio owns taste.py. Change it there first, then copy it here and update this hash.
-SHARED = '480df7f01d6cb66d03c30f10786fbf7fc0a778faedb24b16919c74db778c82a8'
+SHARED = 'a3758859d7fb28e3ec48ce990d1308136474f317eb32ec4f00d2f199907db207'
 
 
 class Taste(unittest.TestCase):

@@ -121,6 +121,20 @@ Find the shortest **complete** version of the event. Compare the last frame befo
 - **A demonstration.** Stop just before the change of state. Can a first-time viewer see which control to use, what it affects and when to stop? Separate steps at those checks. Point out the relevant part without covering it. See [Brame on segmenting and signalling](https://academic.wlu.edu/wp-content/uploads/2020/04/Brame-2016-effective-videos.pdf).
 - **A short promotion.** Test the promise and its proof in one uninterrupted action with sound off. Keep essential copy on a quiet part of the frame long enough to read. Give a longer version more evidence or a different opening. [Google’s video ad playbook](https://www.thinkwithgoogle.com/_qs/documents/15987/ABCDs_PDFPlaybook_April2022_Final.pdf#page=18) addresses a particular platform. Check the actual brief before choosing a direct response ending.
 
+Rhythm is variation, not speed: alternate short and long shots and give a held shot after a fast run. When you need a starting length, these are orientation values, not targets; the material decides.
+
+| Format | Typical shot or visual change (*rule of thumb*) |
+| --- | --- |
+| Feature drama | 3 to 8 s, longer for performance |
+| Trailer, action | 0.5 to 2 s |
+| Documentary interview | 5 to 15 s on the speaker, B-roll 2 to 5 s per shot |
+| Corporate, explainer | 3 to 6 s |
+| TV spot (15/30 s) | 1 to 3 s |
+| Music video | on beats and bars, 0.5 to 4 s |
+| Reels, TikTok, Shorts | a change every 1 to 5 s; the hook in the first 1 to 3 s |
+
+In short form open on the strongest frame or line, never a logo or a greeting. Burn in large, high-contrast captions inside the safe zone, because many viewers start muted. Remove dead air but keep the breaths that give rhythm. For an ad family (15, 30, 60 s) cut the 15 first (*practitioner rule*): it finds the smallest complete version of the idea.
+
 ## Check the cut as an editor
 
 A technically clean file can still be a weak cut, and that is the usual way an edit made by a model fails. In a 2026 comparison of 16 AI agents with human editors on 56 real jobs (Timeline-Bench, arXiv 2609.35143), editors preferred the human cut in 83.5% of pairs. The agents cut 0.72 times as often, held their longest still shot 1.5 times as long, and showed the same footage twice. Only 5.5% of what they corrected in their own check was about story, shot choice or pace, against 66% of the notes people gave. So check the cut itself, early and with numbers:
@@ -154,6 +168,7 @@ A technically clean file can still be a weak cut, and that is the usual way an e
 - **Edit music to length** by removing whole bars or phrases at matching musical points and crossfading over a beat; check that no downbeat doubles at the joint. Avoid stretching music audibly.
 - **Fit the song to the film:** an editor does not fade a song out; they take out whole bars so that its own opening and its own ending both stay. `fit-music` plans it, shorter or longer, and grades every join. Play the `--joins-out` file; at `likely heard`, move the film's end to one of the lengths it names, hide the join under a strong sound or a change of scene, or back-time instead.
 - **Hit the ending:** back-time the track (start it earlier) so its real ending lands on the last frame or the logo, instead of fading out a song mid-phrase. `backtime-music` plans it: it finds the track's audible end, cuts the head instead of the tail, moves the entry to a bar line (or a beat when the bars are unknown) when you pass the `beats` file, ramps the entry and never fades the ending. Pass `--land-at` with the final hit's time to land the hit on the logo and let the tail ring on. Listen to the entry, which now starts mid-song.
+- Vary cut density with the energy of the section: every beat only at peaks or a drop, every bar in calm passages (*practitioner rule*). Cutting on every beat from start to finish reads mechanical.
 - At a change of section, preview two options. Open a new view on the downbeat, then try staying through it and revealing that view on the answer. Keep whichever brings out the performance. A moving camera or the arrival of another player can supply the accent.
 
 - Sound can lead picture: start a musical change a few frames before the visual change, or land a hit exactly on the cut.
