@@ -73,7 +73,7 @@ When the user uses an editor's word, answer in that word and do the matching ope
 | Ripple trim | Shorten one side and shift everything after | `trim_clip` with `ripple: true` |
 | Roll, slip, slide | Move an edit point; change the shown part of the source; move a clip between neighbours | `trim_clip` only shortens. For a roll or slide, use `replace_clip` on all affected clips in one transaction. Check source handles, timing, anchors and sync. For a slip replace only the clip's `source_in`. |
 | Handles | Spare source frames beyond the used part | validation refuses transitions without them (`insufficient_handles`) |
-| J-cut / L-cut (split edit) | Incoming sound before its picture / outgoing sound under the next picture | mute the base clip's sound and lay the dialogue as an independent `audio` event anchored with an offset |
+| J-cut / L-cut (split edit) | Incoming sound before its picture / outgoing sound under the next picture | [place a picture over an unbroken exchange](#a-question-and-a-listener), or mute duplicate dialogue and anchor a separate `audio` event |
 | Jump cut | Same subject, small change: a visible skip | a split with material removed |
 | Punch-in | Digital push to a tighter size | `keyframes` `zoom` 1.1 to 1.3 with `pan_x`/`pan_y`, held (`easing: hold`) on the clip after the cut |
 | Cutaway, insert, B-roll | Covering or proving shots over the main audio | a clip over the gap with the voice as an independent audio event, or an `overlays` event |
@@ -98,12 +98,30 @@ When the user uses an editor's word, answer in that word and do the matching ope
    - A line marked "needs the line before" opens badly on its own: take the line before too, or start later in the answer.
    - A `take` is a line said again. "MEANING DIFFERS" means a negation, number or limit changed between them, so ask which one is true. Otherwise compare them by ear: under each take the sheet counts length, pace, fillers and long pauses and says which one to hear first (whole, then cleanest, then latest). That is where to start listening, not a verdict: the warmer take with a stumble often wins. With somebody on camera also run `compare-takes --asset camera --sheet takes.jpg`: a row of close-ups for each take, with a note where the face is soft, dark, missing, turned away or restless, or where the eyes are closed at its start or end; `smile` says how much the mouth smiles. Then look along the row for expression: whether it fits the line, no number knows. Similar lines can also be a deliberate list.
    - The words after "keep" (negations, numbers, "only", "about", "if") must survive every cut inside that line.
-   - Never change what a speaker means by joining parts of different sentences. After the cut run `check-speech`, read `heard` aloud, and settle each finding. It knows word lists for English and Polish and the order of lines; irony, tone and context are yours to judge. It also names cuts where the voice is still loud: move that edge into the pause. After the final render `check-heard` transcribes the film itself and names planned words nobody can hear, clipped at a join or buried under music.
-2. **Silence removal with pads.** Run `plan-cuts` on the `analyze` silences. Its defaults keep 6 frames after the last sound and 3 frames before the next word; a documentary wants looser pads (8 to 12 after), a fast TikTok style tighter ones (*rule of thumb*). Silences shorter than 6 frames stay: they are breathing, not dead air.
+   - Read the edited answer in the context of its question. Irony, tone and whose words they are still need judgement. Listen at a cut inside a loud sound before moving it. After the final render compare `check-heard` with the original at any disagreement. The recogniser can guess a clipped word or mishear an intact one.
+2. **Decide what the pause does.** Play through the space before a correction, the wait for an answer and the laugh after it. Keep those beats if they change what the viewer understands. Lose a false start or a weaker repetition before shortening the exchange. For unwanted waits only, put the [selected source intervals](../assets/framecut/README.md#editor-helpers-transitions-micro-fades-silence-plans-and-beats) in `job/pauses.json`. Run `python3 assets/framecut/framecut.py plan-cuts job/project.json --sequence main --asset camera --silences pauses.json --out plans/cuts.json --ops-out plans/pauses.json`. Check the mic, the `skipped` reasons and what plays before and after each cut. A low level can hide a word. Keep the full exchange for comparison.
 3. **Breaths and fillers.** Remove gasps, doubled breaths and fillers that break the meaning; keep a short breath before a new thought in a calm piece, since a film with every breath removed sounds machine-cut. A breath that is merely loud can be lowered 6 to 12 dB instead of cut (*rule of thumb*). Level-based silence detection treats a breath as silence, so listen to the joins. Recognisers usually leave "um" out of the text, so an empty filler list does not mean clean speech.
 4. **Cover the cut.** At each jump, choose one: B-roll or a cutaway over the join, a punch-in (the next piece about 115 to 125% closer, *rule of thumb*), or an honest jump cut in a style that uses them. `plan-punch-in --deliverable reel --sheet punch.jpg --ops-out ops.json` finds each join where the same face stands on both sides at one size, brings the second piece closer and puts its eyes where the viewer is already looking; open the sheet, apply, and settle each `look`. Coming closer says "this matters": name the pieces with `--tight` where the line turns, a number lands or it gets personal, and let B-roll carry the rest. Every second piece closer, the default, is the look of a fast short, not of an interview. A 1080p source goes soft in a 1080p output much beyond 1.3.
 5. **Audio at the join.** FrameCut fades a few milliseconds at every hard cut automatically. Where the background noise jumps, fill the gaps between dialogue clips with room tone; never run one continuous bed under the dialogue, since it doubles the noise already recorded under the voice.
-6. **Split edits.** For a conversation or an interview over B-roll, lead the next voice in a few frames before its picture (J) or let the line run over the reaction (L); this makes edited speech feel continuous.
+6. **Split edits.** Try hearing the approaching scene while still in the previous one (J), or staying with a speaker's voice over the listener (L). A reaction acquires meaning from where you place it. Do not recast a smile from another answer as agreement.
+
+### A question and a listener
+
+Run `python3 assets/framecut/framecut.py plan-assembly job/project.json --spec job/exchange.json --out plans/exchange.json --ops-out plans/assembly.json` with the following structure in `job/exchange.json`. Replace the IDs, timings and crop from the actual frames.
+
+```json
+{
+  "sequence": "main", "fps": 25,
+  "clips": [{"id": "talk", "asset": "camera", "in": 0.20, "out": 10.72}],
+  "cutaways": [
+    {"id": "opening", "asset": "detail", "in": 0, "at": 0, "seconds": 0.68},
+    {"id": "listener", "asset": "camera", "in": 1.76, "anchor": {"clip": "talk", "offset": 1.56},
+     "seconds": 2.08, "crop": [0.52, 0.06, 0.455, 0.79], "fit": "cover"}
+  ]
+}
+```
+
+Here the question begins over a detail. We see both people, then the listener while the question continues. The listener is on the right of the same shot. At 1.56 s in the exchange, both views are at 1.76 s in the recording. That keeps the look synchronous and plays the dialogue once. Check whether the crop holds the expression at delivery size. Compare with the uninterrupted two-shot. Try returning wide for the date in the answer. If the shift distracts from the exchange, lose the opening detail or stay wide until the reply.
 
 ### Two cameras, or a separate sound recorder
 

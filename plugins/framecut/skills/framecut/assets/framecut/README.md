@@ -249,7 +249,7 @@ Add a new versioned manifest under `effects/` using bounded supported primitives
 
 ```bash
 python3 framecut.py plan-assembly job/project.json --spec plans/assembly.json --out plans/assembly-plan.json --ops-out plans/assembly-ops.json
-python3 framecut.py apply job/project.json --ops plans/assembly-ops.json --base-revision 4 --reason "assembly" --dry-run
+python3 framecut.py apply job/project.json --ops job/plans/assembly-ops.json --base-revision 4 --reason "assembly" --dry-run
 ```
 
 `plan-assembly` builds a whole sequence from an editor's list instead of hand-written operations. The list (`--spec`) names `sequence`, `fps` (25, `"30000/1001"`, or `{num, den}`; a rebuilt sequence keeps its own; left out or `"auto"`, the recordings decide and `fps_choice` says why in one sentence, with the other options: tell the user both), for that choice `motion` (`calm`, `fast` when fast graphics go over the film, `poses`) and `place` (`web`, `instagram`, `facebook`, `tiktok`, `youtube`, `tv`; [frame rate](../../references/frame-rate.md)), optional `intro` and `outro` shots, `clips` in order, independent `audio`, and an optional `deliverable` (`{id, width, height, ...}`, added when missing):

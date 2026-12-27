@@ -91,6 +91,36 @@ class Assembly(unittest.TestCase):
         self.assertEqual(composed_frame(p, self.root, view, 20).tobytes(),
                          composed_frame(p, self.root, {**view, 'sequence': plain}, 20).tobytes())
 
+    def test_the_listener_example_is_synchronous_and_runs_from_the_skill(self):
+        import shlex
+        from fc_render import audio_events
+        skill = RUNTIME.parents[1]
+        craft = (skill / 'references/editor-craft.md').read_text(encoding='utf-8').split('### A question and a listener')[1]
+        run = (skill / 'references/run-the-edit.md').read_text(encoding='utf-8')
+        spec = json.loads(craft.split('```json')[1].split('```')[0])
+        job = self.root / 'job'
+        job.mkdir()
+        path = job / 'project.json'
+        p = project_init(path, 'visit')
+        (job / 'source.mp4').write_bytes((self.root / 'src.mp4').read_bytes())
+        for name in ('camera', 'detail'):
+            p['assets'][name] = ingest(job, 'source.mp4', name)
+        p = commit_revision(path, p, 1, 'ingest')
+        (job / 'exchange.json').write_text(json.dumps(spec))
+        for page, verb in ((craft, 'plan-assembly'), (run, 'apply')):
+            args = next(shlex.split(s) for s in page.split('`') if s.startswith(f'python3 assets/framecut/framecut.py {verb} ') and 'assembly.json' in s)
+            done = subprocess.run([sys.executable, str(skill / args[1]), *[str(p['revision']) if a == 'N' else a for a in args[2:]]],
+                                  cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)['status'], 'dry_run')
+        plan = json.loads((job / 'plans/exchange.json').read_text())
+        opening, listener = plan['cutaways']
+        self.assertEqual((opening['start_frame'], opening['duration_frames']), (0, 17))
+        self.assertAlmostEqual(listener['actual_in'], plan['shots'][0]['actual_in'] + listener['start_seconds'])
+        edited = apply_operations(p, json.loads((job / 'plans/assembly.json').read_text()))[0]
+        event, = audio_events(edited, edited['sequences'][0])
+        self.assertEqual((event['id'], event['duration']), ('talk', plan['duration_frames']))
+
     def test_cutaways_respect_source_handles_existing_graphics_and_the_ending(self):
         spec = {'sequence': 'main', 'fps': 25, 'clips': [{'asset': 'src', 'in': 1, 'out': 5}]}
         good = {'asset': 'card', 'seconds': 1, 'at': 2}
