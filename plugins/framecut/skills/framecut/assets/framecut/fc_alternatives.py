@@ -256,8 +256,9 @@ def blind_pack(project, root, spec, out_relative, seed=None):
         require(not output.exists(), "The blind folder was created concurrently")
         os.rename(folder, output)
     return {"status": "pack_ready", "give_the_viewer": f"{out_relative}/pack", "keep_from_the_viewer": f"{out_relative}/key.json", "ballots": [f"{out_relative}/pack/ballot-{n}.md" for n in (1, 2)],
-            "next": "One viewer per ballot, each seeing only the pack folder: a fresh agent without this conversation, or a person. Whoever made or argued for an item is not blind. "
-                    "Save each answer as JSON, then run blind-result."}
+            "next": ("Sequence sheets show stills. Use a video file to judge movement or hear the cut. " if any("sequence" in i for i in items) else "")
+                    + "Give only the pack folder to each independent viewer, one ballot each. Use agents only if the user asked for a team. "
+                      "Keep self-checks out of the ballots. Save each viewer's answer as JSON, then run blind-result."}
 
 
 def blind_result(key, ballots):

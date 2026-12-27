@@ -33,6 +33,31 @@ class Compare(unittest.TestCase):
     def pair(self, other, **k):
         return compare_edits(films(one=A, two=other), ["one", "two"])["pairs"][0]
 
+    def test_the_three_lists_in_edit_ideas_cut_the_same_recordings_differently(self):
+        from fc_assembly import plan_assembly
+        from fc_core import apply_operations
+        page = (ENGINE.parents[1] / "references/edit-ideas.md").read_text(encoding="utf-8")
+        first, second, title, third, pack = [json.loads(block.split("```")[0]) for block in page.split("```json\n")[1:]]
+        p = project()
+        p["sequences"] = []
+        cam = p["assets"]["cam"]
+        cam["probe"]["fps"] = "25/1"
+        p["assets"] = {name: dict(cam, sha256=digest * 64) for name, digest in zip(["pair", "porch", "hand"], "abc")}
+        for spec in (first, second, third):
+            plan = plan_assembly(p, spec)
+            self.assertEqual(plan["fps"], "25/1")
+            p, _ = apply_operations(p, plan["operations"] + ([title] if spec is second else []))
+        _, illustrated, reveal = p["sequences"]
+        text, insert = illustrated["texts"][0], illustrated["overlays"][0]
+        for k in ("start", "duration"):
+            self.assertEqual(text[k], insert[k])
+        self.assertEqual(reveal["audio"][0]["source_in"] + reveal["clips"][0]["duration"], reveal["clips"][1]["source_in"])
+        compared = compare_edits(p, [item["sequence"] for item in pack["items"]])
+        self.assertEqual(compared["status"], "different")
+        self.assertEqual(len(compared["pairs"]), 3)
+        self.assertFalse(any(pair["same_opening"] or pair["same_ending"] for pair in compared["pairs"]))
+        self.assertEqual(compared["pairs"][1]["shared_footage"], .83)
+
     def test_a_cutaway_replaces_footage_while_a_label_or_inset_leaves_it_visible(self):
         p = films(original=[{'duration': 100}], version=[{'duration': 100}])
         p['assets']['spare']['sha256'] = 'b' * 64
@@ -231,6 +256,8 @@ class Pack(unittest.TestCase):
                 {"id": "first-idea", "sequence": "first-idea", "intent": "a greeting"}, {"id": "film-b", "file": "a.mp4"}, {"id": "words", "text": "A wheel turns. Only at the end we see what it carries."}]}
             (root / "items.json").write_text(json.dumps(items))
             r = self.fc(root, "blind-pack", "--items", "items.json", "--out", "blind")
+            self.assertIn("Sequence sheets show stills", r["next"])
+            self.assertIn("only if the user asked", r["next"])
             pack = root / "blind/pack"
             key = json.loads((root / "blind/key.json").read_text())
             self.assertEqual(sorted(key["labels"]), ["A", "B", "C"])
