@@ -46,16 +46,20 @@ class Frames:
         need = int(seconds * fps * FRAME * 1.1)
         require(shutil.disk_usage(folder).free > need, f"Shot analysis needs {need // 2**20} MB of temporary disk space; "
                 "free some or analyze a shorter stretch with --max-seconds", "resource_limit")
-        encode = ["-fps_mode", "passthrough", "-enc_time_base", f"1:{CLOCK}"]
+        # -t belongs to one output. Limit both or the timestamp file will decode
+        # the entire recording even for a short look at the start.
+        encode = ["-t", str(seconds), "-fps_mode", "passthrough", "-enc_time_base", f"1:{CLOCK}"]
         try:
-            _, errors = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source), "-t", str(seconds), "-filter_complex",
-                 f"[0:{stream}]setpts=PTS-STARTPTS,scale={W}:{H}:flags=area,format=rgb24,split[a][b]",
-                 "-map", "[a]", *encode, "-f", "rawvideo", str(self.raw), "-map", "[b]", *encode, "-f", "framecrc", str(clock)], max(60, int(seconds * 3)))
+            _, errors = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source),
+                             "-filter_complex", f"[0:{stream}]setpts=PTS-STARTPTS,scale={W}:{H}:flags=area,format=rgb24,split[a][b]",
+                             "-map", "[a]", *encode, "-f", "rawvideo", str(self.raw),
+                             "-map", "[b]", *encode, "-f", "framecrc", str(clock)], max(60, int(seconds * 3)))
             self.errors = bool(errors.strip())
-            lines = [line.split(",") for line in clock.read_text().splitlines() if line and not line.startswith("#")]
+            with clock.open() as rows:
+                self.times = [int(line.split(",", 3)[2]) / CLOCK for line in rows if line.strip() and not line.startswith("#")]
+            del self.times[self.raw.stat().st_size // FRAME:]
         finally:
             clock.unlink(missing_ok=True)
-        self.times = [int(line[2]) / CLOCK for line in lines][:self.raw.stat().st_size // FRAME]
         self.file = self.raw.open("rb")
         self.get, self.grey, self.even = (lru_cache(400)(f) for f in (self._get, self._grey, self._even))
 

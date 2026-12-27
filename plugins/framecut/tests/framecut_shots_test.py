@@ -149,6 +149,21 @@ class Analysis(unittest.TestCase):
         self.assertEqual(cli('analyze', '--asset', 'all', '--out', 'look')['assets'], report['assets'])
         self.assertEqual((self.root / 'look/one/analysis.json').stat().st_mtime_ns, before)
 
+    def test_partial_inspection_stops_the_timestamp_pass_too(self):
+        from fc_shots import Frames
+        from fc_media import run
+        source = self.root / 'long.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=5', str(source)], check=True)
+        counts = []
+        def measured(command, timeout):
+            out = run(command, timeout)
+            counts.append(sum(1 for line in Path(command[-1]).read_text().splitlines() if not line.startswith('#')))
+            return out
+        frames = Frames(source, 0, .6, 25, self.root, measured)
+        self.addCleanup(frames.close)
+        self.assertEqual(frames.times, [f / 25 for f in range(15)])
+        self.assertEqual(counts, [15])
+
     def test_command_prints_a_short_shot_table(self):
         self.analyze(shot(1, RED, 30) + shot(2, BLUE, 30))
         from framecut import analysis_summary
