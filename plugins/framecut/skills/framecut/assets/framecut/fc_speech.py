@@ -203,17 +203,17 @@ def _compare_takes(takes, sentences, fillers, repeats):
 
 def _untimed(words):
     """Gaps in transcript order. The two surrounding sound edges are evidence, not assigned word times."""
-    after, missing = 0, []
+    after, previous, missing = 0, None, []
     for word in words:
         if word.get("start") is None or word.get("end") is None:
             missing.append(word["text"])
             continue
         if missing:
-            yield {"after": after, "before": word["start"], "words": missing}
+            yield {"after": after, "before": word["start"], "words": missing, "after_word": previous}
             missing = []
-        after = word["end"]
+        after, previous = word["end"], word["id"]
     if missing:
-        yield {"after": after, "before": None, "words": missing}
+        yield {"after": after, "before": None, "words": missing, "after_word": previous}
 
 
 def _touches(gap, start, end):
@@ -269,16 +269,17 @@ def _clock(seconds):
     return f"{tenths // 600}:{tenths // 10 % 60:02d}.{tenths % 10}"
 
 
-def _with_pauses(sentence, texts):
+def _with_pauses(sentence, texts, missing):
     waits = {p["after_word"]: p["seconds"] for p in sentence["pauses_inside"]}
-    if not waits:
+    if not waits and not missing:
         return sentence["text"]
-    return " ".join(texts[w] + (f" ({waits[w]:.1f} s)" if w in waits else "") for w in sentence["words"])
+    return " ".join(texts[w] + missing.get(w, "") + (f" ({waits[w]:.1f} s)" if w in waits else "") for w in sentence["words"])
 
 
 def sheet(reading):
     """The reading as plain text: one line a sentence, for choosing lines by content."""
     take_of = {s: t for t in reading["takes"] for s in t["sentences"]}
+    missing = {g["after_word"]: f" [untimed: {' '.join(g['words'])}]" for g in reading.get("untimed", [])} if reading["word_times"] else {}
     lines = [f"language {reading['language']}, {len(reading['sentences'])} lines, {reading['words_per_minute']} words a minute"]
     for s in reading["sentences"]:
         marks = []
@@ -289,7 +290,8 @@ def sheet(reading):
         if s["pause_before"] and s["pause_before"] >= LONG_PAUSE:
             lines.append(f"      (pause {s['pause_before']:.1f} s)")
         who = f"{s['speaker']}: " if s["speaker"] else ""
-        lines.append(f"{s['id']}  {_clock(s['start'])}-{_clock(s['end'])}  {who}{_with_pauses(s, reading['texts'])}" + (f"  [{'; '.join(marks)}]" if marks else ""))
+        first = missing.get(None, "").strip() + " " if None in missing and s is reading["sentences"][0] else ""
+        lines.append(f"{s['id']}  {_clock(s['start'])}-{_clock(s['end'])}  {who}{first}{_with_pauses(s, reading['texts'], missing)}" + (f"  [{'; '.join(marks)}]" if marks else ""))
     for t in reading["takes"]:
         lines.append(f"take {t['id']}: {', '.join(t['sentences'])}" + ("  MEANING DIFFERS" if t["meaning_differs"] else ""))
         if t["wording_differs"]:
@@ -313,7 +315,8 @@ def fit_to_sound(words, silences, duration):
 
     A recogniser hands out time without gaps, so a word before a pause seems to last through it and the pause disappears.
     Each measured silence pushes the words that reach into it back to the side where most of them lies; text and order stay."""
-    kept = [dict(w, end=min(w["end"], duration)) for w in words if w["start"] < duration - 0.02]
+    ordered = [dict(w, end=min(w["end"], duration)) for w in words if w["start"] < duration - 0.02]
+    kept = [w for w in ordered if w["end"] > w["start"]]
     first = 0
     for silence in sorted(silences, key=lambda s: s["start"]):
         a, b = silence["start"], silence["end"]
@@ -338,7 +341,8 @@ def fit_to_sound(words, silences, duration):
                     break
                 kept[following]["start"] = kept[following - 1]["end"]
                 kept[following]["end"] = max(kept[following]["end"], kept[following]["start"] + 0.02)
-    return [dict(w, start=round(w["start"], 3), end=round(w["end"], 3)) for w in kept if w["end"] - w["start"] >= 0.002], len(words) - len(kept)
+    return [dict(w, start=round(w["start"], 3), end=round(w["end"], 3)) if w["end"] - w["start"] >= 0.002
+            else dict(w, start=None, end=None) for w in ordered], len(words) - len(ordered)
 
 
 def _spread(words, low, high):

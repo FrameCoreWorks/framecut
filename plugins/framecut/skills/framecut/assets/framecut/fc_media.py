@@ -489,8 +489,9 @@ def recognise(model, wav, mode):
     words = []
     if mode in ("words", "words-only"):
         pieces = model.transcribe(wav, token_timestamps=True, max_len=1, split_on_word=True)
+        # A token with no duration can still be a whole word. Keep it in order for fit_to_sound.
         words = [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()}
-                 for s in pieces if s.text.strip() and s.t1 > s.t0]
+                 for s in pieces if s.text.strip() and (s.t1 > s.t0 or any(c.isalnum() for c in s.text))]
     return segments, words
 
 

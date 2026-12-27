@@ -248,6 +248,27 @@ class Checking(unittest.TestCase):
         self.assertEqual(self.codes(words, [(0, 1)]), [])
         self.assertIsNone(words[3]['start'])
 
+    def test_the_recogniser_can_return_a_whole_word_with_zero_frames(self):
+        from fc_media import recognise, transcript_import
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        parts = [("My", 0, 48), ("sister", 48, 48), ("was", 48, 70), ("not", 70, 70), ("there.", 70, 96), ("!", 96, 96)]
+        model = Mock()
+        model.transcribe.return_value = [SimpleNamespace(text=text, t0=a, t1=b) for text, a, b in parts]
+        _, raw = recognise(model, "audio.wav", "words")
+        fitted, lost = fit_to_sound(raw, [{"start": 0, "end": .26}], 1)
+        self.assertEqual((len(fitted), lost), (5, 0))
+        self.assertEqual([w["start"] for w in fitted], [.26, None, .48, None, .7])
+        record = transcript_import({"sha256": "a" * 64}, {"words": fitted, "timing": "asr_word", "language": "en"})
+        self.assertIn("My [untimed: sister] was [untimed: not] there.", sheet(read_speech(record)))
+        self.assertIn(("unknown_timing", ["not"]), self.codes(record["words"], [(0., 1.)]))
+
+    def test_untimed_first_and_last_words_stay_in_place_on_the_sheet(self):
+        words = talk("Only three here today.")
+        for w in (words[0], words[-1]):
+            w.update(start=None, end=None)
+        self.assertIn("[untimed: Only] three here [untimed: today.]", sheet(read_speech(analysis(words))))
+
     def test_a_dropped_negation_is_found(self):
         words = talk("We did not lie to anyone.")
         found = self.codes(words, [(0, 1), (3, 5)])
