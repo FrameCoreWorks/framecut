@@ -12,7 +12,7 @@ from fractions import Fraction
 from statistics import median
 
 from fc_core import FrameCutError, confined, event_start, file_hash, pace, ratio, read_json, require, span_seconds
-from fc_time import covers_picture, timeline_offset, visible_clips
+from fc_time import covers_picture, source_offset, timeline_offset, visible_clips
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
 INTENTS = ("interview", "event", "tutorial", "family", "ad", "documentary", "music")
@@ -490,11 +490,42 @@ def _review_point(project, seq, intent, shots, joins, quiet):
         return point(s["at"] / fps, f"{s['clips'][0]['id']} holds for {_seconds(end - s['at'], fps)} s.", trial)
 
     if intent == "interview":
-        for shot in shots[1:]:
+        if not dialogue:
+            return shot_at(shots[0], "If we should hear this exchange, check the microphone and mute settings. Otherwise test whether the looks alone carry it.")
+
+        def source_at(event, start, frame):
+            asset = project["assets"][event["asset"]]
+            return span_seconds(asset, event, fps)[0] + source_offset(event, frame - start, fps)
+
+        reveal = None
+        for before, shot in zip(shots, shots[1:]):
+            at, picture = shot["at"], shot["clips"][0]
             for sound, start in dialogue:
-                if start < shot["at"] < start + sound["duration"]:
-                    return point(shot["at"] / fps, f"Dialogue track {sound['id']} runs across the change to {shot['clips'][0]['id']}.",
-                                 "Compare staying with the speaker through the thought with showing a simultaneous listener response. Keep the words fixed.")
+                if not start < at < start + sound["duration"]:
+                    continue
+                if sound["id"] == picture["id"]:
+                    # A return to the speaker after an opening insert can precede the actual reaction shot.
+                    if reveal is None:
+                        reveal = point(at / fps, f"Dialogue track {sound['id']} is already playing at the cut from {before['clips'][-1]['id']} to {picture['id']}.",
+                                       "Compare seeing the speaker on the first word with waiting until the end of the line. When do we need to see who is speaking?")
+                    continue
+                heard = source_at(sound, start, at)
+                words = project["analyses"].get(sound["asset"], {}).get("words", [])
+                word = next((w.get("text") for w in words if w.get("start") is not None and w["start"] <= float(heard) < w["end"]), None)
+                note = f"Dialogue track {sound['id']} continues under {picture['id']}."
+                if word and len(word) <= 80:
+                    note += f" The transcript places “{word}” at this cut."
+                if project["assets"][sound["asset"]]["sha256"] == project["assets"][picture["asset"]]["sha256"]:
+                    last = min(shot["end"], picture["start"] + picture["duration"], start + sound["duration"]) - 1
+                    for frame, where in ((at, "At the cut"), (last, "By the last shared frame")):
+                        gap = source_at(picture, picture["start"], frame) - source_at(sound, start, frame)
+                        if abs(gap) * fps >= .5:
+                            note += f" {where}, the picture comes from {float(abs(gap)):.3f} s {'later' if gap > 0 else 'earlier'} in the same recording."
+                            return point(at / fps, note, "Compare with the same moment in sync. A look from elsewhere can imply an answer that never happened.")
+                    note += f" Picture and sound agree within half a frame at the cut ({float(heard):.3f} s in {picture['asset']})."
+                return point(at / fps, note, "Compare holding on the speaker with a view of the listener. Keep the words fixed and verify the response in the original exchange.")
+        if reveal:
+            return reveal
         return shot_at(shots[0], "Try hearing the next voice before seeing the speaker. Keep the question if the answer depends on it.")
     if intent == "event":
         enabled = {e["id"] for e in sounds}

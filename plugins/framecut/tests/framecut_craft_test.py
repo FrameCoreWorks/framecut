@@ -122,6 +122,29 @@ class Intent(unittest.TestCase):
         with self.assertRaises(FrameCutError):
             check_edit(self.p, "main", intent="typo")
 
+    def test_reaction_review_distinguishes_a_return_a_real_response_and_a_borrowed_look(self):
+        p = project({"id": "talk", "duration": 100, "source_in": 5}, words=[{"start": 1.54, "end": 2.32, "text": "flower?"}],
+                    overlays=[{"id": "opening", "asset": "spare", "start": 0, "duration": 17, "rect": [0, 0, 1, 1]}])
+        seq = p["sequences"][0]
+
+        def point():
+            return check_edit(p, "main", intent="interview")["review_point"]
+
+        self.assertIn("from opening to talk", point()["observation"])
+        look = {"id": "listener", "asset": "cam", "anchor": {"clip": "talk", "offset": 39},
+                "duration": 52, "source_in": 44, "rect": [0, 0, 1, 1], "crop": [.5, 0, .5, 1]}
+        seq["overlays"].append(look)
+        self.assertEqual(point()["at_seconds"], 1.56)
+        for fact in ("listener", "flower?", "1.760 s"):
+            self.assertIn(fact, point()["observation"])
+        look["source_in"] += 50
+        self.assertIn("2.000 s later", point()["observation"])
+        self.assertIn("in sync", point()["try"])
+        look.update(source_in=44, speed={"num": 3, "den": 4})
+        self.assertIn("0.510 s earlier", point()["observation"])
+        seq["clips"][0]["mute"] = True
+        self.assertIn("mute settings", point()["try"])
+
     def test_independent_recordist_and_a_song_that_leaves_before_the_picture(self):
         seq = self.p["sequences"][0]
         seq["clips"][0]["mute"] = True
