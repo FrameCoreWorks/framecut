@@ -124,7 +124,8 @@ def moments(seq, plan):
         marks |= {clip['start'], clip['start'] + clip.get('transition', 0), clip['start'] + clip['duration']}
     written = [(event_start(e, seq), e['duration']) for e in seq.get('texts', [])]
     if seq.get('captions', {}).get('enabled') and plan['deliverable'].get('captions', True):
-        written += [(g[0]['start'], g[-1]['end'] - g[0]['start']) for g in plan['captions']['groups']]
+        from fc_captions import cue_end
+        written += [(g[0]['start'], cue_end(g) - g[0]['start']) for g in plan['captions']['groups']]
     backgrounds = []
     for overlay in seq.get('overlays', []):
         # Opaque inserts change the picture under the letters. Only straight alpha provides a mask to measure.

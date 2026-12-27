@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import math
 import re
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ from fractions import Fraction
 from itertools import accumulate
 from pathlib import Path
 
-from fc_time import timeline_offset, parameters
+from fc_time import timeline_offset, parameters, visible_spans
 from fc_core import event_start, fingerprint, ratio, require, round_boundary, span_seconds
 
 
@@ -168,8 +169,38 @@ def project_captions(project, seq):
         current.append(w)
     if current:
         groups.append(current)
+    if groups and style.get("mode") != "kinetic":
+        _reading_time(groups, seq, fps, language)
     return {"project_revision": project["revision"], "sequence": seq["id"], "fps": seq["fps"], "words": result,
             "groups": groups, "language": language, "warnings": warnings, "source_mapping_hash": fingerprint(result)}
+
+
+def cue_end(group):
+    """The caption can outlast the spoken word. Its source and film word times stay intact."""
+    return group[-1].get("display_end", group[-1]["end"])
+
+
+def _reading_time(groups, seq, fps, language):
+    """Use up to half a second of spare picture for a short automatically timed sentence cue."""
+    owner = caption_owner()
+    rules = owner.limits("social", language, "adult")
+    edges = sorted({edge for start, end, _ in visible_spans(seq) for edge in (start, end)})
+    for i, group in enumerate(groups):
+        last = group[-1]
+        if last["kind"] != "word" or last["timing"] not in ("asr_word", "aligned"):
+            continue
+        start, end = group[0]["start"], last["end"]
+        text = " ".join(w["text"] for w in group)
+        wanted = owner.wanted_seconds(text, rules) if rules["max_cps"] else rules["min_seconds"]
+        until = min(start + math.ceil(float(fps) * min(wanted, rules["max_seconds"])),
+                    end + round_boundary(fps / 2), seq["duration"])
+        if i + 1 < len(groups):
+            until = min(until, groups[i + 1][0]["start"] - owner.MIN_GAP_FRAMES)
+        edge = bisect_left(edges, end)
+        if edge < len(edges) and edges[edge] < seq["duration"]:
+            until = min(until, edges[edge] - owner.MIN_GAP_FRAMES)
+        if until > end:
+            group[-1] = {**last, "display_end": until}
 
 
 def missing_glyphs(font, text):
@@ -251,7 +282,7 @@ def caption_owner():
 def subtitle_cues(projection):
     fps = ratio(projection["fps"])
     return [{"start_ms": round_boundary(Fraction(g[0]["start"]) / fps * 1000),
-             "end_ms": round_boundary(Fraction(g[-1]["end"]) / fps * 1000),
+             "end_ms": round_boundary(Fraction(cue_end(g)) / fps * 1000),
              "text": " ".join(w["text"] for w in g)} for g in projection["groups"]]
 
 
@@ -348,7 +379,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         words.append("{\\c" + ass_color(color) + "&}" + ass_text(x["text"]))
                     emit(a, b, "Caption", " ".join(words))
             else:
-                emit(group[0]["start"], group[-1]["end"], "Caption", "\\N".join(ass_text(x) for x in wrapped))
+                emit(group[0]["start"], cue_end(group), "Caption", "\\N".join(ass_text(x) for x in wrapped))
     for event in seq.get("texts", []):
         start = event_start(event, seq)
         position = event.get("position", "center")

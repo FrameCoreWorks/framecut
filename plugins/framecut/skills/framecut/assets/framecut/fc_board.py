@@ -6,7 +6,7 @@ import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_captions import ass_filter
+from fc_captions import ass_filter, cue_end
 from fc_core import FrameCutError, atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, read_json, require, validate
 from fc_jobs import checkpoint
 from fc_media import LIBASS_MISSING, ass_events, has_filter
@@ -160,7 +160,7 @@ def panel_plan(plan, extra=None):
                 add(start+event['transition']-1,'transition:'+event['id'])
     captions = plan['captions']['groups'] if seq.get('captions', {}).get('enabled') and plan['deliverable'].get('captions', True) else []
     for group in captions:
-        add(group[0]['start'],'caption'); add(group[-1]['end']-1,'caption')
+        add(group[0]['start'],'caption'); add(cue_end(group)-1,'caption')
     require(extra is None or isinstance(extra,list),'Panels must be a list')
     notes = {}
     for panel in extra or []:
@@ -174,7 +174,7 @@ def panel_plan(plan, extra=None):
     panels = []
     for frame,reasons in sorted(points.items()):
         text = [e['text'] for e in seq.get('texts',[]) if event_start(e,seq)<=frame<event_start(e,seq)+e['duration']]
-        text += [' '.join(w['text'] for w in g) for g in captions if g[0]['start']<=frame<g[-1]['end']]
+        text += [' '.join(w['text'] for w in g) for g in captions if g[0]['start']<=frame<cue_end(g)]
         panels.append({'id':f'p-{frame:08d}','frame':frame,'reasons':sorted(reasons),'super':' | '.join(text),**notes.get(frame,{})})
     require(len({p['id'] for p in panels})==len(panels),'Duplicate panel ID')
     return panels,coverage

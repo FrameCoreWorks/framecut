@@ -186,6 +186,44 @@ class Grouping(unittest.TestCase):
         self.assertEqual(self.joined(self.SPOKEN, [(9.0, 10.0), (5.0, 6.0)]), ['He did', 'someone here.'])
 
 
+class ReadingTime(unittest.TestCase):
+    def project(self, timing='aligned', mode='sentence', duration=75, extra=(), overlays=()):
+        from fc_captions import project_captions
+        words = heard('a bee.', start=.2, step=.16, length=.16) + list(extra)
+        p = {'revision': 1, 'brief': {'language': 'en'}, 'assets': {'a': {'probe': {'time_base': '1/1000', 'start_pts': 0}}},
+             'analyses': {'a': {'words': words, 'timing': timing}}}
+        seq = {'id': 'main', 'fps': {'num': 25, 'den': 1}, 'duration': duration,
+               'captions': {'enabled': True, 'mode': mode}, 'overlays': overlays,
+               'clips': [{'id': 'c', 'asset': 'a', 'start': 0, 'duration': duration}]}
+        return p, seq, project_captions(p, seq)
+
+    def test_a_short_sentence_uses_free_picture_time_without_retiming_words(self):
+        from fc_board import panel_plan
+        from fc_captions import ass_document, cue_end, sidecars
+        p, seq, captions = self.project()
+        group, = captions['groups']
+        self.assertEqual((captions['words'][-1]['end'], group[-1]['end'], cue_end(group)), (13, 13, 26))
+        self.assertNotIn('display_end', captions['words'][-1])
+        self.assertEqual(captions['source_mapping_hash'], self.project(mode='kinetic')[2]['source_mapping_hash'])
+        written = sidecars(captions)
+        self.assertIn('00:00:00,200 --> 00:00:01,040', written['srt'])
+        self.assertIn('00:00:01.040', written['vtt'])
+        self.assertFalse(written['qa']['warnings'])
+        delivery = {'width': 480, 'height': 270}
+        self.assertIn('0:00:01.04,Caption', ass_document(p, seq, delivery, captions)[0])
+        panels, _ = panel_plan({'sequence': seq, 'captions': captions, 'deliverable': delivery})
+        self.assertIn((25, 'a bee.'), [(f['frame'], f['super']) for f in panels])
+
+    def test_stop_at_picture_and_speaker_changes_or_the_end_of_the_edit(self):
+        from fc_captions import cue_end
+        insert = {'id': 'flower', 'anchor': {'clip': 'c', 'offset': 20}, 'rect': [0, 0, 1, 1], 'duration': 30}
+        answer = {'id': 'next', 'speaker': 'B', 'text': 'Yes.', 'start': .76, 'end': 1.6}
+        for args, end in [({'timing': 'asr_word', 'overlays': [insert]}, 18), ({'extra': [answer]}, 17),
+                          ({'duration': 19}, 19), ({'timing': 'manual'}, 13), ({'mode': 'kinetic'}, 13)]:
+            with self.subTest(**args):
+                self.assertEqual(cue_end(self.project(**args)[2]['groups'][0]), end)
+
+
 class Glyphs(unittest.TestCase):
     def test_missing_glyphs_are_found_and_polish_letters_are_not_flagged(self):
         from fc_captions import missing_glyphs
