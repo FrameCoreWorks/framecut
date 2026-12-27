@@ -175,7 +175,13 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     mapped = min(ending, grid.get("analyzed_seconds", beats[-1] + beats[-1] - beats[-2]))
     if mapped + .1 < ending:
         warnings.append(f"partial_map: joins can only use the first {mapped:g} s. The original ending is at {ending:g} s.")
-    edges = joins(portraits(source, beats, mapped + 1), beats, count, first, words, longer) if abs(ending / wanted - 1) > min(stretch, .002) else []
+    # A full-length fit within the allowed speed costs at most .06 in chain().
+    # Every cut costs at least JOIN (.1), so comparing beats cannot improve that fit.
+    edges = []
+    if most and not 1 - stretch <= ending / wanted <= 1 + stretch:
+        require(ending - beats[-1] <= wanted * (1 + stretch),
+                "The music after the last mapped beat alone exceeds the slot. Use backtime-music to keep the ending.", "unsupported_operation")
+        edges = joins(portraits(source, beats, mapped + 1), beats, count, first, words, longer)
     best = chain(edges, beats, ending, wanted, stretch, most)
     require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
     _, path, length = best

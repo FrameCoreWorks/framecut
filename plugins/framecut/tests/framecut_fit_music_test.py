@@ -132,6 +132,17 @@ class FitMusic(unittest.TestCase):
         self.assertTrue(any(w.startswith('partial_map:') for w in plan['warnings']))
         self.assertAlmostEqual(self.pieces(plan)[-1][3], self.ending, delta=.06)
 
+    def test_no_second_analysis_when_no_join_can_win(self):
+        from unittest.mock import patch
+        with patch('fc_fit.portraits', side_effect=AssertionError('unnecessary decode')):
+            for factor in (1.019, .981):
+                self.assertEqual(self.plan(self.ending / factor)['joins'], [])
+            self.assertEqual(self.plan(50, most=0)['joins'], [])
+            with self.assertRaisesRegex(FrameCutError, 'backtime-music'):
+                self.plan(20, most=0)
+            with self.assertRaisesRegex(FrameCutError, 'after the last mapped beat'):
+                self.plan(10, grid={**self.grid, 'beats': self.grid['beats'][:40]})
+
     def test_no_speed_change_when_the_editor_forbids_it(self):
         plan = self.plan(26, stretch=0)
         self.assertEqual(plan['speed_percent'], 100)
