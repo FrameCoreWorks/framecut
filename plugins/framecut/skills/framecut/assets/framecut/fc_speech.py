@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 
 from fc_core import event_start, ratio, require, span_seconds
+from fc_time import timeline_offset
 
 LONG_PAUSE = 0.8            # shown in the sheet; ends a line when the transcript has no punctuation
 LINE_BREAK = 2.5            # ends a line in a punctuated transcript too
@@ -487,7 +488,7 @@ def _heard_spans(project, seq):
             start, length = span_seconds(project["assets"][event["asset"]], event, fps)
             at = event_start(event, seq)
             spans.append({"asset": event["asset"], "from": float(start), "to": float(start + length),
-                          "at": at, "until": at + event["duration"], "events": [event["id"]]})
+                          "at": at, "until": at + event["duration"], "events": [event["id"]], "parts": [(at, float(start), event)]})
     spans.sort(key=lambda s: s["at"])
     joined = []
     for span in spans:
@@ -495,6 +496,7 @@ def _heard_spans(project, seq):
         if last and last["until"] == span["at"] and last["asset"] == span["asset"] and abs(last["to"] - span["from"]) <= float(1 / fps):
             last["to"], last["until"] = span["to"], span["until"]
             last["events"] += span["events"]
+            last["parts"] += span["parts"]
         else:
             joined.append(span)
     return joined, fps
@@ -521,8 +523,9 @@ def check_speech(project, sequence_id):
             skipped.append(asset)
     require(readings, "The check needs word times: use transcribe --word-times or align-words", "needs_word_times")
 
-    def report(code, span, words, message):
-        findings.append({"code": code, "at_seconds": round(float(Fraction(span["at"]) / fps), 3), "events": span["events"], "words": words, "message": message})
+    def report(code, span, words, message, at=None):
+        frame = span["at"] if at is None else at
+        findings.append({"code": code, "at_seconds": round(float(Fraction(frame) / fps), 3), "events": span["events"], "words": words, "message": message})
 
     lines = []          # (span, reading, heard word ids)
     for span in spans:
@@ -535,13 +538,19 @@ def check_speech(project, sequence_id):
             middle = (u["start"] + u["end"]) / 2
             if span["from"] <= middle < span["to"]:
                 ids.append(word_id)
-            if word_id not in r["spare"] and any(u["start"] + EDGE < edge < u["end"] - EDGE for edge in (span["from"], span["to"])):
-                report("cut_inside_word", span, [u["text"]], f"The cut falls inside \"{u['text']}\"")
+            if word_id not in r["spare"]:
+                for edge, at in ((span["from"], span["at"]), (span["to"], span["until"])):
+                    if u["start"] + EDGE < edge < u["end"] - EDGE:
+                        report("cut_inside_word", span, [u["text"]], f"The cut falls inside \"{u['text']}\"", at)
         if r["untimed"]:
             kept = set(ids)
             for gap in r["untimed"]:
                 if _touches(gap, span["from"], span["to"], kept):
-                    report("unknown_timing", span, gap["words"], _gap_note(gap))
+                    # Seek to a known neighbour, never assign the missing word a time.
+                    target = gap["after"] if gap["after_word"] is not None else gap["before"]
+                    at, start, event = next((part for part in reversed(span["parts"]) if part[1] <= target), span["parts"][0])
+                    offset = timeline_offset(event, max(0, target - start), fps)
+                    report("unknown_timing", span, gap["words"], _gap_note(gap), at + min(event["duration"], offset))
         if ids:
             lines.append((span, r, ids))
     # Only forward pieces of the same sentence can complete this use of a quote.
@@ -568,8 +577,8 @@ def check_speech(project, sequence_id):
             position = r["position"][word]
             key = asset, index
             if not occurrences or occurrences[-1][0] != key or position <= last_position:
-                occurrences.append((key, span, r, set()))
-            occurrences[-1][3].add(word)
+                occurrences.append((key, r, {}))
+            occurrences[-1][2][word] = span
             last_position = position
         for index in dict.fromkeys(r["of"][w] for w in ids):
             s = sentences[index]
@@ -580,13 +589,19 @@ def check_speech(project, sequence_id):
                     report("answer_under_another_question", span, [], f"\"{s['text']}\" answered \"{sentences[index - 1]['text']}\", not \"{question['text']}\"")
         heard.append({"at_seconds": round(float(Fraction(span["at"]) / fps), 3), "asset": asset, "events": span["events"], "text": text})
         previous = (asset, r, ids[-1])
-    for (_, index), span, r, kept in occurrences:
+    for (_, index), r, kept in occurrences:
         s = r["sentences"][index]
         missing = [w for w in s["words"] if w not in kept and w not in r["spare"]]
         if missing:
-            lost = [_bare(r["units"][w]["text"]) for w in missing if _keeps(r["language"], r["units"][w]["text"])]
+            important = [w for w in missing if _keeps(r["language"], r["units"][w]["text"])]
+            lost = [_bare(r["units"][w]["text"]) for w in important]
             gone = " ".join(r["units"][w]["text"] for w in missing)
-            report("meaning_word_removed" if lost else "sentence_shortened", span, lost, f"\"{s['text']}\" loses \"{gone}\"")
+            # A quote can cross several cuts. Point to the one that loses the first important word.
+            position = r["position"][(important or missing)[0]]
+            before = next((kept[w] for w in reversed(kept) if r["position"][w] < position), None)
+            span = before or next(iter(kept.values()))
+            report("meaning_word_removed" if lost else "sentence_shortened", span, lost, f"\"{s['text']}\" loses \"{gone}\"",
+                   span["until"] if before else span["at"])
     for n, (span, r, ids) in enumerate(lines):
         last_index = r["of"][ids[-1]]
         s = r["sentences"][last_index]
@@ -596,7 +611,7 @@ def check_speech(project, sequence_id):
         follows = n + 1 < len(lines) and lines[n + 1][0]["asset"] == span["asset"] and r["of"][lines[n + 1][2][0]] == last_index + 1
         restarted = any({s["id"], after["id"]} <= take for take in r["takes"])
         if not follows and not restarted and after["speaker"] == s["speaker"]:
-            report("thought_cut_off", span, after["keep"], f"\"{s['text']}\" goes on after a pause with \"{after['text']}\", which is not heard")
+            report("thought_cut_off", span, after["keep"], f"\"{s['text']}\" goes on after a pause with \"{after['text']}\", which is not heard", span["until"])
     merged = []
     for h in heard:         # neighbouring pieces read as one line, with | at each join
         if merged and merged[-1]["asset"] == h["asset"]:

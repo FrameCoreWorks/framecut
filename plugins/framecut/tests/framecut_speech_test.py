@@ -368,13 +368,49 @@ class Checking(unittest.TestCase):
         words = talk("We opened in May.", 0.5, "It was cold.")
         self.assertIn(("cut_inside_word", ["May."]), self.codes(words, [(0.0, 1.2)]))
 
+    def test_word_warnings_point_to_the_edge_that_cut_the_word(self):
+        p = project(talk("We opened in May."), [(.12, 1.2)])
+        p["sequences"][0]["clips"][0]["start"] = 75
+        findings = check_speech(p, "main")["findings"]
+        self.assertEqual([(f["words"], f["at_seconds"]) for f in findings if f["code"] == "cut_inside_word"],
+                         [(["We"], 3), (["May."], 4.08)])
+        p = project(talk("Wait.", step=.8), [(.20, .60)])
+        self.assertEqual([f["at_seconds"] for f in check_speech(p, "main")["findings"] if f["code"] == "cut_inside_word"], [0, .4])
+
+    def test_the_opening_and_closing_gaps_stay_inside_the_selected_recording(self):
+        words = talk("Only last week.", start=4, step=.32, gap=.08)
+        for w in (words[0], words[2]):
+            w.update(start=None, end=None)
+        findings = check_speech(project(words, [(4.2, 4.72)]), "main")["findings"]
+        self.assertEqual([(f["words"], f["at_seconds"]) for f in findings if f["code"] == "unknown_timing"],
+                         [(["Only"], .2), (["week."], .52)])
+
+    def test_find_the_gap_at_the_known_edge_in_a_retimed_continuation(self):
+        words = talk("Stay here. My sister was there.", step=.32, gap=.08)
+        words[3].update(start=None, end=None)
+        p = project(words, [(0., .8), (.8, 2.4)])
+        first, last = p["sequences"][0]["clips"]
+        first["start"] = 25
+        last.update(start=45, duration=20, speed={"num": 2, "den": 1})
+        findings = check_speech(p, "main")["findings"]
+        self.assertEqual([(f["events"], f["words"], f["at_seconds"]) for f in findings],
+                         [(["c0", "c1"], ["sister"], 1.96)])
+        self.assertIsNone(words[3]["start"])
+
+    def test_a_second_omission_points_to_the_cut_that_loses_the_qualifier(self):
+        words = talk("We actually did not leave.", step=.32, gap=.08)
+        p = project(words, [(0, 0), (2, 2), (4, 4)])
+        findings = check_speech(p, "main")["findings"]
+        lost = [f for f in findings if f["code"] == "meaning_word_removed"]
+        self.assertEqual([(f["events"], f["words"], f["at_seconds"]) for f in lost], [(["c1"], ["not"], .64)])
+
     def test_a_gap_or_overlap_inside_one_word_is_a_cut_even_with_contiguous_source(self):
         for shift in (0, -2, 1, 25):
             p = project(talk("We opened in May."), [(0.0, .48), (.48, 1.4)])
             p['sequences'][0]['clips'][1]['start'] += shift
             findings = check_speech(p, 'main')['findings']
-            broken = [f['events'] for f in findings if f['code'] == 'cut_inside_word' and f['words'] == ['opened']]
-            self.assertEqual(broken, [['c0'], ['c1']] if shift else [])
+            broken = [(f['at_seconds'], f['events']) for f in findings if f['code'] == 'cut_inside_word' and f['words'] == ['opened']]
+            self.assertEqual(broken, sorted([(.48, ['c0']), ((12 + shift) / 25, ['c1'])]) if shift else [])
 
     def test_parts_of_two_sentences_joined_into_one_are_found(self):
         words = talk("I love working with clients.", 0.5, "I hate bad coffee.")
@@ -388,6 +424,8 @@ class Checking(unittest.TestCase):
     def test_a_thought_that_goes_on_after_a_pause_is_not_left_half_said(self):
         words = talk("It works very well", 3.0, "but only in summer.", 0.5, "Thank you all.")
         self.assertIn("thought_cut_off", [c for c, _ in self.codes(words, [(0, 3), (8, 10)])])
+        findings = check_speech(project(words, [(0, 3), (8, 10)]), "main")["findings"]
+        self.assertEqual([f["at_seconds"] for f in findings if f["code"] == "thought_cut_off"], [1.36])
         self.assertNotIn("thought_cut_off", [c for c, _ in self.codes(words, [(0, 3), (4, 7)])])
 
     def test_the_second_half_after_a_short_pause_is_missed_too(self):
