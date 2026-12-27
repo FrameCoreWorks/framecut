@@ -223,6 +223,24 @@ class ReadingTime(unittest.TestCase):
             with self.subTest(**args):
                 self.assertEqual(cue_end(self.project(**args)[2]['groups'][0]), end)
 
+    def test_bottom_title_blocks_only_over_visible_text_and_limits_added_reading_time(self):
+        from fc_captions import ass_document, project_captions, cue_end
+        p, seq, _ = self.project()
+        title = {'id': 'next', 'text': 'Next week', 'start': 22, 'duration': 5, 'position': 'bottom'}
+        seq['texts'] = [title]
+        delivery = {'width': 480, 'height': 270}
+
+        def collisions(**options):
+            captions = project_captions(p, seq)
+            _, warnings = ass_document(p, seq, {**delivery, **options}, captions)
+            return [w['event'] for w in warnings if w['code'] == 'caption_text_collision']
+
+        self.assertEqual(cue_end(project_captions(p, seq)['groups'][0]), 20)
+        for at, expected in ((22, []), (13, []), (12, ['next']), (0, []), (1, ['next'])):
+            title['start'] = at
+            self.assertEqual(collisions(), expected, at)
+            self.assertEqual(collisions(captions=False), [])
+
 
 class Glyphs(unittest.TestCase):
     def test_missing_glyphs_are_found_and_polish_letters_are_not_flagged(self):

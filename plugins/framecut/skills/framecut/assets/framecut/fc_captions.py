@@ -184,7 +184,8 @@ def _reading_time(groups, seq, fps, language):
     """Use up to half a second of spare picture for a short automatically timed sentence cue."""
     owner = caption_owner()
     rules = owner.limits("social", language, "adult")
-    edges = sorted({edge for start, end, _ in visible_spans(seq) for edge in (start, end)})
+    edges = sorted({edge for start, end, _ in visible_spans(seq) for edge in (start, end)}
+                   | {event_start(t, seq) for t in seq.get("texts", []) if t.get("position") == "bottom"})
     for i, group in enumerate(groups):
         last = group[-1]
         if last["kind"] != "word" or last["timing"] not in ("asr_word", "aligned"):
@@ -378,8 +379,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     def emit(start, end, style, content, layer=0):
         if end > start:
             lines.append(f"Dialogue: {layer},{ass_time(start,fps)},{ass_time(end,fps)},{style},,0,0,0,,{content}")
+    starts, ends = [], []
     if cap.get("enabled", False) and delivery.get("captions", True):
         for group in projection["groups"]:
+            if seq.get("texts"):
+                starts.append(group[0]["start"])
+                ends.append(cue_end(group))
             text = " ".join(x["text"] for x in group)
             # Conservative width estimate is a warning; actual frame review remains required.
             chars = max(8, int(w * .84 / max(1, size * .59)))
@@ -399,6 +404,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     emit(a, b, "Caption", " ".join(words))
             else:
                 emit(group[0]["start"], cue_end(group), "Caption", "\\N".join(ass_text(x) for x in wrapped))
+    # Groups are in start order. Overlapping voices can finish out of order.
+    ends.sort()
     for event in seq.get("texts", []):
         start = event_start(event, seq)
         position = event.get("position", "center")
@@ -417,6 +424,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             emit(start, start + event["duration"], "Text", tag + ass_text(event["text"]), 1)
         if position == "bottom" and h > w and event.get("size", .06) < .038:
             layout.append({"code": "text_small_for_phone", "event": event["id"], "used": event.get("size", .06), "advice": .045})
-        if position == "bottom" and cap.get("enabled"):
+        if position == "bottom" and bisect_left(starts, start + event["duration"]) > bisect_right(ends, start):
             layout.append({"code": "caption_text_collision", "event": event["id"], "start": start})
     return header + "\n".join(lines) + "\n", layout
