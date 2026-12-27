@@ -132,6 +132,8 @@ def worker(raw, model, out):
     import numpy as np
     import onnxruntime
     options = onnxruntime.SessionOptions()
+    # One small square per inference. Waking a full thread pool for each costs more than the work.
+    options.intra_op_num_threads = options.inter_op_num_threads = 1
     options.log_severity_level = 3
     session = onnxruntime.InferenceSession(model, options, providers=['CPUExecutionProvider'])
     names = [o.name for o in session.get_outputs()]
