@@ -311,19 +311,33 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
 def write_joins(root, project, plan, cache, out, around=4.0):
     """A WAV with every join as the film will play it: `around` seconds on each side, half a second of silence between two joins."""
     from fc_render import soundtrack
+    from fc_time import trim_time
     seq = copy.deepcopy(next(s for s in project["sequences"] if s["id"] == plan["sequence"]))
     names = set(plan["events"])
-    seq["audio"] = [e for e in plan["operations"][0]["value"] if e["id"] in names]
+    events = [e for e in plan["operations"][0]["value"] if e["id"] in names]
+    fps, starts, wrote = ratio(seq["fps"]), [], 0
+    # Keep every source start (including its resampling phase). Skip only leading silence
+    # on a whole sample boundary, and leave a second after the excerpts for fades and limiter lookahead.
+    joins = [j["frame"] for j in plan["joins"]]
+    pad = math.ceil((Fraction(str(around)) + 1) * fps)
+    period = (48000 / fps).denominator
+    shift = max(0, min(events[0]["start"], min(joins)) - pad) // period * period
+    stop = min(seq["duration"], max(joins) + pad)
+    seq["duration"], seq["audio"] = stop - shift, []
+    for event in events:
+        length = stop - event["start"]
+        if length < event["duration"]:
+            event = trim_time(event, 0, length, project["assets"][event["asset"]], fps)
+        seq["audio"].append({**event, "start": event["start"] - shift})
     seq["tracks"] = []
     seq["clips"] = []
     mix = soundtrack(root, project, seq, {}, cache)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fps, starts, wrote = ratio(seq["fps"]), [], 0
     with wave.open(str(mix), "rb") as reader, wave.open(str(out), "wb") as writer:
         rate, size = reader.getframerate(), reader.getnchannels() * reader.getsampwidth()
         writer.setparams(reader.getparams())
         for join in plan["joins"]:
-            middle = int(Fraction(join["frame"]) / fps * rate)
+            middle = int(Fraction(join["frame"] - shift) / fps * rate)
             first, last = max(0, middle - int(around * rate)), min(reader.getnframes(), middle + int(around * rate))
             reader.setpos(first)
             starts.append(round((wrote + middle - first) / rate, 2))

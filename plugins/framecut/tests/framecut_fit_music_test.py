@@ -211,6 +211,33 @@ class FitMusic(unittest.TestCase):
         self.assertEqual([e['id'] for e in plan['operations'][0]['value']], ['music'])
         self.assertEqual(plan['warnings'], [])
 
+    def test_late_join_reel_matches_the_full_mix_on_a_fractional_clock(self):
+        import copy
+        from unittest.mock import patch
+        from fc_fit import write_joins
+        from fc_render import Cache, soundtrack
+        p = copy.deepcopy(self.project)
+        seq = p['sequences'][0]
+        seq['fps'] = {'num': 30000, 'den': 1001}
+        plan = plan_fit(p, 'main', 'song', self.root / 'song.wav', self.ending, self.grid, 427, 1206)
+        self.assertTrue(plan['joins'])
+        saved = copy.deepcopy(plan)
+        cache = Cache(self.root, 'hear', {}, 120)
+        out = self.root / 'late.wav'
+        with patch('fc_render.soundtrack', wraps=soundtrack) as render:
+            write_joins(self.root, p, plan, cache, out)
+        excerpt = render.call_args.args[2]
+        self.assertLess(excerpt['audio'][0]['start'], 427)
+        self.assertLess(excerpt['duration'], seq['duration'])
+        self.assertEqual(plan, saved)
+        full = soundtrack(self.root, p, dict(seq, clips=[], audio=plan['operations'][0]['value']), {}, cache)
+        with wave.open(str(full), 'rb') as source, wave.open(str(out), 'rb') as reel:
+            rate = source.getframerate()
+            for join in plan['joins']:
+                source.setpos(int(Fraction(join['frame'] * 1001, 30000) * rate) - 4 * rate)
+                self.assertEqual(reel.readframes(8 * rate), source.readframes(8 * rate))
+                self.assertFalse(any(reel.readframes(rate // 2)))
+
     def test_from_the_command_line_with_the_joins_to_listen_to(self):
         self.assertEqual(cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'beats.json')[0], 0)
         song = self.root / next(a['path'] for n, a in json.loads((self.root / 'project.json').read_text())['assets'].items() if n == 'song')
