@@ -279,6 +279,14 @@ class Checking(unittest.TestCase):
         words = talk("We opened in May.", 0.5, "It was cold.")
         self.assertIn(("cut_inside_word", ["May."]), self.codes(words, [(0.0, 1.2)]))
 
+    def test_a_gap_or_overlap_inside_one_word_is_a_cut_even_with_contiguous_source(self):
+        for shift in (0, -2, 1, 25):
+            p = project(talk("We opened in May."), [(0.0, .48), (.48, 1.4)])
+            p['sequences'][0]['clips'][1]['start'] += shift
+            findings = check_speech(p, 'main')['findings']
+            broken = [f['events'] for f in findings if f['code'] == 'cut_inside_word' and f['words'] == ['opened']]
+            self.assertEqual(broken, [['c0'], ['c1']] if shift else [])
+
     def test_parts_of_two_sentences_joined_into_one_are_found(self):
         words = talk("I love working with clients.", 0.5, "I hate bad coffee.")
         self.assertIn("sentences_spliced", [c for c, _ in self.codes(words, [(0, 1), (7, 8)])])

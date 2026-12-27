@@ -426,13 +426,15 @@ def _heard_spans(project, seq):
             if event.get("mute") or event.get("freeze") or event["asset"] not in project.get("analyses", {}):
                 continue
             start, length = span_seconds(project["assets"][event["asset"]], event, fps)
-            spans.append({"asset": event["asset"], "from": float(start), "to": float(start + length), "at": event_start(event, seq), "events": [event["id"]]})
+            at = event_start(event, seq)
+            spans.append({"asset": event["asset"], "from": float(start), "to": float(start + length),
+                          "at": at, "until": at + event["duration"], "events": [event["id"]]})
     spans.sort(key=lambda s: s["at"])
     joined = []
     for span in spans:
         last = joined[-1] if joined else None
-        if last and last["asset"] == span["asset"] and abs(last["to"] - span["from"]) <= float(1 / fps):
-            last["to"] = span["to"]
+        if last and last["until"] == span["at"] and last["asset"] == span["asset"] and abs(last["to"] - span["from"]) <= float(1 / fps):
+            last["to"], last["until"] = span["to"], span["until"]
             last["events"] += span["events"]
         else:
             joined.append(span)

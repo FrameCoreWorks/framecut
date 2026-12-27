@@ -78,6 +78,12 @@ class Heard(unittest.TestCase):
         found, _ = fc_heard.voice_at_cuts(self.project((0, .4), (.4, 1.2)), self.root, "main")
         self.assertEqual(found, [])
 
+    def test_one_frame_hole_in_a_held_voice_leaves_two_edges(self):
+        p = self.project((0, .4), (.4, 1.2))
+        p['sequences'][0]['clips'][1]['start'] += 1
+        found, _ = fc_heard.voice_at_cuts(p, self.root, 'main')
+        self.assertEqual([f['at_seconds'] for f in found], [.4, .44])
+
     def test_planned_words_know_the_join_they_stand_beside(self):
         project = self.project((0, 1.2), (3.0, 5.8))
         planned = fc_heard.planned_words(project, project["sequences"][0])

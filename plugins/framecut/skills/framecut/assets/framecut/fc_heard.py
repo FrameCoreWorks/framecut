@@ -35,7 +35,7 @@ def _events(project, seq):
 def _joined(first, second):
     """The second stretch goes on where the first one stops: nothing was cut."""
     return first is not None and second is not None and first[0]["asset"] == second[0]["asset"] and abs(first[2] - second[1]) <= .045 \
-        and abs(first[3] + first[4] - second[3]) <= .045
+        and abs(first[3] + first[4] - second[3]) < 1e-7  # Only float roundoff on the timeline. One missing frame is audible.
 
 
 def voice_at_cuts(project, root, sequence_id):
