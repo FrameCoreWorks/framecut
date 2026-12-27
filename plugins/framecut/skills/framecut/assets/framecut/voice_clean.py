@@ -163,14 +163,57 @@ def ramp(sound, target, gains, part=None):
         target[a:b] = sound[a:b] * g if part is None else sound[a:b] + part[a:b] * g
 
 
+def level_sections(voice, speech, lines):
+    """Detect sustained changes of level inside a line, even when the speakers leave no pause."""
+    width = 32  # two independent 320 ms measurements on either side of a possible handoff
+    sections = []
+    for a, b in lines:
+        if b - a < 4 * width:
+            sections.append((a, b))
+            continue
+        active = np.r_[0, np.cumsum(speech[a:b])]
+        power = np.r_[0, np.cumsum(np.where(speech[a:b], voice[a:b], 0), dtype=float)]
+        at = np.arange(2 * width, b - a - 2 * width + 1, 2)
+        def measure(start):
+            count = active[start + width] - active[start]
+            return db((power[start + width] - power[start]) / np.maximum(count, 1)), count
+        p, q, r, s = (measure(at + i * width) for i in (-2, -1, 0, 1))
+        enough = (np.minimum.reduce([x[1] for x in (p, q, r, s)]) >= 8) & (np.minimum(p[1] + q[1], r[1] + s[1]) >= 24)
+        change = np.maximum(np.minimum(p[0], q[0]) - np.maximum(r[0], s[0]),
+                            np.minimum(r[0], s[0]) - np.maximum(p[0], q[0]))
+        candidates = np.flatnonzero(enough & (change >= 9))
+        taken = np.zeros(b - a, bool)
+        edges = [a, b]
+        for i in candidates[np.argsort(-change[candidates])]:
+            t = int(at[i])
+            if not taken[t]:
+                edges.append(a + t)
+                taken[t - 2 * width:t + 2 * width] = True
+        # A single accent can dominate the power. Confirm on the typical
+        # speech in each whole section, and leave steady room noise alone.
+        if len(edges) > 2:
+            edges.sort()
+            stats = [db(np.percentile(voice[x:y][speech[x:y]], [10, 50, 90])) for x, y in zip(edges, edges[1:])]
+            for boundary, left, right in zip(edges[1:-1], stats, stats[1:]):
+                if abs(left[1] - right[1]) >= 8 and min(left[2] - left[0], right[2] - right[0]) >= 3:
+                    sections.append((a, boundary))
+                    a = boundary
+        sections.append((a, b))
+    return sections
+
+
 def ride(voice, speech, lines, most):
-    """The hand on the fader: decibels for each 10 ms that bring every line, and the parts of a long one, near the usual level."""
-    levels = np.array([db(voice[a:b][speech[a:b]].mean()) for a, b in lines])
-    lengths = np.array([speech[a:b].sum() for a, b in lines])
+    """One gain in dB per 10 ms, the sections used and their target level."""
+    sections = level_sections(voice, speech, lines) if most else lines
+    levels = np.array([db(voice[a:b][speech[a:b]].mean()) for a, b in sections])
+    lengths = np.array([speech[a:b].sum() for a, b in sections])
     order = np.argsort(levels)
     usual = levels[order][np.searchsorted(np.cumsum(lengths[order]), lengths.sum() / 2)]
+    if len(sections) > len(lines):
+        # Share the allowed move across both voices, even if one speaks for longer.
+        usual = np.mean(np.percentile(levels, [10, 90]))
     at, want = [], []
-    for (a, b), level in zip(lines, levels):
+    for a, b in sections:
         # Three seconds around each moment, only this line and only its speech.
         width = 301
         heard = np.convolve(np.pad(np.where(speech[a:b], voice[a:b], 0), width // 2), np.ones(width), 'valid')
@@ -179,7 +222,11 @@ def ride(voice, speech, lines, most):
         steps = np.r_[np.arange(a, b, 10), b - 1]
         at += steps.tolist()
         want += np.clip(usual - near[steps - a], -most, most).tolist()
-    return np.interp(np.arange(len(voice)), at, want), levels, float(usual)
+    gains = np.interp(np.arange(len(voice)), at, want)
+    if len(sections) > len(lines):
+        window = np.hanning(13)
+        gains = np.convolve(np.pad(gains, 6, mode='edge'), window / window.sum(), 'valid')
+    return gains, sections, float(usual)
 
 
 def hold_peaks(sound, target, ceiling):
@@ -244,7 +291,12 @@ def main(given, out, settings, report):
     else:
         facts['s_softened'] = 0
     level = energies(now)
-    gains, _, usual = ride(level, speech, lines, told['level'])
+    gains, sections, _ = ride(level, speech, lines, told['level'])
+    if len(sections) > len(lines):
+        starts = {a for a, _ in lines}
+        facts['level_changes_seconds'] = [round(a * HOP / RATE, 2) for a, _ in sections if a not in starts]
+        facts['before'] = picture(before, speech, sections)
+        lines = sections
     facts['level_moves_db'] = [round(float(gains.min()), 1), round(float(gains.max()), 1)]
     moved = level * 10 ** (gains / 10)
     make_up = LOUD - float(db(moved[speech].mean()))

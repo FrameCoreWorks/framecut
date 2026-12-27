@@ -104,6 +104,41 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(result['level_moves_db'], [0, 0])
         self.assertAlmostEqual(result['after']['lines_apart_db'], result['before']['lines_apart_db'], delta=1)
 
+    def test_alternating_voices_inside_one_line(self):
+        source = lines(.15, .024, .15, .024, gap=.06)
+        save(self.root / 'a.wav', source)
+        result = self.clean(self.project('a.wav'), tone=False)
+        done = load(self.root / 'media/cam-voice.wav')
+        self.assertEqual(result['lines'], 1)
+        def turns(x):
+            return [level(x[round((i * 3.06 + .06) * RATE):round((i + 1) * 3.06 * RATE)]) for i in range(4)]
+        self.assertGreater(np.ptp(turns(source)), 15)
+        self.assertLess(np.ptp(turns(done)), 5)
+        self.assertEqual(len(done), len(source))
+        self.assertEqual(shift(source, done), 0)
+        self.assertEqual(result['level_moves_db'], [-6, 6])
+        self.assertEqual(len(result['level_changes_seconds']), 3)
+
+    def test_no_pause_is_required_and_no_gain_jump_is_instant(self):
+        source = lines(.15, .024, .15, gap=0)
+        energy = voice_clean.energies(source)
+        speech, spans = voice_clean.lines_of(energy)
+        moves, _, _ = voice_clean.ride(energy, speech, spans, 6)
+        self.assertGreater(moves[450] - moves[150], 10)
+        self.assertGreater(moves[450] - moves[750], 10)
+        self.assertLessEqual(np.abs(np.diff(moves)).max(), 2.01)
+        self.assertFalse(np.any(voice_clean.ride(energy, speech, spans, 0)[0]))
+
+    def test_no_new_level_for_an_accent_or_steady_room(self):
+        accent = lines(.1, .1, .1, gap=.06)
+        accent[3 * RATE:round(3.14 * RATE)] *= 9
+        room = lines(.1, .1, gap=0)
+        room[3 * RATE:] = .01
+        for sample in (accent, room):
+            energy = voice_clean.energies(sample)
+            speech, spans = voice_clean.lines_of(energy)
+            self.assertEqual(voice_clean.level_sections(energy, speech, spans), spans)
+
     def test_boom_is_lowered_and_a_missing_bottom_is_not_invented(self):
         usual = np.array(voice_clean.USUAL)
         boomy = usual.copy()

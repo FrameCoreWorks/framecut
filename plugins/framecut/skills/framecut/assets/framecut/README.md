@@ -366,7 +366,9 @@ python3 framecut.py clean-voice project.json --asset camera --voice media/camera
 python3 framecut.py apply project.json --ops voice-ops.json --base-revision N --reason "Clean voice"
 ```
 
-It works on the whole recording once, in the order of a dialogue edit: the side of a stereo recording that holds the voice, a cut below 80 Hz, the noise of the room (the bundled [voice model](../voice/README.md)), broad tone (boom and dullness beyond the usual spread of voices, half way back, at most 5 dB), sharp s, the level of each line (at most `--level` dB), and the voice at -20 dB with peaks under -2 dB, so two recordings match. `--strength` says how many decibels lower the room gets: some of it stays on purpose, since digital silence between words sounds broken. The model hears one voice; it does not remove echo, and music or a crowd in the recording go with the noise.
+It processes the selected channel, cuts below 80 Hz and lowers room noise with the bundled [voice model](../voice/README.md). It corrects broad tone by up to 5 dB, softens sharp s sounds and brings the voice to -20 dB with peaks under -2 dB. `--strength` sets the room reduction in dB. Echo, singing and other voices can remain.
+
+The gain can move up or down by `--level` dB before the final loudness adjustment. Sustained level changes can split a line for this measurement even without a pause. Check the times in `level_changes_seconds` against the recording. The meter cannot identify speakers or distinguish an intentional change in delivery. Use a smaller value or `--level 0` to keep the original dynamics.
 
 The result is a mono sound file on the recording's own clock. `set_voice` (`{"op":"set_voice","id":"camera","value":{"path":"...","sha256":"..."}}`) lays it under every clip and audio event of that recording, also ones cut later; the recording, its transcript and all cuts stay as they are, and `"value":null` takes it off. Existing `gain_db` values were set for the old level: read the mix again.
 
