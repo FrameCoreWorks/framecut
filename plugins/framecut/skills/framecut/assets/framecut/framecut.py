@@ -865,6 +865,14 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file", "replaced") if k in plan}
+                if "joins_file" in plan:
+                    review = f"Play {args.joins_out} and check each join for a doubled beat or a broken word."
+                elif plan["joins"]:
+                    review = "Listen at each join time. To hear the joins together, repeat with --joins-out and fresh output paths."
+                else:
+                    review = "No joins to audition. Check the pitch and listen to the last note against the picture."
+                result.update(plan=args.out, ops=args.ops_out, next=dry_run_command(path, project["revision"], args.ops_out, "fit music"),
+                              review=review)
             elif cmd == "backtime-music":
                 from fc_editor import music_end, plan_music_backtime
                 from fc_music import same_track

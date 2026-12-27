@@ -354,8 +354,34 @@ class FitMusic(unittest.TestCase):
             seconds = w.getnframes() / w.getframerate()
         self.assertAlmostEqual(seconds, sum(8.5 for _ in told['joins']), delta=2.5)
         self.assertTrue(any(raw))
+        from framecut import dry_run_command
+        self.assertEqual(told['next'], dry_run_command((self.root / 'project.json').resolve(), self.project['revision'], 'fit-ops.json', 'fit music'))
+        self.assertIn('joins.wav', told['review'])
         code, made = cli('apply', self.root / 'project.json', '--ops', self.root / 'fit-ops.json', '--base-revision', self.project['revision'], '--reason', 'music')
         self.assertEqual(code, 0, made)
+
+    def test_a_fit_without_joins_offers_a_dry_run_and_no_phantom_audition(self):
+        import io
+        import shlex
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from framecut import main
+        path = self.root / "band's edit.json"
+        original = json.dumps(self.project)
+        path.write_text(original)
+        self.assertEqual(cli('beats', path, '--asset', 'song', '--out', 'grid.json')[0], 0)
+        with redirect_stdout(io.StringIO()) as out, patch('sys.platform', 'linux'):
+            self.assertEqual(main(['fit-music', str(path), '--sequence', 'main', '--asset', 'song', '--beats', 'grid.json',
+                                   '--end-frame', '1266', '--out', 'rate.json', '--ops-out', 'rate only.ops', '--joins-out', 'none.wav']), 0)
+        told = json.loads(out.getvalue())
+        self.assertEqual(told['joins'], [])
+        self.assertFalse((self.root / 'none.wav').exists())
+        self.assertNotIn('none.wav', told['review'])
+        command = shlex.split(told['next'])
+        self.assertIn('--dry-run', command)
+        trial = subprocess.run(command, cwd=self.root.parent, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(trial.stdout)['status'], 'dry_run')
+        self.assertEqual(path.read_text(), original)
 
 
 if __name__ == '__main__':
