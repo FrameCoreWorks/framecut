@@ -92,6 +92,21 @@ class Contracts(unittest.TestCase):
         self.assertEqual(plan['cuts'], [])
         self.assertEqual(plan['skipped'][0]['reason'], 'overlaps_timed_word')
 
+    def test_many_pauses_use_one_transcript_index_and_exact_edges(self):
+        from unittest.mock import patch
+        from fractions import Fraction
+        p = synthetic()
+        lines = [{'id': f'w{i}', 'text': 'a', 'start': i / 100, 'end': i / 100 + .01} for i in range(100)]
+        lines[2]['end'] = 2.2  # An early word extends to the padded edge but does not cross it.
+        p['analyses']['a'] = {'source_hash': 'a' * 64, 'words': lines}
+        quiet = [{'start': n, 'end': n + .8} for n in range(1, 10)]
+        with patch('fc_captions.Fraction', side_effect=Fraction) as times:
+            plan = plan_silence_cuts(p, 'main', quiet)
+        self.assertEqual(len(plan['cuts']), 8)
+        self.assertEqual(plan['skipped'][0]['reason'], 'overlaps_timed_word')
+        self.assertEqual(plan['cuts'][-1]['start'], 66)
+        self.assertEqual(times.call_count, 2 * len(lines))
+
 
 def band_track(path, bpm, seconds, later=None, rate=11025):
     """Kick on one and three, noise on two and four, a new chord on every bar; `later` is the tempo of the second half."""

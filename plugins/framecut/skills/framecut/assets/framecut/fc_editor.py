@@ -35,7 +35,9 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
         asset_id = next(iter(assets))
     require(asset_id in project["assets"], "Unknown asset")
     asset = project["assets"][asset_id]
-    words = [w for w in project.get("analyses", {}).get(asset_id, {}).get("words", []) if w.get("start") is not None and w.get("end") is not None]
+    from fc_captions import WordTimes
+    units = project.get("analyses", {}).get(asset_id, {}).get("words", [])
+    words = WordTimes([w for w in units if w.get("start") is not None and w.get("end") is not None])
     ids = {e["id"] for lane in ("clips", "audio", "overlays", "texts") for e in seq.get(lane, [])}
     cuts, skipped = [], []
     for index, clip in enumerate(clips):
@@ -58,7 +60,7 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
                 continue
             speed = ratio(clip.get("speed", {"num": 1, "den": 1}))
             source = (rel_start + Fraction(start - clip["start"]) / fps * speed, rel_start + Fraction(end - clip["start"]) / fps * speed)
-            if any(Fraction(str(w["start"])) < source[1] and Fraction(str(w["end"])) > source[0] for w in words):
+            if any(a < source[1] and b > source[0] for _, (a, b) in words.near(*source)):
                 skipped.append({**where, "reason": "overlaps_timed_word"})
                 continue
             anchored = [x["id"] for lane in ("audio", "overlays", "texts") for x in seq.get(lane, [])
