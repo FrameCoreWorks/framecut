@@ -13,6 +13,7 @@ from itertools import combinations
 from pathlib import Path
 
 from fc_core import atomic_json, confined, event_start, identifier, keys, ratio, require, span_seconds
+from fc_time import visible_clips
 
 SAME = .6           # share of the shorter film made of the same source seconds
 ORDER = .6          # share of shared shots that keep their order
@@ -21,7 +22,7 @@ CELLS = 24          # pictures on one candidate's sheet
 
 def _shots(project, seq):
     fps, found = ratio(seq["fps"]), []
-    for clip in sorted(seq["clips"], key=lambda c: c["start"]):
+    for clip in visible_clips(project, seq):
         asset = project["assets"][clip["asset"]]
         start, length = map(float, span_seconds(asset, clip, fps))
         source = asset["sha256"]
@@ -140,20 +141,26 @@ def _draw_sequence(project, root, name, output):
     chosen.update({k: max(64, round(chosen[k] * scale / 2) * 2) for k in ("width", "height")})
     small["deliverables"] = [chosen]
     plan, fps = compile_project(small, root, chosen["id"]), ratio(seq["fps"])
-    clips = sorted(seq["clips"], key=lambda c: c["start"])
+    clips = visible_clips(project, seq)
     pictures = []
     for i in _pick(len(clips)):
         c = clips[i]
         pictures.append((composed_frame(small, root, plan, c["start"] + c["duration"] // 2), f"{float(c['start'] / fps):.1f} s, lasts {float(c['duration'] / fps):.1f}"))
     _strip(pictures, output)
     seconds = float(seq["duration"] / fps)
-    lines = [f"Length {seconds:.1f} s, {len(clips)} shots. One picture from the middle of each shot" + (f" ({CELLS} of {len(clips)})." if len(clips) > CELLS else ".")]
+    count = "1 shot" if len(clips) == 1 else f"{len(clips)} shots"
+    lines = [f"Length {seconds:.1f} s, {count}. One picture from the middle of each shot" + (f" ({CELLS} of {len(clips)})." if len(clips) > CELLS else ".")]
     words = {"music": "Music", "sfx": "An effect", "dialogue": "A voice or recorded sound"}
     for e in sorted(seq.get("audio", []), key=lambda e: event_start(e, seq)):
         if not e.get("mute"):
             at = event_start(e, seq)
             lines.append(f"{words[e.get('bus', 'dialogue')]} from {float(at / fps):.1f} to {float((at + e['duration']) / fps):.1f} s.")
-    live = sum(c["duration"] for c in clips if not c.get("mute") and project["assets"][c["asset"]]["probe"].get("has_audio"))
+    # An insert leaves the underlying sound running. Count a crossfade only once.
+    live = end = 0
+    for c in seq["clips"]:
+        if not c.get("mute") and not c.get("freeze") and project["assets"][c["asset"]]["probe"].get("has_audio"):
+            live += c["duration"] - max(0, end - c["start"])
+            end = c["start"] + c["duration"]
     lines.append(f"The shots' own sound plays for {float(live / fps):.1f} s." if live else "The shots' own sound is off.")
     for t in sorted(seq.get("texts", []), key=lambda t: event_start(t, seq)):
         lines.append(f"On screen at {float(event_start(t, seq) / fps):.1f} s: {t['text']}")

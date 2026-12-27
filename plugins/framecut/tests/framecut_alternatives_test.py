@@ -33,6 +33,44 @@ class Compare(unittest.TestCase):
     def pair(self, other, **k):
         return compare_edits(films(one=A, two=other), ["one", "two"])["pairs"][0]
 
+    def test_a_cutaway_replaces_footage_while_a_label_or_inset_leaves_it_visible(self):
+        p = films(original=[{'duration': 100}], version=[{'duration': 100}])
+        p['assets']['spare']['sha256'] = 'b' * 64
+        seq = p['sequences'][1]
+        cover = {'id': 'scene', 'asset': 'spare', 'anchor': {'clip': 'c1', 'offset': 0}, 'duration': 60, 'rect': [0, 0, 1, 1]}
+        for layer, expected in ((cover, .4), ({**cover, 'rect': [0, 0, .5, .5]}, 1), ({**cover, 'alpha': 'straight'}, 1)):
+            seq['overlays'] = [layer]
+            result = compare_edits(p, ['original', 'version'])
+            pair = result['pairs'][0]
+            self.assertEqual((pair['shared_footage'], pair['same_opening'], pair['same_ending']), (expected, expected == 1, True))
+            self.assertEqual(result['films'][1]['shots'], 2 if expected < 1 else 1)
+
+    def test_a_second_cover_and_a_resumed_ramp_keep_their_own_source_clocks(self):
+        from fc_time import visible_clips
+        from fc_core import span_seconds
+        from fractions import Fraction
+        ramp = [{'frame': 0, 'speed': {'num': 1, 'den': 2}}, {'frame': 100, 'speed': {'num': 3, 'den': 2}}]
+        p = films(a=[{'duration': 100, 'speed_curve': ramp}])
+        seq = p['sequences'][0]
+        full = {'asset': 'spare', 'rect': [0, 0, 1, 1]}
+        seq['overlays'] = [dict(full, id='wide', start=10, duration=40), dict(full, id='detail', start=20, duration=10)]
+        visible = visible_clips(p, seq)
+        self.assertEqual([(e['id'], e['duration']) for e in visible], [('c1', 10), ('wide', 10), ('detail', 10), ('wide', 20), ('c1', 50)])
+        self.assertEqual(visible[-2]['source_in'], 20)
+        self.assertEqual(span_seconds(p['assets']['cam'], visible[-1], Fraction(25)), (Fraction(3, 2), Fraction(5, 2)))
+        self.assertEqual(seq['clips'][0]['duration'], 100)
+
+    def test_blind_sheet_shows_the_insert_and_counts_the_sound_only_once(self):
+        from unittest.mock import patch
+        from fc_alternatives import _draw_sequence
+        p = project({'duration': 100}, {'duration': 100, 'transition': 25},
+                    overlays=[{'id': 'listen', 'asset': 'spare', 'start': 10, 'duration': 20, 'rect': [0, 0, 1, 1]}])
+        with patch('fc_alternatives._strip'), patch('fc_render.compile_project'), patch('fc_board.composed_frame') as frame:
+            lines = _draw_sequence(p, None, 'main', None)
+        self.assertEqual([call.args[-1] for call in frame.call_args_list], [5, 20, 65, 125])
+        self.assertIn('4 shots', lines[0])
+        self.assertIn('7.0 s', lines[-1])
+
     def test_a_trimmed_copy_is_the_same_film(self):
         r = self.pair([{**c, "duration": 40} for c in A])
         self.assertEqual((r["verdict"], r["same_opening"], r["same_ending"], r["shared_footage"]), ("same_film", True, True, 1.0))

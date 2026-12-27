@@ -1,6 +1,6 @@
 """Original exact source maps and shared animation evaluation for FrameCut."""
 from fractions import Fraction
-from fc_core import integer, keys, number, ratio, require, round_boundary
+from fc_core import event_start, integer, keys, number, ratio, require, round_boundary
 
 PARAMETERS = {'x': (-2, 2, 0), 'y': (-2, 2, 0), 'scale': (.05, 8, 1),
               'rotation': (-3600, 3600, 0), 'opacity': (0, 1, 1),
@@ -127,6 +127,45 @@ def trim_time(event, begin, end, asset, fps):
             return ratio(points[-1]['speed'])
         result['speed_curve'] = [{'frame': n-begin, 'speed': fraction_data(at(n))}
                                 for n in [begin, *[p['frame'] for p in points if begin < p['frame'] < end], end]]
+    return result
+
+
+def covers_picture(event):
+    """A small graphic or a layer with transparency can leave the picture underneath visible."""
+    return event.get('alpha') != 'straight' and event.get('rect') == [0, 0, 1, 1]
+
+
+def visible_clips(project, seq):
+    """Visible stretches in timeline order for review. A full insert hides the sources below it, never their sound."""
+    spans = [(c['start'], c['start'] + c['duration'], c) for c in seq['clips']]
+    for layer in seq.get('overlays', []):
+        if not covers_picture(layer):
+            continue
+        start = event_start(layer, seq)
+        end = start + layer['duration']
+        kept = []
+        for a, b, clip in spans:
+            if b <= start or a >= end:
+                kept.append((a, b, clip))
+                continue
+            if a < start:
+                kept.append((a, start, clip))
+            if b > end:
+                kept.append((end, b, clip))
+        insert = {k: v for k, v in layer.items() if k not in ('anchor', 'transition', 'transition_style')}
+        spans = kept + [(start, end, {**insert, 'start': start, 'mute': True})]
+    fps = ratio(seq['fps'])
+    result = []
+    for a, b, clip in sorted(spans, key=lambda s: s[0]):
+        offset = a - clip['start']
+        if not offset and b - a == clip['duration']:
+            result.append(clip)
+            continue
+        part = trim_time(clip, offset, b - clip['start'], project['assets'][clip['asset']], fps)
+        part['start'] = a
+        if clip.get('transition'):
+            part['transition'] = max(0, min(b - a, clip['transition'] - offset))
+        result.append(part)
     return result
 
 
