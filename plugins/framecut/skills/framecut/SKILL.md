@@ -157,7 +157,7 @@ For feedback on a panel or timecode, and for a data-led sequence, follow [data-l
 
 Small corrections use the closed operations (`split_clip`, `trim_clip`, `move_clip`, `remove_clip`, `freeze_frame`, `set_keyframes`, `set_speed_curve`, `set_effects`, `set_framing`) on stable IDs from `timeline-read`, with `--dry-run` before a large batch; never replace a whole sequence for a small fix.
 
-`preview-frame` gives one real composed frame; `storyboard` the whole board from the current edit. Recompose its sheets in the user's language and show every requested format.
+For a correction run `python3 framecut.py storyboard job/project.json --deliverable wide --panels beats.json --reuse boards/r5 --out boards/r6` with the current beats, previous board and a new folder. Omit `--reuse` on the first pass. For one still use `preview-frame`. Check every part of the returned sheets, recompose them in the user's language and show each requested format.
 
 `effects` lists the versioned effects; choose only what the brief justifies.
 

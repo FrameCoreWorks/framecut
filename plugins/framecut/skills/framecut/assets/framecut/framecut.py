@@ -421,7 +421,9 @@ def main(argv=None):
             q.add_argument("--request", required=True, help="Original motion-request JSON")
         if name == "timeline-read": q.add_argument("--sequence")
         if name == "preview-frame": q.add_argument("--frame", type=int, required=True)
-        if name == "storyboard": q.add_argument("--panels", help="Optional authored moments JSON; structural coverage is always retained")
+        if name == "storyboard":
+            q.add_argument("--panels", help="Optional authored moments JSON; structural coverage is always retained")
+            q.add_argument("--reuse", help="Previous board folder in the project. Verify and copy matching pictures into the new board.")
         if name == "job-start": q.add_argument("--request", required=True)
         if name in ("job-status", "job-cancel", "job-resume", "job-worker"): q.add_argument("--job", required=True)
         if name == "plan-cuts":
@@ -903,7 +905,7 @@ def main(argv=None):
                 result = preview_frame(project, root, args.deliverable, args.frame, args.out)
             elif cmd == "storyboard":
                 from fc_board import storyboard
-                result = storyboard(project, root, args.deliverable, args.out, read_json(args.panels) if args.panels else None)
+                result = storyboard(project, root, args.deliverable, args.out, read_json(args.panels) if args.panels else None, reuse=args.reuse)
             elif cmd.startswith("job-"):
                 from fc_jobs import start, status, cancel, resume, worker
                 if cmd == "job-start": result = start(path, read_json(args.request))

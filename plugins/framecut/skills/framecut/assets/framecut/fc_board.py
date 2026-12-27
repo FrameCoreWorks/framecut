@@ -1,12 +1,13 @@
 """Composition stills and complete structural storyboard coverage before video export."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path
 from fc_captions import ass_filter
-from fc_core import atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, require, validate
+from fc_core import FrameCutError, atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, read_json, require, validate
 from fc_jobs import checkpoint
 from fc_media import LIBASS_MISSING, ass_events, has_filter
 from fc_moves import MOVES, move
@@ -179,23 +180,89 @@ def panel_plan(plan, extra=None):
     return panels,coverage
 
 
-def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout=600):
+def picture_keys(project, plan, panels):
+    """Bind each picture to its visible layers in draw order. Notes, review status and other shots can change."""
+    from fc_effects import catalogue_info
+    from fc_media import analysis_tools
+    seq, delivery = plan['sequence'], plan['deliverable']
+    fonts = {}
+    if ass_events(plan['ass']):
+        from fc_captions import FONTS, bundled_font, missing_glyphs
+        name = seq.get('captions', {}).get('font', 'DejaVu Sans')
+        path = bundled_font(name)
+        if not path or not has_filter('ass'):
+            return {}
+        try:
+            from PIL import ImageFont
+            font = ImageFont.truetype(str(path), 40)
+        except (ImportError, OSError):
+            return {}
+        text = ''.join(w['text'] for w in plan['captions']['words']) + ''.join(t['text'] for t in seq.get('texts', []))
+        if font.getname()[0].casefold() != name.casefold() or missing_glyphs(font, text):
+            return {}  # A host font or an unknown fallback can change outside the project.
+        fonts = {str(f.relative_to(FONTS)): file_hash(f) for f in FONTS.glob('*/*.ttf')}
+    try:
+        tools = analysis_tools()
+    except FrameCutError as error:
+        if error.code != 'missing_capability':
+            raise
+        return {}  # Tool identity is optional, so a missing version probe must not block a fresh board.
+    code = {p.name: file_hash(p) for p in Path(__file__).parent.glob('*.py')}
+    common = fingerprint([tools, code, catalogue_info()['catalogue_hash'], fonts, plan['ass'], seq['fps'],
+                          seq.get('background'), {k: v for k, v in delivery.items() if k != 'framing'}])
+    layers = []
+    for lane in ('clips', 'overlays'):
+        for event in seq.get(lane, []):
+            start = event_start(event, seq)
+            asset = project['assets'][event['asset']]
+            framing = delivery.get('framing', {}).get(event['id'])
+            key = fingerprint([lane, event, start, framing, asset['kind'], asset['path'], asset['sha256'], asset['probe'], asset.get('camera')])
+            layers.append((start, start + event['duration'], key))
+    return {f: fingerprint([common, f, [key for a, b, key in layers if a <= f < b]]) for f in (p['frame'] for p in panels)}
+
+
+def copy_panel(previous, receipt, name, key, target):
+    """Only read a panel under its current expected name. Verify the bytes in the new board, too."""
+    digest = receipt['files'].get(name)
+    if not key or not digest or receipt['picture_proofs'].get(name) != fingerprint([key, digest]):
+        return False
+    source = confined(previous, name)
+    if not source.is_file() or file_hash(source) != digest:
+        return False
+    shutil.copyfile(source, target)
+    return file_hash(target) == digest
+
+
+def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout=600, reuse=None):
     from fc_render import compile_project
     from fc_media import run
     plan = compile_project(project,root,deliverable_id)
     entries,coverage = panel_plan(plan,panels)
     output = confined(root,out_relative)
     require(not output.exists(),'Storyboard output exists; choose a new board revision')
+    previous = None
+    if reuse is not None:
+        previous = confined(root, reuse)
+        prior = read_json(confined(previous, 'receipt.json', True))
+        require(isinstance(prior, dict) and prior.get('project_id') == project['id'] and isinstance(prior.get('files'), dict)
+                and isinstance(prior.get('picture_proofs'), dict), 'Expected a board with picture proofs from this project. Omit --reuse for a fresh board.')
+    identities = picture_keys(project, plan, entries)
+    proofs, reused = {}, 0
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.framecut-board-',dir=output.parent) as tmp:
         directory=Path(tmp); (directory/'frames').mkdir()
         still_cache = {}
         for i,panel in enumerate(entries):
             checkpoint('storyboard',frame=i,total=len(entries),force=True,unit='panels')
-            image = composed_frame(project,root,plan,panel['frame'],timeout,still_cache)
             panel['image']=f'frames/{panel["id"]}.png'
-            image.save(directory/panel['image'])
-            panel['sha256']=file_hash(directory/panel['image'])
+            path, key = directory/panel['image'], identities.get(panel['frame'])
+            if previous and copy_panel(previous, prior, panel['image'], key, path):
+                reused += 1
+            else:
+                composed_frame(project,root,plan,panel['frame'],timeout,still_cache).save(path)
+            panel['sha256']=file_hash(path)
+            if key:
+                proofs[panel['image']] = fingerprint([key, panel['sha256']])
             panel['time']=f'{float(Fraction(panel["frame"])/ratio(plan["sequence"]["fps"])):.3f}s'
         d=plan['deliverable']
         # Board layout comes from the bundled board composer (assets/board/board_compose.py).
@@ -221,6 +288,7 @@ def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout
             sheets.extend(str(Path(out_relative)/'sheets'/Path(p).name) for p in json.loads(result)['files'])
         receipt={'schema_version':1,'project_id':project['id'],'project_revision':project['revision'],'project_hash':fingerprint(project),
                  'deliverable':deliverable_id,'sequence':plan['sequence']['id'],'coverage':coverage,'panels':entries,
+                 'picture_proofs':proofs,
                  'status':'awaiting_user_review','warnings':plan['warnings'],'full_video_rendered':False,
                  'files':{p.relative_to(directory).as_posix():file_hash(p) for p in directory.rglob('*') if p.is_file()}}
         atomic_json(directory/'receipt.json',receipt)
@@ -229,5 +297,5 @@ def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout
         require(not output.exists(),'Storyboard output created concurrently')
         os.rename(directory,output)
     return {'status':'storyboard_ready','output':out_relative,'panels':len(entries),'receipt':out_relative+'/receipt.json',
-            'sheets':sheets,
+            'sheets':sheets,'reused_panels':reused,
             'acceptance':'awaiting_user_review','project_hash':fingerprint(project)}

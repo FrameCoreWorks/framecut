@@ -142,6 +142,7 @@ python3 framecut.py apply job/project.json --ops edits.json --base-revision 4 --
 python3 framecut.py apply job/project.json --ops edits.json --base-revision 4 --reason "Requested correction"
 python3 framecut.py preview-frame job/project.json --deliverable vertical --frame 45 --out boards/r5-detail.png
 python3 framecut.py storyboard job/project.json --deliverable vertical --panels authored-panels.json --out boards/r5
+python3 framecut.py storyboard job/project.json --deliverable vertical --panels revised-panels.json --reuse boards/r5 --out boards/r6
 python3 framecut.py effects
 python3 framecut.py effects --check
 ```
@@ -184,6 +185,8 @@ Variable-speed source audio is resampled continuously at 48 kHz stereo PCM: temp
 Read the returned `sheets` in order. Alongside `frames/*.png` and the complete `board.json`, the command writes numbered `sheets/board-p*.png` pages and `sheets/board.pdf`. Above 512 moments it composes numbered parts of up to 96 panels each (`board-001.json`, `sheets/board-001-p1.png`, `sheets/board-001.pdf` and so on). Review every part. One `receipt.json` includes the project hash, panel hashes, event coverage, warnings and `awaiting_user_review`. Allow space for a full-size PNG per panel. Above 16,384 panels or the 16 MiB record limit, split the work into reviewed sequences.
 
 No full video is rendered first. Available assets are required. The host supplies clearly labelled planned stills for missing imagery through the existing storyboard owner. Raster still/video comparisons account for H.264 4:2:0 compression, but must preserve the same source frame, transform and exact copy.
+
+On revisions give `--reuse` the previous local board directory (or `"reuse":"boards/r5"` in a storyboard job). Reapply the same authored beats with any corrected timings and notes. FrameCut compiles the current edit, checks the sources, copies matching PNGs into the **new** board and rebuilds its labels, pages and coverage. `reused_panels` counts the copies. Changed framing, layer timing, picture sources, software or burned copy can mean redrawing some or all panels. Host fonts and unknown fallback glyphs disable reuse. Omit the option to redraw everything, including after changing the local font environment or when the previous board predates picture proofs.
 
 ### Durable jobs and retry
 
