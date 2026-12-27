@@ -38,10 +38,21 @@ def available():
     return True
 
 
+def picture_input(source, probe):
+    """Keep the same error concealment on the sheet, in face checks and in the edit."""
+    options = []
+    if Path(source).suffix.lower() == ".avi" and any(s["index"] == probe.get("video_index") and s.get("codec_name") == "mpeg4"
+                                                    for s in probe.get("streams", [])):
+        # Parallel MPEG-4 recovery can produce a different face on each read. Prefer the previous
+        # picture for lost blocks. This still cannot recover a gesture, so keep reporting the damage.
+        options = ["-threads:v", "1", "-ec:v", "guess_mvs+deblock+favor_inter"]
+    return [*options, "-i", str(source)]
+
+
 class Frames:
     """Small frames on disk with their timestamps; only the ones being compared are in memory."""
 
-    def __init__(self, source, stream, seconds, fps, folder, run):
+    def __init__(self, source, stream, seconds, fps, folder, run, probe=None):
         self.raw, clock = Path(folder) / ".frames.raw", Path(folder) / ".frames.txt"
         need = int(seconds * fps * FRAME * 1.1)
         require(shutil.disk_usage(folder).free > need, f"Shot analysis needs {need // 2**20} MB of temporary disk space; "
@@ -50,7 +61,7 @@ class Frames:
         # the entire recording even for a short look at the start.
         encode = ["-t", str(seconds), "-fps_mode", "passthrough", "-enc_time_base", f"1:{CLOCK}"]
         try:
-            _, errors = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", "-i", str(source),
+            _, errors = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-threads", "2", *picture_input(source, probe or {}),
                              "-filter_complex", f"[0:{stream}]setpts=PTS-STARTPTS,scale={W}:{H}:flags=area,format=rgb24,split[a][b]",
                              "-map", "[a]", *encode, "-f", "rawvideo", str(self.raw),
                              "-map", "[b]", *encode, "-f", "framecrc", str(clock)], max(60, int(seconds * 3)))
@@ -301,7 +312,7 @@ def picture_errors(source, probe, seconds, run):
 def shot_list(source, probe, seconds, folder, run):
     """Changes, flashes and shots with their measured cards. Times are seconds from the first picture."""
     fps = frame_rate(probe)
-    frames = Frames(source, probe["video_index"], seconds, fps, folder, run)
+    frames = Frames(source, probe["video_index"], seconds, fps, folder, run, probe)
     try:
         count = len(frames)
         require(count > 0, "No picture could be decoded", "invalid_media")
@@ -385,7 +396,7 @@ def batch_stills(source, probe, samples, ffmpeg):
         graph.append(f"[p{i}]trim=start={time},trim=end_frame=1,{filters}[o{i}]")
         outputs += ["-map", f"[o{i}]", "-frames:v", "1", str(path)]
     try:
-        ffmpeg(["-i", str(source), "-filter_complex", ";".join(graph), *outputs], 60)
+        ffmpeg([*picture_input(source, probe), "-filter_complex", ";".join(graph), *outputs], 60)
         if all(path.is_file() for _, _, path in samples):
             return True
     except FrameCutError as exc:
@@ -468,7 +479,7 @@ def draw_sheets(cells, folder, prefix, ffmpeg, single_source=False):
         for n, cell in enumerate(part):
             seek, filters, still = samples[n]
             if not ready:
-                ffmpeg(["-ss", seek, "-i", str(cell["source"]), "-map", f"0:{cell['probe']['video_index']}",
+                ffmpeg(["-ss", seek, *picture_input(cell["source"], cell["probe"]), "-map", f"0:{cell['probe']['video_index']}",
                         "-frames:v", "1", "-vf", filters, str(still)], 60)
             with Image.open(still) as opened:
                 picture = opened.convert("RGB")

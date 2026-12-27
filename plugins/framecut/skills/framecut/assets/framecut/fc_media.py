@@ -335,14 +335,15 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails, cache_project
             if omitted:
                 result["limitations"].append(f"The contact sheets leave out the last {omitted} shots; analyze a shorter stretch to see them.")
         elif asset["kind"] == "video":
-            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "level+info", "-threads", "2", "-i", str(source),
+            _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "level+info", "-threads", "2", *fc_shots.picture_input(source, asset["probe"]),
                           "-t", str(length), "-an", "-vf", "setpts=PTS-STARTPTS,select='gt(scene,0.3)',showinfo", "-f", "null", "-"], max(60, int(length * 3)))
             result["scenes"] = [float(x) for x in re.findall(r"pts_time:([\d.]+)", log)]
             result["picture_errors"] = fc_shots.picture_errors(source, asset["probe"], length, run) if "[error]" in log else []
             result["limitations"].append("Pillow is missing, so there is no shot list or contact sheet and only strong hard cuts are listed in scenes; install Pillow and analyze again.")
         if result.get("picture_errors"):
             result["limitations"].insert(0, "Picture decode errors. Inspect before and after each estimated interval, including the next keyframe. "
-                                         "A detected cut or effect there may be damage. Cover bad pictures with a cutaway and check the sound separately.")
+                                         "A detected cut or effect there may be damage. A concealed error can also repeat the wrong expression. "
+                                         "Cover bad pictures with a cutaway and check the sound separately.")
         samples = []
         filters = ",".join([*onto((640, -2)), "format=rgb24"])
         for i in range(1 if asset["kind"] == "image" else thumbnails):
@@ -352,7 +353,7 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails, cache_project
         ready = not result.get("picture_errors") and not camera_of(asset) and fc_shots.batch_stills(source, asset["probe"], samples, ffmpeg)
         for t, filters, path in samples:
             if not ready:
-                ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", filters, str(path)], 45)
+                ffmpeg(["-ss", str(t), *fc_shots.picture_input(source, asset["probe"]), "-frames:v", "1", "-vf", filters, str(path)], 45)
             result["thumbnails"].append({"file": path.name, "source_seconds": t, "sha256": file_hash(path)})
         # The picture times the file itself carries, up to the analyzed end: read from its packets, so nothing is decoded again.
         listed = run(["ffprobe", "-v", "error", "-read_intervals", f"%+{length}", "-select_streams", "v:0",

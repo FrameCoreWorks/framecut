@@ -97,6 +97,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
     """FFmpeg's command for a clip's source pictures; `span` (first frame, frames) takes only a section of a long shot."""
     from fc_camera import camera_filters
     from fc_render import decimal
+    from fc_shots import picture_input
     source = confined(root, asset['path'], True)
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1', '-copyts']
     if asset['kind'] == 'image':
@@ -110,7 +111,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
         # the source's own, so the filters below pick exactly the same frames. FFmpeg counts -ss from the file's first stream, which is
         # never later than the picture's own start, so the seek can only be earlier.
         args += ['-ss', decimal(reached - SEEK_LEAD)]
-    args += ['-protocol_whitelist', 'file,pipe', '-i', str(source)]
+    args += ['-protocol_whitelist', 'file,pipe', *picture_input(source, asset['probe'])]
     filters = []
     if asset['kind'] != 'image':
         if event.get('freeze'):

@@ -251,6 +251,8 @@ class Analysis(unittest.TestCase):
         self.assertEqual(self.analyze(None, "anoisesrc=a=0.05:d=5:s=1")['silences'], [])
 
     def test_an_avi_decoder_error_can_spoil_the_picture_up_to_the_next_keyframe(self):
+        from fractions import Fraction
+        from fc_picture import decode_command
         from framecut import analysis_summary
         from fc_shotlog import write_notes, to_describe, find_shots
         path = self.root / 'tape.avi'
@@ -258,6 +260,14 @@ class Analysis(unittest.TestCase):
                         '-c:v', 'mpeg4', '-q:v', '4', '-threads', '1', '-g', '25', '-bf', '0', str(path)], check=True)
         before = ingest(self.root, path.name, 'tape')
         self.assertFalse(inspect_media(self.root, before, self.root / 'good', thumbnails=1).get('picture_errors'))
+
+        def pictures(asset):
+            command = decode_command(self.root, asset, {'id': 'shot', 'duration': 75}, Fraction(25), size=(80, 46))
+            self.assertEqual(command[command.index('-threads:v') + 1], '1')
+            self.assertIn('favor_inter', command[command.index('-ec:v') + 1])
+            return subprocess.check_output(command, stderr=subprocess.PIPE)
+
+        clean = pictures(before)
         packets = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_packets', '-of', 'json', str(path)]))['packets']
         packet = packets[32]
         size = int(packet['size'])
@@ -265,6 +275,12 @@ class Analysis(unittest.TestCase):
             stream.seek(int(packet['pos']) + size // 6)
             stream.write(bytes(size - size // 6))
         tape = ingest(self.root, path.name, 'tape')
+        recovered = pictures(tape)
+        stride = 80 * 46 * 4
+        self.assertEqual(len(recovered), 75 * stride)
+        self.assertTrue(pictures(tape) == recovered)
+        self.assertTrue(recovered[:32 * stride] == clean[:32 * stride])
+        self.assertTrue(recovered[50 * stride:] == clean[50 * stride:])
         project = {'assets': {'tape': tape}, 'analyses': {}, 'sequences': []}
         data = inspect_media(self.root, tape, self.root / 'bad', thumbnails=1)
         window = [{'start': 1.28, 'end': 2.0, 'until': 'keyframe'}]
@@ -277,6 +293,14 @@ class Analysis(unittest.TestCase):
         self.assertEqual(found[1]['picture_errors'], window)
         partial = inspect_media(self.root, tape, self.root / 'part', max_seconds=1.7, thumbnails=1)
         self.assertEqual(partial['picture_errors'], [{'start': 1.28, 'end': 1.7, 'until': 'analysis_end'}])
+
+    def test_only_the_selected_mpeg4_video_in_avi_gets_the_recovery_options(self):
+        from fc_shots import picture_input
+        probe = {'video_index': 1, 'streams': [{'index': 0, 'codec_name': 'mpeg4'}, {'index': 1, 'codec_name': 'ffv1'}]}
+        self.assertEqual(picture_input('a.avi', probe), ['-i', 'a.avi'])
+        probe['video_index'] = 0
+        self.assertEqual(picture_input('a.mp4', probe), ['-i', 'a.mp4'])
+        self.assertIn('-ec:v', picture_input('a.AVI', probe))
 
     def test_keyframes_with_errors_do_not_close_the_warning_and_cancellation_survives(self):
         from fc_shots import picture_errors
