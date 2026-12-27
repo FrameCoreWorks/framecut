@@ -160,7 +160,7 @@ def quiet_clips(project, root, seq):
     independent = {e["id"] for e in seq.get("audio", [])}
     dialogue = dialogue_spans(project, seq, live) if any(e.get("bus") == "music" for e in live) else []
 
-    def peak(clip):
+    def inputs(clip):
         asset = assets[clip["asset"]]
         if clip.get("speed_curve"):
             # A ramp needs a separate varispeed render. Check its complete recording here.
@@ -168,13 +168,51 @@ def quiet_clips(project, root, seq):
             filters.append(f"volume={clip.get('gain_db', 0)}dB")
         else:
             opened, stream, filters, _, _ = event_audio(root, asset, clip, seq, fps, clip["id"] in independent, dialogue)
-        _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", *opened,
-                      "-map", f"0:{stream}", "-af", ",".join([*filters, "volumedetect"]), "-f", "null", "-"], 120)
-        found = re.search(r"max_volume: (-?[\d.]+|-inf) dB", log)
-        return clip["id"], float(found.group(1)) if found else None
+        return tuple(opened), stream, ",".join(filters)
 
-    with ThreadPoolExecutor(4) as pool:
-        return {name for name, level in pool.map(peak, live) if level is not None and level < SILENT_DB}
+    # Repeated placements with identical input, trim and gain need only one measurement.
+    events = {}
+    for clip in live:
+        events.setdefault(inputs(clip), []).append(clip)
+
+    def groups():
+        group, size, frames = [], 0, 0
+        for key, placements in events.items():
+            weight = sum(map(len, key[0])) + len(key[2]) + 120
+            duration = placements[0]["duration"]
+            # Bound open files and argument length. Long recordings keep their own time budget.
+            if group and (len(group) == 12 or size + weight > 24000 or frames + duration > 180 * fps):
+                yield group
+                group, size, frames = [], 0, 0
+            group.append(key)
+            size += weight
+            frames += duration
+        if group:
+            yield group
+
+    def peaks(group):
+        command = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info"]
+        if len(group) == 1:
+            opened, stream, filters = group[0]
+            _, log = run([*command, *opened, "-map", f"0:{stream}", "-af", filters + ",volumedetect", "-f", "null", "-"], 120)
+            found = re.search(r"max_volume: (-?[\d.]+|-inf) dB", log)
+            return [group[0]] if found and float(found.group(1)) < SILENT_DB else []
+        graph, maps = [], []
+        for i, (opened, stream, filters) in enumerate(group):
+            command.extend(opened)
+            graph.append(f"[{i}:{stream}]{filters},volumedetect@peak{i}[a{i}]")
+            maps.extend(["-map", f"[a{i}]"])
+        _, log = run([*command, "-filter_complex_threads", "1", "-filter_complex", ";".join(graph), *maps, "-f", "null", "-"], 120)
+        levels = {int(i): float(v) for i, v in re.findall(r"volumedetect@peak(\d+)\b[^\r\n]*max_volume: (-?[\d.]+|-inf) dB", log)}
+        # Log formats vary. Never assign a peak by the order in which streams finished.
+        quiet = [key for i, key in enumerate(group) if i in levels and levels[i] < SILENT_DB]
+        for i, key in enumerate(group):
+            if i not in levels:
+                quiet.extend(peaks([key]))
+        return quiet
+
+    with ThreadPoolExecutor(2) as pool:
+        return {e["id"] for quiet in pool.map(peaks, groups()) for key in quiet for e in events[key]}
 
 
 class View:

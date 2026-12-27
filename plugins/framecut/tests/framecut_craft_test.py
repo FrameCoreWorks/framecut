@@ -382,6 +382,26 @@ class Pictures(unittest.TestCase):
         asset["voice"] = {"path": voice.name}
         self.assertEqual(quiet_clips(p, self.root, seq), {"c1"})
 
+    def test_peak_checks_reuse_only_equal_windows_and_keep_their_own_names(self):
+        from unittest.mock import patch
+        from fc_craft import quiet_clips
+        from fc_media import run
+        p = json.loads((self.root / "project.json").read_text())
+        tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+        seq = project({"source_in": 0, "duration": 100, "mute": True}, audio=[
+            {"id": f"sound{i}", "asset": "cam", "source_in": second*tick, "start": i*25,
+             "duration": 25, "gain_db": gain, "bus": "sfx"}
+            for i, (second, gain) in enumerate(((9, 0), (1, 0), (1, -80), (9, 0)))])["sequences"][0]
+        with patch("fc_media.run", wraps=run) as calls:
+            self.assertEqual(quiet_clips(p, self.root, seq), {"sound0", "sound2", "sound3"})
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(calls.call_args.args[0].count("-i"), 3)
+
+        # An older log that omits the name of a filter cannot say which window was quiet.
+        with patch("fc_media.run", side_effect=[("", "max_volume: -91 dB"), ("", "max_volume: -91 dB"),
+                                                ("", "max_volume: -10 dB"), ("", "max_volume: -80 dB")]):
+            self.assertEqual(quiet_clips(p, self.root, seq), {"sound0", "sound2", "sound3"})
+
     def test_the_same_picture_again_from_another_moment(self):
         _, full = self.check("alike", (0.2, 30, {}), (4.5, 45, {}), (2.4, 38, {}))
         self.assertEqual([f["clips"] for f in full["findings"] if f["code"] == "looks_the_same"], [["c1", "c3"]])
