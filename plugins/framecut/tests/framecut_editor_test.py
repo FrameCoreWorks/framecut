@@ -107,6 +107,20 @@ class Contracts(unittest.TestCase):
         self.assertEqual(plan['cuts'][-1]['start'], 66)
         self.assertEqual(times.call_count, 2 * len(lines))
 
+    def test_a_quiet_reply_is_protected_with_incomplete_speech_times(self):
+        p = synthetic()
+        spans = [{'start': 2, 'end': 4}, {'start': 6, 'end': 8}]
+        for key, units, reason in (
+            ('words', [{'id': 'a', 'text': 'My', 'start': 1.7, 'end': 2},
+                       {'id': 'b', 'text': 'sister', 'start': None, 'end': None},
+                       {'id': 'c', 'text': 'left.', 'start': 4, 'end': 4.5}], 'unknown_timing'),
+            ('segments', [{'id': 'a', 'text': 'My sister left.', 'start': 1.7, 'end': 4.5}], 'overlaps_timed_segment'),
+        ):
+            p['analyses']['a'] = {'source_hash': 'a' * 64, key: units}
+            plan = plan_silence_cuts(p, 'main', spans)
+            self.assertEqual([row['reason'] for row in plan['skipped']], [reason])
+            self.assertEqual([row['silence'] for row in plan['cuts']], [[6, 8]])
+
 
 def band_track(path, bpm, seconds, later=None, rate=11025):
     """Kick on one and three, noise on two and four, a new chord on every bar; `later` is the tempo of the second half."""

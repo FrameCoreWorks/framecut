@@ -92,7 +92,7 @@ def _punctuated(units):
     return sum(_ends(t, None) for t in tokens) * 40 >= len(tokens)
 
 
-def _sentences(units, language):
+def _sentences(units, language, unplaced=()):
     groups, current = [], []
     line_break = LINE_BREAK if _punctuated(units) else LONG_PAUSE
     for i, unit in enumerate(units):
@@ -109,13 +109,13 @@ def _sentences(units, language):
         text = " ".join(u["text"].strip() for u in group)
         tokens = text.split()
         inside = [{"after": _bare(a["text"].split()[-1]), "after_word": a["id"], "seconds": round(b["start"] - a["end"], 3)}
-                  for a, b in zip(group, group[1:]) if b["start"] - a["end"] >= LONG_PAUSE]
+                  for a, b in zip(group, group[1:]) if b["start"] - a["end"] >= LONG_PAUSE and a["id"] not in unplaced]
         result.append({"id": f"s{number:03d}", "start": group[0]["start"], "end": group[-1]["end"], "speaker": group[0].get("speaker"), "text": text,
                        "pause_before": round(max(0.0, group[0]["start"] - before), 3) if before is not None else None,
                        "unfinished": not closed or tokens[-1].rstrip("\"'”’»)").endswith(("…", "...")),
                        "leans_on_previous": _points_back(tokens, language),
                        "keep": [_bare(t) for t in tokens if _keeps(language, t)], "pauses_inside": inside, "words": [u["id"] for u in group]})
-        before = group[-1]["end"]
+        before = None if group[-1]["id"] in unplaced else group[-1]["end"]
     return result
 
 
@@ -231,9 +231,9 @@ def read_speech(analysis):
     language = _language(analysis)
     units, has_words = _units(analysis)
     require(units, "No timed speech for this asset: transcribe it or import a transcript first", "needs_transcript")
-    sentences = _sentences(units, language)
     warnings = []
     untimed = list(_untimed(analysis.get("words", [])))
+    sentences = _sentences(units, language, {g["after_word"] for g in untimed} if has_words else ())
     warnings.extend(_gap_note(gap) for gap in untimed)
     if not has_words:
         warnings.append("No word times: lines follow the transcript's segments, and fillers and repeats cannot be placed. Use transcribe --word-times or align-words")
@@ -276,10 +276,14 @@ def _with_pauses(sentence, texts, missing):
     return " ".join(texts[w] + missing.get(w, "") + (f" ({waits[w]:.1f} s)" if w in waits else "") for w in sentence["words"])
 
 
+def _missing_text(reading):
+    return {g["after_word"]: f" [untimed: {' '.join(g['words'])}]" for g in reading.get("untimed", [])} if reading["word_times"] else {}
+
+
 def sheet(reading):
     """The reading as plain text: one line a sentence, for choosing lines by content."""
     take_of = {s: t for t in reading["takes"] for s in t["sentences"]}
-    missing = {g["after_word"]: f" [untimed: {' '.join(g['words'])}]" for g in reading.get("untimed", [])} if reading["word_times"] else {}
+    missing = _missing_text(reading)
     lines = [f"language {reading['language']}, {len(reading['sentences'])} lines, {reading['words_per_minute']} words a minute"]
     for s in reading["sentences"]:
         marks = []
@@ -398,9 +402,10 @@ def expand_lines(analysis, lines, drop=(), tighten=None, duration=None, *, index
         require(word in selected, f"drop: {word} is not a word of {lines}")
     kept = [place[w] for w in chosen if w not in dropped]
     require(kept, f"{lines}: drop leaves nothing to hear")
+    missing = _missing_text(reading)
     passages = [[kept[0]]]
     for a, b in zip(kept, kept[1:]):
-        if b != a + 1 or (tighten is not None and units[b]["start"] - units[a]["end"] > tighten):
+        if b != a + 1 or (tighten is not None and units[a]["id"] not in missing and units[b]["start"] - units[a]["end"] > tighten):
             passages.append([])
         passages[-1].append(b)
     cuts, warnings = [], []
@@ -413,7 +418,7 @@ def expand_lines(analysis, lines, drop=(), tighten=None, duration=None, *, index
         after = units[b + 1]["start"] if b + 1 < len(units) else (duration if duration is not None else units[b]["end"] + END_TAIL)
         cuts.append({"in": round(max(0.0, min(units[a]["start"], max(before, units[a]["start"] - LEAD))), 3),
                      "out": round(max(units[b]["end"], min(after, units[b]["end"] + (END_TAIL if number == len(passages) - 1 else TAIL))), 3),
-                     "text": " ".join(units[i]["text"].strip() for i in passage)})
+                     "text": " ".join(units[i]["text"].strip() + (missing.get(units[i]["id"], "") if i != b else "") for i in passage)})
         for edge, room, word in (("before", units[a]["start"] - before if a else CLEAN_GAP, a), ("after", after - units[b]["end"] if b + 1 < len(units) else CLEAN_GAP, b)):
             if room < CLEAN_GAP - 1e-6:
                 warnings.append(f"{lines}: no pause {edge} \"{units[word]['text'].strip()}\"; the cut sits right at the word, listen to it")

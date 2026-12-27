@@ -410,6 +410,15 @@ class ByLines(unittest.TestCase):
         self.assertAlmostEqual(self.words[4]["start"] - cuts[1][1], 0.1, 1)
         self.assertEqual(len(self.plan(self.words, {"lines": "s001-s002", "tighten": 2})["shots"]), 1)
 
+    def test_missing_times_are_neither_pauses_nor_an_invitation_to_tighten(self):
+        words = talk("My", .3, "sister", .3, "was there.", 1, "We left.")
+        words[1].update(start=None, end=None)
+        reading = read_speech(analysis(words))
+        self.assertEqual(reading['sentences'][0]['pauses_inside'], [])
+        plan = self.plan(words, {"lines": "s001-s002", "tighten": .5})
+        self.assertEqual([s['text'] for s in plan['shots']], ['My [untimed: sister] was there.', 'We left.'])
+        self.assertIn('sister', str(plan['warnings']))
+
     def test_a_dropped_filler_is_cut_out(self):
         words = talk("We", 0.2, "um", 0.2, "opened in May.")
         r = self.plan(words, {"lines": "s001", "drop": ["w0001"]})
