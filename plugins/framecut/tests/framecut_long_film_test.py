@@ -181,6 +181,16 @@ class LongFilm(unittest.TestCase):
                 self.assertEqual(fc_render.sound_rate(sound, self.root, 60), rate)
         self.assertFalse(list(self.root.glob('sound-*')))
 
+    def test_the_last_picture_does_not_cut_off_the_sound(self):
+        project = self.film([self.clip('c', 0, 101, 0)])
+        project['sequences'][0]['fps'] = {'num': 30000, 'den': 1001}
+        project['authorization'] = 'Render the test signal'
+        fc_render.render(project, self.root, 'wide', 'out/tail', mode='master')
+        expected = round(Fraction(101 * 1001 * 48000, 30000))
+        # MP4 may round to a millisecond or pad the final packet. PCM must be exact.
+        self.assertGreaterEqual(len(samples(self.root / 'out/tail/video.mp4')) // 2, expected - 48)
+        self.assertEqual(len(samples(self.root / 'out/tail/master.mov')) // 2, expected)
+
     def test_the_disk_budget_grows_with_the_film_unless_the_user_sets_one(self):
         project = self.film([self.clip('c', 0, 50, 0)])
         seq = project['sequences'][0]

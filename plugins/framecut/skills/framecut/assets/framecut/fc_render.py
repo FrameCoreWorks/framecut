@@ -1062,6 +1062,10 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             last = "v0"
             fps = ratio(seq["fps"])
             last = lay(layers, 2, args, graph, last, seq, d)
+            # An output -frames:v limit can stop the mux before the final AAC packet
+            # or PCM samples. Bound the picture alone and let the mix run to its end.
+            graph.append(f"[{last}]trim=end_frame={seq['duration']}[bounded]")
+            last = "bounded"
             text_pass = f"{writing_filter(work, plan)}," if burn_text else ""
             films = {}
             if mode == "master":
@@ -1073,9 +1077,9 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             graph.append(f"[{last}]{text_pass}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAGGED}[final]")
             tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
             prores = [part for i, name in enumerate(films) for part in (
-                "-map", f"[master{i}]", "-map", "1:a:0", "-frames:v", str(seq["duration"]), "-r", str(fps), "-c:v", "prores_ks", "-profile:v", "3",
+                "-map", f"[master{i}]", "-map", "1:a:0", "-r", str(fps), "-c:v", "prores_ks", "-profile:v", "3",
                 "-vendor", "apl0", "-c:a", "pcm_s24le", "-ar", "48000", *tags, name)]
-            ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
+            ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0",
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
                     "-c:a", "aac", "-b:a", rate, "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
             (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
