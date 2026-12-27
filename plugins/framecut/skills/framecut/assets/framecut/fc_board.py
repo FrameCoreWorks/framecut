@@ -125,7 +125,8 @@ def panel_plan(plan, extra=None):
             if event.get('transition'):
                 add(start+event['transition']//2,'transition:'+event['id'])
                 add(start+event['transition']-1,'transition:'+event['id'])
-    for group in plan['captions']['groups']:
+    captions = plan['captions']['groups'] if seq.get('captions', {}).get('enabled') and plan['deliverable'].get('captions', True) else []
+    for group in captions:
         add(group[0]['start'],'caption'); add(group[-1]['end']-1,'caption')
     require(extra is None or isinstance(extra,list),'Panels must be a list')
     notes = {}
@@ -140,7 +141,7 @@ def panel_plan(plan, extra=None):
     panels = []
     for frame,reasons in sorted(points.items()):
         text = [e['text'] for e in seq.get('texts',[]) if event_start(e,seq)<=frame<event_start(e,seq)+e['duration']]
-        text += [' '.join(w['text'] for w in g) for g in plan['captions']['groups'] if g[0]['start']<=frame<g[-1]['end']]
+        text += [' '.join(w['text'] for w in g) for g in captions if g[0]['start']<=frame<g[-1]['end']]
         panels.append({'id':f'p-{frame:08d}','frame':frame,'reasons':sorted(reasons),'super':' | '.join(text),**notes.get(frame,{})})
     require(len({p['id'] for p in panels})==len(panels),'Duplicate panel ID')
     return panels,coverage

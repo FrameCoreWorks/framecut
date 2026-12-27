@@ -36,6 +36,21 @@ def project():
 
 
 class Contracts(unittest.TestCase):
+    def test_storyboard_labels_only_the_captions_burned_into_this_delivery(self):
+        p = project()
+        seq, delivery = p['sequences'][0], p['deliverables'][0]
+        seq['texts'] = [{'id': 'title', 'text': 'April', 'start': 10, 'duration': 20}]
+        cue = [{'text': 'Wait', 'start': 15, 'end': 25}]
+        plan = {'sequence': seq, 'deliverable': delivery, 'captions': {'groups': [cue]}}
+        for enabled, burned in ((False, True), (True, False), (True, True)):
+            seq['captions'] = {'enabled': enabled}
+            delivery['captions'] = burned
+            panels, _ = panel_plan(plan, [{'id': 'beat', 'frame': 17}])
+            frames = [p['frame'] for p in panels if 'caption' in p['reasons']]
+            self.assertEqual(frames, [15, 24] if enabled and burned else [])
+            self.assertEqual(next(p['super'] for p in panels if p['frame'] == 17),
+                             'April | Wait' if enabled and burned else 'April')
+
     def test_split_preserves_source_fraction_and_animation_clock(self):
         p=project();c=p['sequences'][0]['clips'][0]
         c['speed_curve']=[{'frame':0,'speed':{'num':1,'den':2}},{'frame':60,'speed':{'num':2,'den':1}}]
