@@ -35,7 +35,7 @@ One film from public NASA footage: the rocket's slow drive to the launch pad, wi
 - [Installation](INSTALL.md) for Claude Code, the Claude apps, Codex and ChatGPT
 - [The skill](plugins/framecut/skills/framecut/SKILL.md), its [captions method](plugins/framecut/skills/framecut/captions/CAPTIONS.md) and [editor craft](plugins/framecut/skills/framecut/references/editor-craft.md)
 - [Plugin changelog](plugins/framecut/CHANGELOG.md)
-- [Development rules](AGENTS.md) and the latest [handover](docs/handover-2026-12-23.md)
+- [Development rules](AGENTS.md) and the latest [handover](docs/handover-2026-12-27.md)
 
 ## What it needs
 
