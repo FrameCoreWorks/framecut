@@ -488,13 +488,19 @@ def main(argv=None):
                 target = confined_output(root, text_out)
                 atomic_json(confined_output(root, args.out), {**{k: v for k, v in reading.items() if k != "texts"}, "source_hash": project["assets"][args.asset]["sha256"]})
                 target.write_text(sheet(reading), encoding="utf-8")
+                if not reading["word_times"]:
+                    next_step = "Read the phrases for context. For cuts by line, first transcribe --word-times or import checked word times."
+                else:
+                    choice = ("Where wording differs, check the surrounding speech for corrections before picking a take."
+                              if any(t["wording_differs"] for t in reading["takes"]) else
+                              "Example clip " + json.dumps({"asset": args.asset, "lines": reading["sentences"][0]["id"]}) + ".")
+                    next_step = (f"Read the whole sheet. {choice} Use plan-assembly --spec with the chosen line IDs. "
+                                 "Keep meaningful pauses. Use tighten only on a passage that drags, then run check-speech.")
                 result = {"status": "read_the_sheet", "sheet": text_out, "path": args.out, "language": reading["language"], "lines": len(reading["sentences"]),
                           "unfinished": sum(s["unfinished"] for s in reading["sentences"]),
-                          "takes": [{k: t[k] for k in ("id", "sentences", "meaning_differs")} for t in reading["takes"]],
+                          "takes": [{k: t[k] for k in ("id", "sentences", "wording_differs", "meaning_differs")} for t in reading["takes"]],
                           "fillers": len(reading["fillers"]), "fillers_with_clean_cut": sum(f["clean_cut"] for f in reading["fillers"]),
-                          "habits": reading["habits"], "warnings": reading["warnings"], "next": "Read the whole sheet, listen to the takes you choose between, then cut by line: plan-assembly --spec with clips such as "
-                          + json.dumps({"asset": args.asset, "lines": reading["sentences"][0]["id"], "tighten": 0.4})
-                          + " (or a range, \"s004-s006\"; tighten shortens longer pauses, drop leaves out filler words by id). Pauses are already measured; in and out seconds are only for a cut inside a line. Then check-speech"}
+                          "habits": reading["habits"], "warnings": reading["warnings"], "next": next_step}
             elif cmd == "check-music":
                 from fc_music import check_music
                 result = check_music(project, args.sequence, read_json(confined(root, args.beats, True)))

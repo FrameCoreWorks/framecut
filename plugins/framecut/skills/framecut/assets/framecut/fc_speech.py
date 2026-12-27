@@ -154,13 +154,13 @@ def _takes(sentences, language):
                     only_this += plain[i][c:d]
             differences.append({"first": sentences[base]["id"], "this": sentences[i]["id"], "only_first": only_first, "only_this": only_this})
         takes.append({"id": f"t{len(takes) + 1}", "sentences": [sentences[i]["id"] for i in members], "complete": [sentences[i]["id"] for i in complete],
-                      "differences": differences,
+                      "differences": differences, "wording_differs": any(d["only_first"] or d["only_this"] for d in differences),
                       "meaning_differs": any(_keeps(language, w) for d in differences for w in d["only_first"] + d["only_this"])})
     return takes
 
 
 def _compare_takes(takes, sentences, fillers, repeats):
-    """What can be counted about each take, and which one to hear first: whole, then the cleanest, then the later one."""
+    """Rank delivery only among takes of the same words. A cleaner line can be a retracted claim."""
     index = {s["id"]: i for i, s in enumerate(sentences)}
     for take in takes:
         rows = []
@@ -174,7 +174,7 @@ def _compare_takes(takes, sentences, fillers, repeats):
                          "long_pauses": len(s["pauses_inside"]), "whole": not s["unfinished"],
                          "room": all(gap is None or gap >= CLEAN_GAP for gap in (s["pause_before"], after))})
         best = max(range(len(rows)), key=lambda n: (rows[n]["whole"], -(rows[n]["fillers"] + rows[n]["repeats"] + rows[n]["long_pauses"]), rows[n]["room"], n))
-        take["compare"], take["hear_first"] = rows, rows[best]["sentence"]
+        take["compare"], take["hear_first"] = rows, None if take["wording_differs"] else rows[best]["sentence"]
     return takes
 
 
@@ -240,6 +240,8 @@ def sheet(reading):
         lines.append(f"{s['id']}  {_clock(s['start'])}-{_clock(s['end'])}  {who}{_with_pauses(s, reading['texts'])}" + (f"  [{'; '.join(marks)}]" if marks else ""))
     for t in reading["takes"]:
         lines.append(f"take {t['id']}: {', '.join(t['sentences'])}" + ("  MEANING DIFFERS" if t["meaning_differs"] else ""))
+        if t["wording_differs"]:
+            lines.append("  First check the wording against the recording, including what was said between takes. Was one a correction?")
         for row in t["compare"]:
             counted = [f"{row[k]} {k.replace('_', ' ')}" for k in ("fillers", "repeats", "long_pauses") if row[k]]
             facts = [f"{row['seconds']:.1f} s", f"{row['words_per_minute']} words a minute", *counted] + ([] if row["whole"] else ["unfinished"]) + ([] if row["room"] else ["no room for a clean cut"])
@@ -341,6 +343,9 @@ def expand_lines(analysis, lines, drop=(), tighten=None, duration=None):
             passages.append([])
         passages[-1].append(b)
     cuts, warnings = [], []
+    for take in reading["takes"]:
+        if take["wording_differs"] and any(order[first] <= order[s] <= order[last] for s in take["sentences"]):
+            warnings.append(f"{lines}: the wording differs across {', '.join(take['sentences'])}. Check for a correction before using this take.")
     for number, passage in enumerate(passages):
         a, b = passage[0], passage[-1]
         before = units[a - 1]["end"] if a else 0.0

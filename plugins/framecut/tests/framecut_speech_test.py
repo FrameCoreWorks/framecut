@@ -91,6 +91,18 @@ class Reading(unittest.TestCase):
         self.assertEqual(len(r["takes"]), 1)
         self.assertFalse(r["takes"][0]["meaning_differs"])
 
+    def test_cleaner_pause_does_not_decide_a_correction(self):
+        for language, first, second in (
+                ("en", "We planted the garden in March.", "We planted the garden in May."),
+                ("pl", "Widziałam ten dom w Krakowie.", "Widziałam ten dom w Poznaniu."),
+                ("en", "We did approve that change.", "We did not approve that change.")):
+            with self.subTest(first=first):
+                r = read_speech(analysis(talk(first, 1, second, "Another sentence follows."), language))
+                self.assertTrue(r["takes"][0]["wording_differs"])
+                self.assertIsNone(r["takes"][0]["hear_first"])
+                self.assertNotIn("hear this one first", sheet(r))
+                self.assertIn("check the wording", sheet(r))
+
     def test_takes_are_put_side_by_side_and_the_cleanest_whole_one_is_heard_first(self):
         r = read_speech(analysis(talk("Um we roast every, um, bean by hand.", 1.0, "We roast every bean by hand.", 1.0, "We roast every bean")))
         take = r["takes"][0]
@@ -326,6 +338,13 @@ class ByLines(unittest.TestCase):
         self.assertGreaterEqual(cuts[1][1], words[1]["end"] - 0.021)
         self.assertEqual(r["shots"][0]["text"] + "|" + r["shots"][1]["text"], "We|opened in May.")
 
+    def test_a_selection_names_the_conflicting_take_but_keeps_the_chosen_line(self):
+        words = talk("We planted the garden in March.", 1, "Wait.", 1, "We planted the garden in May.")
+        r = self.plan(words, {"lines": "s003"})
+        self.assertEqual(r["shots"][0]["text"], "We planted the garden in May.")
+        self.assertTrue(any("s001" in w and "s003" in w and "wording" in w for w in r["warnings"]))
+        self.assertFalse(any("wording" in w for w in self.plan(words, {"lines": "s002"})["warnings"]))
+
     def test_transition_and_fades_stay_on_the_outer_edges(self):
         r = self.plan(self.words, {"lines": "s003"}, {"lines": "s001-s002", "tighten": 0.5, "transition": {"seconds": 0.2}, "picture_fade_out": 0.2})
         self.assertEqual([s["transition_frames"] for s in r["shots"]], [0, 5, 0, 0])
@@ -419,6 +438,8 @@ class CommandLine(unittest.TestCase):
             r = fc("read-speech", p, "--asset", "cam", "--out", "s.json")
             self.assertEqual((r["lines"], r["sheet"]), (1, "s.txt"))
             self.assertIn("not", (root / "s.txt").read_text(encoding="utf-8"))
+            self.assertNotIn('"tighten":', r["next"])
+            self.assertIn("check-speech", r["next"])
             self.assertIn('"lines": "s001"', r["next"])
             (root / "spec.json").write_text(json.dumps({"sequence": "main", "fps": 25, "clips": [
                 {"asset": "cam", "in": 0, "out": 0.68}, {"asset": "cam", "in": 1.04, "out": 2.08}]}))
