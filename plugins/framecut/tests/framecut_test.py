@@ -325,6 +325,48 @@ class Media(unittest.TestCase):
             self.assertEqual(json.loads(error.getvalue())['error']['code'], 'stale_source')
             self.assertFalse((self.root / 'other.png').exists())
 
+    def test_batch_ingest_is_one_revision_with_per_source_choices(self):
+        import io
+        from contextlib import redirect_stdout
+        from framecut import main
+        project = self.root / 'project.json'
+        ffmpeg(['-i', str(self.source), '-map', '0:v', '-map', '0:a', '-map', '0:a', '-c', 'copy', str(self.root / 'multi.mp4')])
+        rows = [{'asset': 'angle', 'media': 'source.mp4'},
+                {'asset': 'mic', 'media': 'multi.mp4', 'rights': 'test use', 'provenance': 'recorder', 'audio_index': 2}]
+        atomic_json(self.root / 'inputs.json', rows)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(['ingest', str(project), '--batch', 'inputs.json', '--base-revision', '1',
+                                   '--rights', 'shared', '--provenance', 'camera']), 0)
+        self.assertEqual(json.loads(out.getvalue()), {'status': 'ingested', 'revision': 2, 'assets': ['angle', 'mic']})
+        self.assertEqual(read_json(project)['assets'], {
+            'angle': ingest(self.root, 'source.mp4', 'angle', 'shared', 'camera'),
+            'mic': ingest(self.root, 'multi.mp4', 'mic', 'test use', 'recorder', audio_index=2)})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['undo', str(project), '--revision', '1', '--base-revision', '2']), 0)
+        self.assertEqual(read_json(project)['assets'], {})
+        self.assertEqual(file_hash(self.source), file_hash(self.root / 'source.mp4'))
+
+    def test_one_bad_member_cannot_save_a_partial_import(self):
+        import io
+        from contextlib import redirect_stderr
+        from framecut import main
+        project = self.root / 'project.json'
+        original = project.read_bytes()
+        first = {'asset': 'angle', 'media': 'source.mp4'}
+        second = {'asset': 'other', 'media': 'source.mp4'}
+        for rows in ([], [first, first], [first, {**second, 'media': '../source.mp4'}],
+                     [first, {**second, 'audio_index': 0}], [first, {**second, 'right': 'typo'}]):
+            atomic_json(self.root / 'inputs.json', rows, overwrite=True)
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(['ingest', str(project), '--batch', 'inputs.json', '--base-revision', '1']), 2)
+            self.assertEqual(json.loads(err.getvalue())['status'], 'error')
+            self.assertEqual(project.read_bytes(), original)
+        atomic_json(self.root / 'inputs.json', [first], overwrite=True)
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['ingest', str(project), '--batch', 'inputs.json', '--base-revision', '0']), 2)
+        self.assertEqual(json.loads(err.getvalue())['error']['code'], 'stale_revision')
+        self.assertEqual(project.read_bytes(), original)
+
     def test_camera_plan_follows_recorder_without_pinning_sources(self):
         from fc_assembly import plan_assembly
         from fc_sync import plan_cameras

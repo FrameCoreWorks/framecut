@@ -24,6 +24,7 @@ def plugin_version():
     except (OSError, ValueError, KeyError):
         return None
 MAX_INTEGER = 2**53 - 1
+MAX_ASSETS = 1000
 
 
 class FrameCutError(Exception):
@@ -226,7 +227,7 @@ def validate(project, root=None, verify_sources=False):
             "Locks must be a list of unique clip IDs")
     for lock in locks:
         identifier(lock)
-    require(isinstance(project["assets"], dict) and len(project["assets"]) <= 1000, "Invalid asset collection")
+    require(isinstance(project["assets"], dict) and len(project["assets"]) <= MAX_ASSETS, "Invalid asset collection")
     for aid, a in project["assets"].items():
         identifier(aid)
         keys(a, ("path", "sha256", "kind", "probe", "provenance", "rights", "motion_contract", "voice", "camera"), ("path", "sha256", "kind", "probe"))

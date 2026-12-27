@@ -62,6 +62,24 @@ Text events contain text, size (fraction of height), color (#RRGGBB), position (
 
 For a recording with several audio streams, use `ingest --audio-index 2` when the agreed stream has absolute FFprobe index 2. Omitting the option retains the first audio stream. The asset's `probe.audio_index` controls transcription, alignment and mixing. Import times relative to the first picture, or the selected audio start for an audio-only file. Check stream selection again in an external editor.
 
+### Ingest a shoot together
+
+For several files, write the selected sources in `job/inputs.json`. Give each a unique ID. Paths are relative to the project directory.
+
+```json
+[
+  {"asset": "wide", "media": "media/wide.mov", "audio_index": 2},
+  {"asset": "listener", "media": "media/reverse.mp4", "provenance": "second camera"},
+  {"asset": "room", "media": "media/room.wav", "rights": "unknown"}
+]
+```
+
+```bash
+python3 framecut.py ingest job/project.json --batch inputs.json --base-revision 1
+```
+
+Use the actual revision from `validate`. Shared `--rights` and `--provenance` apply where an entry omits them. Set `audio_index` per recording. FrameCut probes and hashes each file. All entries commit together, so a bad path, unavailable stream or reused ID leaves the project unchanged. One `undo` restores the previous selection. For a shoot still arriving, group the available sources by scene or recording day.
+
 Captions follow unmuted dialogue across picture clips and independent audio at each edit. A silent edit can still use a supplied picture transcript. Set `captions.sources` to a list of clip or audio event IDs to override the selection, including for translated copy. An empty list selects nothing. A freeze contributes no words. Source-boundary comparisons allow only half a source PTS tick for quantization. Captions contain enabled, mode (`sentence|kinetic`), size, bottom, color, highlight, max_words, font, corrections. Kinetic color follows checked word intervals while the complete group stays visible. Partial words, partial sentence ASR, layout overflow and text/caption collisions block final rendering. Preview reports warnings for diagnosis. Framing of faces/products/UI requires actual image review.
 
 Set the caption target in `brief.caption_language`. Otherwise FrameCut uses `brief.language`, then the common language of the projected transcripts. Check `caption-qa.json` even on PASS. It flags an unknown reading speed, excessive speed (17 characters/s for Polish adults), changed digits or signs and a missing Polish “nie” against the same cue's verbatim text. These warnings leave copy, timing and final rendering intact.

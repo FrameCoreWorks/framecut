@@ -16,8 +16,8 @@ import threading
 from fractions import Fraction
 from pathlib import Path
 
-from fc_core import (FrameCutError, apply_operations, atomic_json, commit_revision, confined, confined_output, file_hash,
-                     fingerprint, identifier, ratio, read_json, require, round_boundary, span_seconds, validate)
+from fc_core import (MAX_ASSETS, FrameCutError, apply_operations, atomic_json, commit_revision, confined, confined_output, file_hash,
+                     fingerprint, identifier, keys, ratio, read_json, require, round_boundary, span_seconds, validate)
 from fc_media import capabilities, ingest, inspect_media, probe, transcribe, transcript_import
 from fc_render import bind_motion, compile_project, motion_request, render, validate_review, verify_delivery
 
@@ -37,6 +37,38 @@ def project_init(path, name, brief=None):
     validate(project)
     atomic_json(path, project)
     return project
+
+
+def ingest_sources(path, project, args):
+    """Probe and hash the selected files together. Only the complete set becomes an undoable revision."""
+    root = path.parent
+    require(project["revision"] == args.base_revision, "Project revision changed", "stale_revision")
+    if args.batch is None:
+        require(args.media, "Supply --media with --asset, or use --batch")
+        rows = [{"asset": args.asset, "media": args.media, "audio_index": args.audio_index}]
+    else:
+        require(args.media is None and args.audio_index is None, "With --batch put media and audio_index on each entry")
+        rows = read_json(confined(root, args.batch, True))
+        require(isinstance(rows, list) and rows, "--batch needs a nonempty JSON array of sources")
+    require(len(rows) + len(project["assets"]) <= MAX_ASSETS, f"A project holds at most {MAX_ASSETS} assets", "resource_limit")
+    ids = set(project["assets"])
+    for row in rows:
+        keys(row, ("asset", "media", "rights", "provenance", "audio_index"), ("asset", "media"))
+        name = identifier(row["asset"])
+        require(name not in ids, f"Asset ID already exists: {name}. Preserve immutable source identities")
+        ids.add(name)
+        require(all(isinstance(row[k], str) for k in ("rights", "provenance") if k in row), f"{name} needs text for rights and provenance")
+        confined(root, row["media"], True)
+    added = {}
+    for row in rows:
+        name = row["asset"]
+        try:
+            added[name] = ingest(root, row["media"], name, row.get("rights", args.rights), row.get("provenance", args.provenance), row.get("audio_index"))
+        except FrameCutError as error:
+            raise FrameCutError(error.code, f"{name}: {error}") from error
+    project["assets"].update(added)
+    saved = commit_revision(path, project, args.base_revision, "ingest source" if args.batch is None else f"ingest {len(rows)} sources")
+    return saved if args.batch is None else {"status": "ingested", "revision": saved["revision"], "assets": list(added)}
 
 
 def propose(project, asset_id):
@@ -222,10 +254,13 @@ def main(argv=None):
     q.add_argument("project"); q.add_argument("--id", required=True); q.add_argument("--brief")
     for name in ("ingest", "validate", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "apply", "undo", "compile", "render", "verify", "export", "motion-request", "attach-motion", "review", "timeline-read", "preview-frame", "storyboard", "job-start", "job-status", "job-cancel", "job-resume", "job-worker", "plan-cuts", "plan-assembly", "beats", "backtime-music", "fit-music", "qa-frames", "task-result", "read-speech", "check-speech", "check-music", "sound-cues", "check-edit", "compare-edits", "blind-pack", "blind-result", "check-colour", "plan-reframe", "plan-punch-in", "compare-takes", "sync-recordings", "plan-cameras", "clean-voice", "camera-colour", "plan-steady", "plan-mask", "read-edit", "check-legibility", "check-heard", "log-shots", "find-shots"):
         q = sub.add_parser(name); q.add_argument("project")
-        if name in ("ingest", "analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "fit-music", "read-speech", "compare-takes", "clean-voice"):
+        if name in ("analyze", "import-transcript", "align-script", "align-words", "transcribe", "propose", "attach-motion", "beats", "backtime-music", "fit-music", "read-speech", "compare-takes", "clean-voice"):
             q.add_argument("--asset", required=True, help="Asset ID; `all` analyzes every video and audio source and draws one overview" if name == "analyze" else None)
         if name == "ingest":
-            q.add_argument("--media", required=True, help="Path relative to the project root")
+            selection = q.add_mutually_exclusive_group(required=True)
+            selection.add_argument("--asset", help="One asset ID, with --media")
+            selection.add_argument("--batch", help="Project-relative JSON array of asset and media entries for one revision")
+            q.add_argument("--media", help="Path relative to the project root")
             q.add_argument("--audio-index", type=int, help="Agreed absolute FFprobe stream index for speech and the mix")
             q.add_argument("--rights", default="unknown"); q.add_argument("--provenance", default="user-supplied")
         if name in ("ingest", "import-transcript", "align-script", "align-words", "transcribe", "attach-motion", "apply", "undo"):
@@ -464,9 +499,7 @@ def main(argv=None):
                 raise FrameCutError("invalid_input", f"No asset {args.asset!r} in this project; it has: {', '.join(project['assets']) or 'none yet, add one with ingest'}")
             if cmd == "validate": result = {"status": "PASS", "revision": project["revision"], "project_hash": fingerprint(project)}
             elif cmd == "ingest":
-                require(args.asset not in project["assets"], "Asset ID already exists; preserve immutable source identities")
-                project["assets"][args.asset] = ingest(root, args.media, args.asset, args.rights, args.provenance, args.audio_index)
-                result = commit_revision(path, project, args.base_revision, "ingest source")
+                result = ingest_sources(path, project, args)
             elif cmd == "analyze":
                 require(1 <= args.max_seconds <= 21600 and 1 <= args.thumbnails <= 64, "Analysis bounds invalid")
                 if args.asset == "all" and "all" not in project["assets"]:
