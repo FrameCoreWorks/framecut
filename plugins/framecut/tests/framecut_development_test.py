@@ -36,6 +36,38 @@ def project():
 
 
 class Contracts(unittest.TestCase):
+    def test_varispeed_matches_without_numpy_at_fractional_keys_and_opposite_peaks(self):
+        import io
+        import struct
+        from unittest.mock import patch
+        import numpy as np
+        from fc_audio import _retime
+
+        class Stereo(io.BytesIO):
+            writeframesraw = io.BytesIO.write
+
+        fps = Fraction(30000, 1001)
+        keys = [(0, 1, 2), (1, 1, 2), (41, 4, 1), (95, 1, 4), (103, 2, 3), (149, 1, 1)]
+        event = {'id': 'ramp', 'duration': 149, 'speed_curve': [
+            {'frame': f, 'speed': {'num': n, 'den': d}} for f, n, d in keys]}
+        samples = round(149 * 48000 / fps)
+        low, high = -2147483648, 2147483647
+        raw = struct.pack('<iiiiii', low, high, high, low, 105, -513) * samples
+
+        def sound():
+            written = Stereo()
+            _retime(io.BytesIO(raw), written, event, fps, samples, len(raw) // 8)
+            return written.getvalue()
+
+        with patch.dict(sys.modules, {'numpy': None}):
+            scalar = sound()
+        self.assertEqual(len(scalar), samples * 8)
+        self.assertEqual(struct.unpack_from('<iiiiii', scalar), (low, high, 0, 0, high, low))
+        with patch.object(np, 'arange', wraps=np.arange) as blocks:
+            self.assertTrue(sound() == scalar)
+        self.assertTrue(blocks.called)
+        self.assertLessEqual(max(c.args[1] - c.args[0] for c in blocks.call_args_list), 4096)
+
     def test_long_storyboard_keeps_all_shots_including_the_end(self):
         clips = [{'id': f's{i}', 'start': 75*i, 'duration': 75} for i in range(180)]
         plan = {'sequence': {'clips': clips, 'duration': 75*len(clips)}, 'deliverable': {}}
