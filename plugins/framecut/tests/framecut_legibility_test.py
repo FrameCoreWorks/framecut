@@ -117,6 +117,30 @@ class Film(unittest.TestCase):
         with Image.open(self.root / 'weak.jpg') as sheet:
             self.assertGreater(sheet.width, 600)
 
+    def test_face_batches_keep_every_reading_and_the_same_review_sheet(self):
+        from unittest.mock import patch
+        from PIL import Image
+        batches = []
+
+        def faces(pictures, *args):
+            batches.append(len(pictures))
+            return [[{'box': [.1, .1, .5, .5], 'eyes': [.3, .2], 'mouth': [.3, .5]}] for _ in pictures]
+
+        def frame(project, root, plan, number, timeout):
+            picture = Image.new('RGB', (540, 960), (number, 80, 40))
+            return picture, {'label': Image.new('L', picture.size, 255)}, picture
+
+        with patch('fc_legibility.look', frame), patch('fc_faces.find_faces', faces), patch('fc_legibility.weak_places', return_value=([], 7)):
+            whole = check_legibility(self.project, self.root, 'tall', self.root / 'all.jpg')
+            self.assertEqual(batches, [whole['frames_measured']])
+            batches.clear()
+            with patch('fc_legibility.PICTURE_BYTES', 1):
+                split = check_legibility(self.project, self.root, 'tall', self.root / 'split.jpg')
+            self.assertEqual(batches, [1] * whole['frames_measured'])
+        self.assertEqual(split, whole)
+        self.assertEqual(len(split['findings'][0]['at_seconds']), split['frames_measured'])
+        self.assertEqual((self.root / 'all.jpg').read_bytes(), (self.root / 'split.jpg').read_bytes())
+
     def test_a_still_is_the_same_picture_at_every_frame(self):
         event = self.project['sequences'][0]['overlays'][0]
         first, late = (clip_frame(self.root, self.project['assets']['label'], event, {'width': 540, 'height': 960}, 25, f, 60, True) for f in (0, 90))

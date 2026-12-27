@@ -14,6 +14,7 @@ OUTLINED = .2           # a letter with its own outline or two tones carries its
 BINS = 32
 CELLS = 48              # the picture's height in grid cells: pieces of ink closer than a cell are read as one piece
 MOST_FRAMES = 80
+PICTURE_BYTES = 96 * 1024 ** 2   # target for the finished pictures, backgrounds and layer masks waiting for face detection
 WRITTEN = 'captions and titles'
 ON_FACE = .03           # share of a face, brows to lip, that writing may touch before the face is called covered
 CHECKED_FACE = .06      # a face shorter than this share of the picture carries no expression to protect
@@ -154,7 +155,13 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
     fps = ratio(seq['fps'])
     frames, skipped = moments(seq, plan)
     require(frames, 'Nothing is written on this picture: no captions, titles or transparent overlays')
-    seen, cells = [], 0
+    seen, cells, limitations, covered = [], 0, [], []
+
+    def sample(picture, box):
+        if sheet:
+            view = picture.crop(around(box, picture.size))
+            view.thumbnail((640, 360))
+            return view
 
     def one(frame):
         picture, layers, bare = look(project, root, plan, frame, timeout)
@@ -167,23 +174,38 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
                 covered = ImageChops.lighter(covered, other) if covered else other
             places, cells = weak_places(picture, alpha, covered)
             count += cells
-            result += [(frame, name, place, picture.crop(around(place['box'], picture.size))) for place in places]
+            result += [(frame, name, place, sample(picture, place['box'])) for place in places]
         return result, count, (frame, picture, layers, bare)
 
-    with ThreadPoolExecutor(3) as pool:
-        composed = []
-        for found, count, parts in pool.map(one, frames):
-            seen, cells = seen + found, cells + count
-            composed.append(parts)
-    findings, views, limitations, covered = [], [], [], []
-    try:
-        for (frame, picture, layers, _), faces in zip(composed, find_faces([c[3] for c in composed], python, timeout)):
+    def check_faces(composed):
+        if limitations:
+            return
+        try:
+            detected = find_faces([c[3] for c in composed], python, timeout)
+        except FrameCutError as error:
+            if error.code != 'missing_capability':
+                raise
+            limitations.append(f'Whether writing covers a face was not checked. {error}')
+            return
+        for (frame, picture, layers, _), faces in zip(composed, detected):
             for name, alpha in layers.items():
-                covered += [(frame, name, *place, picture) for place in on_faces(alpha, faces)]
-    except FrameCutError as error:
-        if error.code != 'missing_capability':
-            raise
-        limitations.append(f'Whether writing covers a face was not checked. {error}')
+                for box, share in on_faces(alpha, faces):
+                    covered.append((frame, name, box, share, sample(picture, box)))
+
+    # Pillow stores RGB in four bytes per pixel. Limit the submitted work too, since pool.map can queue all results.
+    transparent = [(event_start(e, seq), e['duration']) for e in seq.get('overlays', []) if e.get('alpha') == 'straight']
+    masks = int(ass_events(plan['ass'])) + max(sum(start <= f < start + duration for start, duration in transparent) for f in frames)
+    batch = max(1, PICTURE_BYTES // (d['width'] * d['height'] * (8 + masks)))
+    with ThreadPoolExecutor(min(3, batch)) as pool:
+        for start in range(0, len(frames), batch):
+            composed = []
+            for found, count, parts in pool.map(one, frames[start:start + batch]):
+                seen.extend(found)
+                cells += count
+                composed.append(parts)
+            check_faces(composed)
+            del parts, composed
+    findings, views = [], []
     for frame, name, piece, view in seen:
         box = [round(v / s, 3) for v, s in zip(piece['box'], (d['width'], d['height']) * 2)]
         same = next((f for f in findings if f['layer'] == name and near(f['box'], box)), None)
@@ -197,7 +219,7 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
             continue
         findings.append({'layer': name, 'at_seconds': [at], 'box': box, 'contrast': piece['contrast'], 'share_lost': piece['lost']})
         views.append((at, name, piece, view))
-    for frame, name, box, share, picture in covered:
+    for frame, name, box, share, crop in covered:
         at = round(float(frame / fps), 2)
         same = next((f for f in findings if f.get('covers') and f['layer'] == name), None)
         if same:
@@ -207,7 +229,7 @@ def check_legibility(project, root, deliverable, sheet=None, timeout=600, python
             same['share_covered'] = share
         else:
             findings.append({'layer': name, 'at_seconds': [at], 'covers': 'a face', 'share_covered': share, 'box': [round(v / s, 3) for v, s in zip(box, (d['width'], d['height']) * 2)]})
-        view = (at, name, {'covers': 'a face'}, picture.crop(around(box, picture.size)))
+        view = (at, name, {'covers': 'a face'}, crop)
         if same:
             views[findings.index(same)] = view
         else:
