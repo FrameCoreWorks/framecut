@@ -35,17 +35,22 @@ def audio_window(start, length, rate):
 SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the place of every sample; the rest is decoded from its start
 
 
-def audio_input(root, asset, relative, length, rate):
+def audio_input(root, asset, relative, length, rate, *, seek_pcm_only=False):
     """Open the chosen stream on the picture clock, identically for mixing and listening to an excerpt."""
     from fc_voice import sound_of
     from fc_picture import SEEK_AFTER, SEEK_LEAD
     sound, stream, onto_clock = sound_of(root, asset)
     _, origin = source_clock(asset)
     start_seconds = origin + relative
-    late = float(next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"]).get("start_time") or 0)
+    track = next((s for s in asset["probe"].get("streams", []) if s["index"] == asset["probe"]["audio_index"]), {})
+    late = float(track.get("start_time") or 0)
     seek = float(relative) - SEEK_LEAD - max(0.0, late - float(origin))
     # As for pictures: decode from shortly before the sound, not from the start of a long recording for every cut.
-    early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and sound.suffix.lower() in SOUND_SEEKABLE else []
+    seekable = bool(track) and sound.suffix.lower() in SOUND_SEEKABLE
+    if seek_pcm_only:
+        # Seeking changes some decoded AAC samples. A replacement voice has no codec in the original probe.
+        seekable = sound.suffix.lower() == ".wav" and not asset.get("voice") and str(track.get("codec_name")).startswith("pcm_")
+    early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and seekable else []
     opened = ["-copyts", *early, "-protocol_whitelist", "file,pipe", "-i", str(sound)]
     return opened, stream, [*onto_clock, *audio_window(start_seconds, length, rate)]
 
@@ -115,21 +120,18 @@ def _retime(reader, writer, event, fps, samples, source_frames):
 
 
 def varispeed(root, asset, event, fps, cache):
-    from fc_voice import sound_of
     from fc_media import ffmpeg
     settings = {'source': asset['sha256'], 'probe': asset['probe'], **({'voice': asset['voice']['sha256']} if asset.get('voice') else {}), 'event': {k:event[k] for k in ('source_in','source_remainder','duration','speed_curve') if k in event}, 'fps':str(fps), 'audio_policy':'continuous-varispeed-pitch-follows-speed'}
     def build(out):
         relative, length = span_seconds(asset,event,fps)
-        _,origin = source_clock(asset)
-        start = relative+origin
         samples = round_boundary(Fraction(event['duration'])/fps*48000)
         source = out.with_name('source.pcm')
         n_source = math.ceil(length*48000)+2
-        sound, stream, onto_clock = sound_of(root, asset)
-        filters = [*onto_clock, *audio_window(start, length, 48000), 'aformat=channel_layouts=stereo']
+        opened, stream, filters = audio_input(root, asset, relative, length, 48000, seek_pcm_only=True)
+        filters.append('aformat=channel_layouts=stereo')
         filters += [f'apad=whole_len={n_source}',f'atrim=end_sample={n_source}']
-        ffmpeg(['-copyts','-protocol_whitelist','file,pipe','-i',str(sound),
-                '-map',f'0:{stream}','-af',','.join(filters),'-c:a','pcm_s32le','-f','s32le',str(source)],cache.timeout)
+        ffmpeg([*opened, '-map', f'0:{stream}', '-af', ','.join(filters),
+                '-c:a', 'pcm_s32le', '-f', 's32le', str(source)], cache.timeout)
         with source.open('rb') as reader, wave.open(str(out),'wb') as writer:
             writer.setnchannels(2)
             writer.setsampwidth(4)

@@ -421,6 +421,32 @@ class Media(unittest.TestCase):
         self.assertLess(luma,5)
         self.assertLess(colour,6)
 
+    def test_a_late_ramp_seeks_only_in_known_pcm_and_preserves_every_sample(self):
+        from unittest.mock import patch
+        from fc_audio import audio_input, varispeed
+        from fc_render import Cache
+        ffmpeg(['-f', 'lavfi', '-i', 'anoisesrc=sample_rate=44100:seed=44:duration=12',
+                '-c:a', 'pcm_s16le', str(self.root/'live.wav')])
+        asset = ingest(self.root, 'live.wav', 'live')
+        event = {'id': 'tail', 'source_in': 373831, 'duration': 60,
+                 'speed_curve': [{'frame': 0, 'speed': {'num': 1, 'den': 2}},
+                                 {'frame': 60, 'speed': {'num': 2, 'den': 1}}]}
+
+        def hear(name):
+            cache = Cache(self.root, name, {}, 60)
+            with patch('fc_media.ffmpeg', wraps=ffmpeg) as read:
+                path = varispeed(self.root, asset, event, Fraction(30000, 1001), cache)
+            return file_hash(path), '-ss' in read.call_args.args[0]
+
+        with patch('fc_picture.SEEK_AFTER', 100):
+            reference, sought = hear('whole')
+        self.assertFalse(sought)
+        self.assertEqual(hear('excerpt'), (reference, True))
+        for other in (self.p['assets']['a'], {**asset, 'voice': {'path': 'live.wav'}},
+                      {**asset, 'probe': {**asset['probe'], 'streams': []}}):
+            opened, _, _ = audio_input(self.root, other, 8, 1, 48000, seek_pcm_only=True)
+            self.assertNotIn('-ss', opened)
+
     @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_speed_ramp_renders_audio_and_maps_captions(self):
         c=self.p['sequences'][0]['clips'][0]
