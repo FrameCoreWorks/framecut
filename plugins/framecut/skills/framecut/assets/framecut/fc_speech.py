@@ -178,12 +178,40 @@ def _compare_takes(takes, sentences, fillers, repeats):
     return takes
 
 
+def _untimed(words):
+    """Gaps in transcript order. The two surrounding sound edges are evidence, not assigned word times."""
+    after, missing = 0, []
+    for word in words:
+        if word.get("start") is None or word.get("end") is None:
+            missing.append(word["text"])
+            continue
+        if missing:
+            yield {"after": after, "before": word["start"], "words": missing}
+            missing = []
+        after = word["end"]
+    if missing:
+        yield {"after": after, "before": None, "words": missing}
+
+
+def _touches(gap, start, end):
+    left, right = gap["after"], gap["before"]
+    if right is None:
+        return left < end
+    return min(left, right) < end and max(left, right) >= start
+
+
+def _gap_note(gap):
+    return f'No word timing for “{" ".join(gap["words"])}” after {_clock(gap["after"])} in the source. Check the sound and alignment.'
+
+
 def read_speech(analysis):
     language = _language(analysis)
     units, has_words = _units(analysis)
     require(units, "No timed speech for this asset: transcribe it or import a transcript first", "needs_transcript")
     sentences = _sentences(units, language)
     warnings = []
+    untimed = list(_untimed(analysis.get("words", [])))
+    warnings.extend(_gap_note(gap) for gap in untimed)
     if not has_words:
         warnings.append("No word times: lines follow the transcript's segments, and fillers and repeats cannot be placed. Use transcribe --word-times or align-words")
     if language not in MEANING:
@@ -207,7 +235,8 @@ def read_speech(analysis):
     whole = " " + " ".join(_bare(t).casefold() for s in sentences for t in s["text"].split()) + " "
     habits = {h: n for h in HABITS.get(language, ()) if (n := len(re.findall(rf"(?<= ){re.escape(h)}(?= )", whole))) >= 3}
     spoken = sum(s["end"] - s["start"] for s in sentences)
-    return {"language": language, "word_times": has_words, "texts": {u["id"]: u["text"].strip() for u in units}, "sentences": sentences, "takes": _compare_takes(_takes(sentences, language), sentences, fillers, repeats), "fillers": fillers,
+    return {"language": language, "word_times": has_words, **({"untimed": untimed} if untimed else {}),
+            "texts": {u["id"]: u["text"].strip() for u in units}, "sentences": sentences, "takes": _compare_takes(_takes(sentences, language), sentences, fillers, repeats), "fillers": fillers,
             "repeats": repeats, "habits": habits, "words_per_minute": round(tokens / spoken * 60) if spoken > 0 else None, "warnings": warnings,
             "review": "Text and times only. Listen before choosing a take: the last one is not always the best, and similar lines can be a deliberate list."}
 
@@ -356,6 +385,8 @@ def expand_lines(analysis, lines, drop=(), tighten=None, duration=None):
         for edge, room, word in (("before", units[a]["start"] - before if a else CLEAN_GAP, a), ("after", after - units[b]["end"] if b + 1 < len(units) else CLEAN_GAP, b)):
             if room < CLEAN_GAP - 1e-6:
                 warnings.append(f"{lines}: no pause {edge} \"{units[word]['text'].strip()}\"; the cut sits right at the word, listen to it")
+    warnings.extend(f"{lines}: {_gap_note(gap)}" for gap in reading.get("untimed", [])
+                    if any(_touches(gap, cut["in"], cut["out"]) for cut in cuts))
     return cuts, warnings
 
 
@@ -390,7 +421,8 @@ def check_speech(project, sequence_id):
         reading = read_speech(project["analyses"][asset])
         if reading["word_times"]:
             units, _ = _units(project["analyses"][asset])
-            readings[asset] = {"language": reading["language"], "sentences": reading["sentences"], "units": {u["id"]: u for u in units},
+            readings[asset] = {"language": reading["language"], "sentences": reading["sentences"], "untimed": reading.get("untimed", []),
+                               "units": {u["id"]: u for u in units},
                                "position": {u["id"]: i for i, u in enumerate(units)},
                                "of": {w: i for i, s in enumerate(reading["sentences"]) for w in s["words"]},
                                "spare": {f["word"] for f in reading["fillers"]} | {r["words"][0] for r in reading["repeats"]},
@@ -407,6 +439,9 @@ def check_speech(project, sequence_id):
         r = readings.get(span["asset"])
         if r is None:
             continue
+        for gap in r["untimed"]:
+            if _touches(gap, span["from"], span["to"]):
+                report("unknown_timing", span, gap["words"], _gap_note(gap))
         ids = []
         for word_id, u in r["units"].items():
             middle = (u["start"] + u["end"]) / 2

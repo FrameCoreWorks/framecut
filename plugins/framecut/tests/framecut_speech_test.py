@@ -219,6 +219,15 @@ class Checking(unittest.TestCase):
         words = talk("We opened in May.", 0.5, "It was cold.", 0.5, "People came anyway.")
         self.assertEqual(self.codes(words, [(0, 3), (7, 9)]), [])
 
+    def test_an_unplaced_word_is_flagged_only_near_the_selected_line(self):
+        words = talk("Stay here.", 1.0, "My sister was there.")
+        words[3].update(start=None, end=None)
+        reading = read_speech(analysis(words))
+        self.assertIn('sister', sheet(reading))
+        self.assertIn(('unknown_timing', ['sister']), self.codes(words, [(2, 5)]))
+        self.assertEqual(self.codes(words, [(0, 1)]), [])
+        self.assertIsNone(words[3]['start'])
+
     def test_a_dropped_negation_is_found(self):
         words = talk("We did not lie to anyone.")
         found = self.codes(words, [(0, 1), (3, 5)])
@@ -303,6 +312,12 @@ class ByLines(unittest.TestCase):
 
     def cuts(self, plan):
         return [(s["id"], round(s["actual_in"], 2), round(s["actual_out"], 2)) for s in plan["shots"]]
+
+    def test_assembly_calls_out_missing_times_in_the_chosen_passage(self):
+        words = talk("Stay here.", 1.0, "My sister was there.")
+        words[3].update(start=None, end=None)
+        self.assertIn('sister', str(self.plan(words, {'lines': 's002'})['warnings']))
+        self.assertNotIn('sister', str(self.plan(words, {'lines': 's001'})['warnings']))
 
     def setUp(self):
         # s001 0.0-1.35, s002 2.4-3.05 pause 1.05 4.1-4.75, s003 5.8-6.45
