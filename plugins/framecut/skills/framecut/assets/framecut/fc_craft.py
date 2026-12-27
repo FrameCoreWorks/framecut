@@ -8,10 +8,11 @@ from __future__ import annotations
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from statistics import median
 
-from fc_core import FrameCutError, confined, event_start, pace, ratio, require, span_seconds
-from fc_time import covers_picture, visible_clips
+from fc_core import FrameCutError, confined, event_start, file_hash, pace, ratio, read_json, require, span_seconds
+from fc_time import covers_picture, timeline_offset, visible_clips
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
 # Seconds without a change of picture, text or camera, and seconds before the first change. Working limits, not norms.
@@ -344,13 +345,67 @@ def draw_joins(pairs, output):
     return made
 
 
-def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=None):
+def picture_damage(project, seq, root, folder):
+    """Map the decoder's source intervals to the frames still exposed in this edit."""
+    require(confined(root, folder).is_dir(), 'Use the folder from analyze --asset all for --analysis')
+    fps, findings, checked, limits = ratio(seq['fps']), [], {}, set()
+    for clip in visible_clips(project, seq, include_insets=True):
+        name = clip['asset']
+        asset = project['assets'][name]
+        if asset['kind'] != 'video':
+            continue
+        if name not in checked:
+            path = confined(root, f'{folder}/{name}/analysis.json')
+            proof = confined(root, f'{folder}/{name}/.reuse.json')
+            data = read_json(path) if path.is_file() else {}
+            if proof.is_file() and path.is_file():
+                saved = read_json(proof)
+                files = saved.get('files') if isinstance(saved, dict) else None
+                if not isinstance(files, dict) or files.get('analysis.json') != file_hash(path):
+                    data = {}
+            if not isinstance(data, dict) or data.get('source_hash') != asset['sha256'] or 'picture_errors' not in data:
+                limits.add(f'{name}: no matching decoder report. Run analyze --asset all into a fresh folder.')
+                checked[name] = None
+            else:
+                checked[name] = data['analyzed_seconds'], data['picture_errors']
+        if checked[name] is None:
+            continue
+        inspected, windows = checked[name]
+        source, length = span_seconds(asset, clip, fps)
+        if float(source + length) > inspected + .001 or float(source) >= inspected:
+            limits.add(f'{name}: picture errors were only checked up to {inspected:g} s. Extend --max-seconds.')
+        for window in windows:
+            low, high = (Fraction(str(window[k])) for k in ('start', 'end'))
+            if clip.get('freeze'):
+                if not low <= source < high:
+                    continue
+                a, b = 0, clip['duration']
+            else:
+                if high <= source or low >= source + length:
+                    continue
+                # A speed curve's inverse is bisected. Discard sub-nanoframe error at an exact boundary.
+                a = math.floor(round(timeline_offset(clip, max(0, low - source), fps), 9))
+                b = math.ceil(round(timeline_offset(clip, min(length, high - source), fps), 9))
+            a, b = clip['start'] + a, clip['start'] + b
+            at, end = round(float(a / fps), 3), round(float(b / fps), 3)
+            findings.append({'code': 'picture_decode_error', 'clips': [clip['id']], 'asset': name, 'at_seconds': at,
+                             'timeline_frames': [a, b], 'source_seconds': [window['start'], window['end']], 'until': window['until'],
+                             'message': f"{clip['id']} may show damaged pictures at {at:g}–{end:g} s of this edit "
+                                        f"({name} source {window['start']:g}–{window['end']:g} s). Inspect both edges, cover with a cutaway if needed and check the sound."})
+    return findings, sorted(limits)
+
+
+def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=None, analysis=None):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     kind = kind or ("short" if seq["duration"] / ratio(seq["fps"]) <= SHORT_FILM else "long")
     require(kind in LIMITS, "The format is short or long")
     result, shots = measure(project, seq, kind, quiet_clips(project, root, seq) if root is not None else ())
     result["joins"], sheets, limitations = [], [], []
+    if analysis is not None:
+        damage, limits = picture_damage(project, seq, root, analysis)
+        result["findings"].extend(damage)
+        limitations.extend(limits)
     if root is not None and len(shots) > 1:
         if len(shots) > MAX_JOINS:
             limitations.append(f"Pictures were compared for the first {MAX_JOINS} shots of {len(shots)}.")

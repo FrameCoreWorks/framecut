@@ -135,11 +135,14 @@ def covers_picture(event):
     return event.get('alpha') != 'straight' and event.get('rect') == [0, 0, 1, 1]
 
 
-def visible_clips(project, seq):
+def visible_clips(project, seq, include_insets=False):
     """Visible stretches in timeline order for review. A full insert hides the sources below it, never their sound."""
     spans = [(c['start'], c['start'] + c['duration'], c) for c in seq['clips']]
     for layer in seq.get('overlays', []):
         if not covers_picture(layer):
+            if include_insets:
+                start = event_start(layer, seq)
+                spans.append((start, start + layer['duration'], {**layer, 'start': start}))
             continue
         start = event_start(layer, seq)
         end = start + layer['duration']

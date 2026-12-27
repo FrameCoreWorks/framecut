@@ -488,6 +488,7 @@ python3 framecut.py beats job/project.json --asset music --fps 25 --accents --cl
 
 | Finding | Measured as |
 | --- | --- |
+| `picture_decode_error` | With `--analysis analysis/all` from `analyze --asset all`, a decoder warning intersects a visible shot, inset or freeze. Review `timeline_frames` from the first frame through the frame before the second number. A full opaque insert can hide the picture, leaving the soundtrack to check separately. See `limitations` for partial or missing scans. |
 | `slow_opening` | no new shot, text or overlay in the first 3 s (short) or 10 s (long) |
 | `long_hold` | more than 4 s (short) or 12 s (long) with nothing new and no keyed move; twice that while someone talks (needs a transcript with word times) |
 | `repeated_footage` | the same source seconds shown twice, more than 1 s |

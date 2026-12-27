@@ -41,6 +41,61 @@ GOOD = [{"source_in": n * 500, "duration": d} for n, d in enumerate((40, 65, 30,
 MUSIC = {"audio": [{"id": "m", "asset": "song", "start": 0, "duration": 385, "bus": "music"}]}
 
 
+class Damage(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.file = self.root/'observe/cam/analysis.json'
+        self.file.parent.mkdir(parents=True)
+        self.log = {'source_hash': 'a'*64, 'analyzed_seconds': 10,
+                    'picture_errors': [{'start': 1.5, 'end': 2, 'until': 'keyframe'}]}
+        self.p = project({'duration': 75, 'source_in': 25})
+        self.seq = self.p['sequences'][0]
+        self.p['assets']['spare']['kind'] = 'image'
+
+    def review(self):
+        from fc_craft import picture_damage
+        self.file.write_text(json.dumps(self.log))
+        return picture_damage(self.p, self.seq, self.root, 'observe')
+
+    def test_a_trim_and_nonuniform_speed_move_the_error_into_film_time(self):
+        self.seq['clips'][0]['start'] = 25
+        self.seq['duration'] = 100
+        issue, = self.review()[0]
+        self.assertEqual((issue['timeline_frames'], issue['source_seconds']), ([37, 50], [1.5, 2]))
+        self.seq['clips'][0].update(start=0, duration=100, source_in=0,
+                                   speed_curve=[{'frame': 0, 'speed': {'num': 1, 'den': 2}}, {'frame': 100, 'speed': {'num': 3, 'den': 2}}])
+        issue, = self.review()[0]
+        self.assertEqual(issue['timeline_frames'], [50, 62])
+
+    def test_a_cover_hides_only_the_frames_it_replaces(self):
+        cover = {'asset': 'spare', 'id': 'away', 'rect': [0, 0, 1, 1], 'duration': 5, 'start': 15}
+        self.seq['overlays'] = [cover]
+        self.assertEqual([f['timeline_frames'] for f in self.review()[0]], [[12, 15], [20, 25]])
+        cover.update(start=12, duration=13)
+        self.assertEqual(self.review(), ([], []))
+        cover.update(alpha='straight')
+        self.assertEqual(self.review()[0][0]['timeline_frames'], [12, 25])
+
+    def test_a_freeze_can_hold_one_broken_picture_for_the_whole_shot(self):
+        clip = self.seq['clips'][0]
+        clip.update(source_in=40, freeze=True)
+        self.assertEqual(self.review()[0][0]['timeline_frames'], [0, 75])
+        clip['source_in'] = 50
+        self.assertEqual(self.review(), ([], []))
+
+    def test_incomplete_or_changed_source_reports_are_disclosed(self):
+        self.log['analyzed_seconds'] = 2.0
+        self.assertIn('--max-seconds', self.review()[1][0])
+        self.log['source_hash'] = 'b'*64
+        self.assertEqual(self.review()[0], [])
+        self.assertIn('no matching', self.review()[1][0])
+        self.log['source_hash'] = 'a'*64
+        (self.file.parent/'.reuse.json').write_text(json.dumps({'files': {'analysis.json': '0'*64}}))
+        self.assertIn('no matching', self.review()[1][0])
+
+
 class Numbers(unittest.TestCase):
     def test_a_cutaway_changes_two_pictures_and_keeps_the_live_voice(self):
         c = {'id': 'detail', 'asset': 'spare', 'source_in': 0, 'start': 25, 'duration': 40, 'rect': [0, 0, 1, 1]}
