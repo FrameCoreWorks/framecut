@@ -318,9 +318,21 @@ def fit_to_sound(words, silences, duration):
     """(words, dropped): recogniser word times moved onto the sound.
 
     A recogniser hands out time without gaps, so a word before a pause seems to last through it and the pause disappears.
-    Each measured silence pushes the words that reach into it back to the side where most of them lies; text and order stay."""
+    Keep words on the side where most of their time lies. For words timed almost entirely in a pause,
+    prefer a single sentence boundary there. Text and order stay."""
     ordered = [dict(w, end=min(w["end"], duration)) for w in words if w["start"] < duration - 0.02]
-    kept = [w for w in ordered if w["end"] > w["start"]]
+    kept, boundaries = [], set()
+    for i, word in enumerate(ordered):
+        if word["end"] > word["start"]:
+            # A zero-duration token can still carry the full stop. Leave its time unknown.
+            if kept and _ends(ordered[i - 1]["text"], word["text"]):
+                boundaries.add(len(kept))
+            kept.append(word)
+
+    def margin(w):
+        # Allow a little imprecision at the edge, at most a third of the estimated word.
+        return min(CLEAN_GAP, (w["end"] - w["start"]) / 3)
+
     first = 0
     for silence in sorted(silences, key=lambda s: s["start"]):
         a, b = silence["start"], silence["end"]
@@ -333,6 +345,11 @@ def fit_to_sound(words, silences, duration):
         split = first
         while split < last and a > 0.05 and (b >= duration - 0.05 or (kept[split]["start"] + kept[split]["end"]) / 2 < middle):
             split += 1
+        if first < last and a > .05 and b < duration - .05:
+            breaks = [i for i in range(max(1, first), min(len(kept), last + 1))
+                      if i in boundaries and kept[i - 1]["end"] <= b + margin(kept[i - 1]) and kept[i]["start"] >= a - margin(kept[i])]
+            if len(breaks) == 1:
+                split = breaks[0]
         left, right = kept[first:split], kept[split:last]
         if left:
             _spread(left, max(0.0, min(left[0]["start"], a - sum(min(SHORT_WORD, w["end"] - w["start"]) for w in left))), a)

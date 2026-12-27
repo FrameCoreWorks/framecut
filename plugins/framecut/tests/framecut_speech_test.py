@@ -193,6 +193,43 @@ class Fitting(unittest.TestCase):
     def test_a_word_that_begins_inside_a_pause_starts_where_the_pause_ends(self):
         self.assertEqual(self.edges(rough(("home.", 1.0, 1.4), ("Then", 1.4, 2.9)), [{"start": 1.4, "end": 2.5}]), [("home.", 1.0, 1.4), ("Then", 2.5, 2.9)])
 
+    def test_a_new_answer_timed_wholly_in_the_pause_does_not_steal_the_previous_word(self):
+        words = rough(("have", 6.57, 6.68), ("it.", 6.68, 7.), ("Look", 7., 7.49),
+                      ("at", 7.49, 7.55), ("the", 7.55, 7.82), ("dates.", 7.82, 8.29))
+        result = self.edges(words, [{"start": 6.88, "end": 7.82}])
+        self.assertEqual(result[1], ("it.", 6.68, 6.88))
+        self.assertEqual(result[2][:2], ("Look", 7.82))
+        self.assertTrue(all(a[2] <= b[1] for a, b in zip(result, result[1:])))
+
+    def test_a_last_word_timed_in_a_pause_can_belong_to_the_earlier_speaker(self):
+        words = rough(("I", .6, 1), ("stayed.", 1.7, 1.9), ("Why?", 1.9, 2.4))
+        result = self.edges(words, [{"start": 1, "end": 2}])
+        self.assertEqual(result[1][2], 1)
+        self.assertEqual(result[2][1], 2)
+
+    def test_a_question_does_not_take_over_a_one_word_answer_between_pauses(self):
+        words = rough(("you", 11.2, 11.54), ("told", 11.54, 12.01), ("her?", 12.01, 12.76),
+                      ("No.", 12.76, 15), ("Not", 15, 15.48))
+        result = self.edges(words, [{"start": 11.22, "end": 12.72}, {"start": 13., "end": 14.82}], 16)
+        self.assertEqual(result[2][2], 11.22)
+        self.assertEqual(result[3], ("No.", 12.76, 13.))
+        self.assertGreaterEqual(result[4][1], 14.82)
+
+    def test_an_untimed_last_word_still_marks_the_change_of_sentence(self):
+        raw = rough(("open", 5.32, 6), ("it.", 6, 6), ("Who", 6, 6.48), ("sent", 6.48, 6.73), ("it?", 6.73, 8))
+        fitted, lost = fit_to_sound(raw, [{"start": 5.84, "end": 7.16}], 9)
+        self.assertEqual((fitted[1]["start"], fitted[1]["end"], lost), (None, None, 0))
+        self.assertEqual(fitted[2]["start"], 7.16)
+
+    def test_a_pause_with_no_clear_sentence_break_keeps_the_time_evidence(self):
+        pause = [{"start": 1, "end": 2}]
+        for first, second in (("ask", "me"), ("Dr.", "Lee"), ("Who?", "Lee.")):
+            words = rough((first, .6, 1), (second, 1, 1.2), ("Now", 1.9, 2.3))
+            self.assertEqual(self.edges(words, pause)[1][2], 1)
+        # Even a full stop cannot pull a word that reached actual sound over to the other side.
+        words = rough(("Wait.", .5, .8), ("This", .8, 1.2), ("one.", 1.8, 2.1))
+        self.assertEqual(self.edges(words, pause)[1][2], 1)
+
     def test_a_short_word_pushed_out_of_a_pause_keeps_an_audible_length(self):
         out = self.edges(rough(("the", 0.5, 1.0), ("plan.", 1.2, 2.0), ("So", 2.0, 2.4)), [{"start": 1.0, "end": 1.99}])
         self.assertGreaterEqual(round(out[1][2] - out[1][1], 2), 0.1)
