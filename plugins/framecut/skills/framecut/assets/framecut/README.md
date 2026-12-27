@@ -4,7 +4,7 @@ One project, source clocks, edit decisions, captions, motion placements, mix and
 
 ## Workflow
 
-The project file's parent is the allowed root. Place/copy authorized source media there without changing originals. Filenames may contain spaces/Unicode. Paths stored in the project are relative; traversal, symlinks, source replacement and output overwrite are rejected. Give each source, clip, sequence and deliverable a stable ID. Scripts never download models or install tools.
+Run these examples from the folder containing `framecut.py`. Read `--spec`, `--ops` and `--transcript` from the shell directory. Read `--batch`, `--notes`, `--analysis` and `--silences` and write outputs relative to the project file’s parent. Place/copy authorized source media there without changing originals. Filenames may contain spaces/Unicode. Paths stored in the project are relative; traversal, symlinks, source replacement and output overwrite are rejected. Give each source, clip, sequence and deliverable a stable ID. Scripts never download models or install tools.
 
 ```bash
 python3 framecut.py capabilities

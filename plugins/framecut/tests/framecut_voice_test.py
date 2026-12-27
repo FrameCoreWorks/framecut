@@ -85,6 +85,33 @@ class VoiceTest(unittest.TestCase):
         from fc_voice import clean_voice
         return clean_voice(project, 'cam', self.root, self.root / 'media/cam-voice.wav', **{'strength': 0, **settings})
 
+    def test_follow_the_skill_from_ingest_to_a_voice_sample(self):
+        import shlex
+        skill = RUNTIME.parents[1]
+        commands = (skill / 'SKILL.md').read_text(encoding='utf-8').split('`')
+        commands += (skill / 'references/run-the-edit.md').read_text(encoding='utf-8').split('`')
+
+        def run(name, revision=None):
+            argv = next(shlex.split(s) for s in commands if s.startswith(f'python3 assets/framecut/framecut.py {name} '))
+            if revision is not None:
+                argv[argv.index('N')] = str(revision)
+            done = subprocess.run([sys.executable, str(skill / argv[1]), *argv[2:]], cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return json.loads(done.stdout)
+
+        run('init')
+        job = self.root / 'job'
+        save(job / 'pair.wav', lines(.15, .024, .15, .024, gap=.06))
+        (job / 'inputs.json').write_text(json.dumps([{'asset': 'camera', 'media': 'pair.wav'}]))
+        run('ingest', run('validate')['revision'])
+        self.assertEqual(run('analyze'), run('analyze'))
+        sample = run('clean-voice')
+        self.assertTrue((job / 'checks/compare.wav').is_file())
+        self.assertEqual(len(sample['level_changes_seconds']), 3)
+        self.assertNotIn('voice', json.loads((job / 'project.json').read_text())['assets']['camera'])
+        run('apply', run('validate')['revision'])
+        self.assertEqual(json.loads((job / 'project.json').read_text())['assets']['camera']['voice'], sample['voice'])
+
     def test_a_quiet_line_comes_up_and_a_loud_one_down(self):
         source = lines(.03, .12, .12, .3)
         save(self.root / 'a.wav', source)
