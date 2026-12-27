@@ -306,6 +306,37 @@ class Checking(unittest.TestCase):
             w.update(start=None, end=None)
         self.assertIn("[untimed: Only] three here [untimed: today.]", sheet(read_speech(analysis(words))))
 
+    def test_a_missing_time_must_not_make_opposing_takes_equivalent(self):
+        words = talk("We did not agree to the plan.", .5, "We did agree to the plan.")
+        words[2].update(start=None, end=None)
+        reading = read_speech(analysis(words))
+        line, take = reading["sentences"][0], reading["takes"][0]
+        self.assertEqual(line["text"], "We did not agree to the plan.")
+        self.assertTrue(line["has_untimed"])
+        self.assertIn("not", line["keep"])
+        self.assertNotIn(words[2]["id"], line["words"])
+        self.assertTrue(take["meaning_differs"])
+        self.assertIsNone(take["hear_first"])
+        self.assertIsNone(take["compare"][0]["words_per_minute"])
+        self.assertNotIn("hear this one first", sheet(reading))
+        review = check_speech(project(words, [(0, 6)]), "main")
+        self.assertIn("We did [untimed: not] agree", review["heard"][0]["text"])
+        self.assertIn(("unknown_timing", ["not"]), self.codes(words, [(0, 6)]))
+        self.assertIsNone(words[2]["start"])
+
+    def test_no_repeat_or_clean_filler_cut_through_missing_words(self):
+        words = talk("We", .2, "know we", .2, "um", .2, "cannot stay.")
+        for i in (1, 4):
+            words[i].update(start=None, end=None)
+        r = read_speech(analysis(words))
+        self.assertEqual(r["repeats"], [])
+        self.assertFalse(r["fillers"][0]["clean_cut"])
+
+    def test_a_cut_exactly_at_the_last_timed_edge_still_flags_an_unplaced_ending(self):
+        words = talk("Only last week.", step=.32, gap=.08)
+        words[-1].update(start=None, end=None)
+        self.assertIn(("unknown_timing", ["week."]), self.codes(words, [(0, 1)]))
+
     def test_a_dropped_negation_is_found(self):
         words = talk("We did not lie to anyone.")
         found = self.codes(words, [(0, 1), (3, 5)])
@@ -455,6 +486,29 @@ class ByLines(unittest.TestCase):
         plan = self.plan(words, {"lines": "s001-s002", "tighten": .5})
         self.assertEqual([s['text'] for s in plan['shots']], ['My [untimed: sister] was there.', 'We left.'])
         self.assertIn('sister', str(plan['warnings']))
+
+    def test_untimed_endings_separate_the_answer_and_the_next_question(self):
+        words = talk("Only a map of the lake.", .9, "I was afraid to open it.", 1.1, "Who sent the letter?")
+        for i in (5, 11):
+            words[i].update(start=None, end=None)
+        lines = read_speech(analysis(words))["sentences"]
+        self.assertEqual([s["text"] for s in lines], ["Only a map of the lake.", "I was afraid to open it.", "Who sent the letter?"])
+        self.assertIsNone(lines[1]["pause_before"])
+        self.assertEqual(lines[0]["end"], words[4]["end"])
+        answer = self.plan(words, {"lines": "s001"})
+        self.assertEqual(answer["shots"][0]["text"], "Only a map of the [untimed: lake.]")
+        self.assertIn("lake.", str(answer["warnings"]))
+        together = self.plan(words, {"lines": "s001-s003", "tighten": .5})
+        self.assertEqual(len(together["shots"]), 1)
+        self.assertEqual(together["shots"][0]["text"].count("[untimed:"), 2)
+
+    def test_unknown_words_on_either_side_of_a_full_stop_stay_on_their_own_lines(self):
+        words = talk("We chose five. Only Dr. Lee disagreed.")
+        for i in (2, 3, 4):
+            words[i].update(start=None, end=None)
+        reading = read_speech(analysis(words))
+        self.assertEqual([s["text"] for s in reading["sentences"]], ["We chose five.", "Only Dr. Lee disagreed."])
+        self.assertEqual(self.plan(words, {"lines": "s002"})["shots"][0]["text"], "[untimed: Only Dr.] Lee disagreed.")
 
     def test_a_dropped_filler_is_cut_out(self):
         words = talk("We", 0.2, "um", 0.2, "opened in May.")
