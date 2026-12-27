@@ -343,6 +343,29 @@ class Backtime(unittest.TestCase):
 class DenseFrames(unittest.TestCase):
     """Dense QA frames (owner OK 2026-12-03): a 0.5 s grid plus every frame within 0.5 s of each join."""
 
+    def test_frames_surround_visible_insert_edges_and_ignore_a_hidden_join(self):
+        seq = {'fps': {'num': 25, 'den': 1}, 'duration': 300, 'clips': [
+            {'id': 'one', 'start': 0, 'duration': 150}, {'id': 'two', 'start': 150, 'duration': 150}],
+            'overlays': [
+                {'id': 'cover', 'anchor': {'clip': 'one', 'offset': 114}, 'duration': 73, 'rect': [0, 0, 1, 1]},
+                {'id': 'detail', 'start': 132, 'duration': 1, 'rect': [0, 0, 1, 1]},
+                {'id': 'inset', 'start': 240, 'duration': 20, 'rect': [0, 0, .5, .5]},
+                {'id': 'title', 'start': 35, 'duration': 30, 'rect': [0, 0, 1, 1], 'alpha': 'straight'}]}
+        plan = frame_plan(seq)
+        cuts = [(m['frame'], m['clip']) for w in plan['windows'] for m in w['marks'] if m['kind'] == 'cut']
+        self.assertEqual(cuts, [(114, 'cover'), (132, 'detail'), (133, 'cover'), (187, 'two')])
+        for at, _ in cuts:
+            self.assertTrue(set(range(at - 12, at + 13)) <= set(plan['frames']))
+            self.assertIn(at, frame_plan(seq, step=8)['frames'])
+
+    def test_a_transition_cut_short_by_an_insert_ends_at_its_last_visible_frame(self):
+        seq = {'fps': {'num': 25, 'den': 1}, 'duration': 200, 'clips': [
+            {'id': 'one', 'start': 0, 'duration': 110}, {'id': 'two', 'start': 90, 'duration': 110, 'transition': 20}],
+            'overlays': [{'id': 'cover', 'start': 98, 'duration': 20, 'rect': [0, 0, 1, 1]}]}
+        marks = [m for w in frame_plan(seq)['windows'] for m in w['marks']]
+        self.assertEqual([(m['kind'], m['frame'], m['last']) for m in marks[1:-1]],
+                         [('transition', 90, 97), ('cut', 98, 98), ('cut', 118, 118)])
+
     def test_plan_covers_grid_and_every_frame_around_joins(self):
         seq = {'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 150, 'clips': [
             {'id': 'a', 'start': 0, 'duration': 60}, {'id': 'b', 'start': 60, 'duration': 45},

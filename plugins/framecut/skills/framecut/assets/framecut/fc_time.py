@@ -135,8 +135,8 @@ def covers_picture(event):
     return event.get('alpha') != 'straight' and event.get('rect') == [0, 0, 1, 1]
 
 
-def visible_clips(project, seq, include_insets=False):
-    """Visible stretches in timeline order for review. A full insert hides the sources below it, never their sound."""
+def visible_spans(seq, include_insets=False):
+    """Start, exclusive end and original picture event in play order, including returns from an insert."""
     spans = [(c['start'], c['start'] + c['duration'], c) for c in seq['clips']]
     for layer in seq.get('overlays', []):
         if not covers_picture(layer):
@@ -157,9 +157,14 @@ def visible_clips(project, seq, include_insets=False):
                 kept.append((end, b, clip))
         insert = {k: v for k, v in layer.items() if k not in ('anchor', 'transition', 'transition_style')}
         spans = kept + [(start, end, {**insert, 'start': start, 'mute': True})]
+    return sorted(spans, key=lambda s: s[0])
+
+
+def visible_clips(project, seq, include_insets=False):
+    """Visible stretches in timeline order for review. A full insert hides the sources below it, never their sound."""
     fps = ratio(seq['fps'])
     result = []
-    for a, b, clip in sorted(spans, key=lambda s: s[0]):
+    for a, b, clip in visible_spans(seq, include_insets):
         offset = a - clip['start']
         if not offset and b - a == clip['duration']:
             result.append(clip)
