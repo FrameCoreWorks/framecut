@@ -1,4 +1,5 @@
 """Composition stills and complete structural storyboard coverage before video export."""
+import json
 import os
 import sys
 import tempfile
@@ -10,6 +11,10 @@ from fc_jobs import checkpoint
 from fc_media import LIBASS_MISSING, ass_events, has_filter
 from fc_moves import MOVES, move
 from fc_picture import clip_frame, pillow
+
+SINGLE_BOARD = 512
+PART_PANELS = 96  # entire rows in either orientation, about eight landscape pages with ordinary labels
+MAX_PANELS = 16384  # bound the total number of full-resolution PNGs even across parts
 
 
 def transition_still(Image, outgoing, incoming, progress, style):
@@ -164,7 +169,7 @@ def panel_plan(plan, extra=None):
         require(frame not in notes,'Duplicate authored panel frame')
         notes[frame] = panel
         add(frame,'authored:'+panel['id'])
-    require(len(points)<=512,'Board exceeds 512 structural moments; split into explicit sequences, never silently drop panels','resource_limit')
+    require(len(points) <= MAX_PANELS, f'Board exceeds {MAX_PANELS} structural moments. Split the work into reviewed sequences.', 'resource_limit')
     panels = []
     for frame,reasons in sorted(points.items()):
         text = [e['text'] for e in seq.get('texts',[]) if event_start(e,seq)<=frame<event_start(e,seq)+e['duration']]
@@ -200,7 +205,19 @@ def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout
                'panels':entries,'notes':'All structural moments are represented. Review action, continuity and declared creative beats; stills do not establish motion/audio approval.'}
         atomic_json(directory/'board.json',board)
         script=Path(__file__).resolve().parents[1]/'board/board_compose.py'
-        run([sys.executable,str(script),str(directory/'board.json'),'--out-dir',str(directory/'sheets')],timeout)
+        # The composer holds every page until the PDF is complete. Bound each large job without thinning the board.
+        size = len(entries) if len(entries) <= SINGLE_BOARD else PART_PANELS
+        total = -(-len(entries) // size)
+        sheets = []
+        for part, start in enumerate(range(0, len(entries), size), 1):
+            source = directory/'board.json'
+            if total > 1:
+                source = directory/f'board-{part:03d}.json'
+                atomic_json(source, {**board, 'subtitle': board['subtitle'] + f' | Part {part} of {total}',
+                                     'panels': entries[start:start + size]})
+            result, _ = run([sys.executable, str(script), str(source), '--out-dir', str(directory/'sheets')], timeout)
+            # Keep the composer's reading order (page 10 follows page 9).
+            sheets.extend(str(Path(out_relative)/'sheets'/Path(p).name) for p in json.loads(result)['files'])
         receipt={'schema_version':1,'project_id':project['id'],'project_revision':project['revision'],'project_hash':fingerprint(project),
                  'deliverable':deliverable_id,'sequence':plan['sequence']['id'],'coverage':coverage,'panels':entries,
                  'status':'awaiting_user_review','warnings':plan['warnings'],'full_video_rendered':False,
@@ -211,5 +228,5 @@ def storyboard(project, root, deliverable_id, out_relative, panels=None, timeout
         require(not output.exists(),'Storyboard output created concurrently')
         os.rename(directory,output)
     return {'status':'storyboard_ready','output':out_relative,'panels':len(entries),'receipt':out_relative+'/receipt.json',
-            'sheets':[str(p.relative_to(Path(root).resolve())) for p in sorted((output/'sheets').glob('*'))],
+            'sheets':sheets,
             'acceptance':'awaiting_user_review','project_hash':fingerprint(project)}

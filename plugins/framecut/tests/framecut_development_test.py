@@ -36,6 +36,15 @@ def project():
 
 
 class Contracts(unittest.TestCase):
+    def test_long_storyboard_keeps_all_shots_including_the_end(self):
+        clips = [{'id': f's{i}', 'start': 75*i, 'duration': 75} for i in range(180)]
+        plan = {'sequence': {'clips': clips, 'duration': 75*len(clips)}, 'deliverable': {}}
+        panels, coverage = panel_plan(plan)
+        self.assertEqual(len(panels), 540)
+        self.assertEqual(set(coverage), {c['id'] for c in clips})
+        self.assertEqual([p['frame'] for p in panels], [t for c in clips for t in coverage[c['id']]['frames']])
+        self.assertIn('ending', panels[-1]['reasons'])
+
     def test_storyboard_labels_only_the_captions_burned_into_this_delivery(self):
         p = project()
         seq, delivery = p['sequences'][0], p['deliverables'][0]
@@ -413,6 +422,21 @@ class Media(unittest.TestCase):
         self.assertTrue(any(p['id']=='beat' for p in receipt['panels']))
         self.assertTrue(any(x.endswith('.pdf') for x in result['sheets']))
         self.assertEqual(list((self.root/'board').rglob('*.mp4')),[])
+
+    def test_large_storyboard_has_numbered_parts_and_one_complete_receipt(self):
+        from unittest.mock import patch
+        with patch('fc_board.SINGLE_BOARD', 4), patch('fc_board.PART_PANELS', 3):
+            result = storyboard(self.p, self.root, 'wide', 'out/book', [{'id': 'a', 'frame': 5}, {'id': 'b', 'frame': 24}])
+        folder = self.root/'out/book'
+        receipt = read_json(folder/'receipt.json')
+        parts = [read_json(folder/f'board-{i:03d}.json') for i in [1, 2]]
+        self.assertEqual([len(b['panels']) for b in parts], [3, 2])
+        self.assertIn('Part 2 of 2', parts[1]['subtitle'])
+        self.assertEqual([p for b in parts for p in b['panels']], receipt['panels'])
+        self.assertEqual(receipt['panels'], read_json(folder/'board.json')['panels'])
+        self.assertEqual(result['sheets'], [f'out/book/sheets/board-{i:03d}{suffix}' for i in [1, 2] for suffix in ('-p1.png', '.pdf')])
+        for sheet in result['sheets']:
+            self.assertEqual(file_hash(self.root/sheet), receipt['files'][str((self.root/sheet).relative_to(folder))])
 
     def test_job_cancel_resume_and_completed_state_survive_processes(self):
         from fc_jobs import start,cancel,status,resume
