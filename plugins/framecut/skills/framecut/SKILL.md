@@ -159,7 +159,7 @@ Small corrections use the closed operations (`split_clip`, `trim_clip`, `move_cl
 
 For a correction run `python3 framecut.py storyboard job/project.json --deliverable wide --panels beats.json --reuse boards/r5 --out boards/r6` with the current beats, previous board and a new folder. Omit `--reuse` on the first pass. For one still use `preview-frame`. Check every part of the returned sheets, recompose them in the user's language and show each requested format.
 
-`effects` lists the versioned effects; choose only what the brief justifies.
+For an uninterrupted answer, add [`cutaways`](assets/framecut/README.md#a-cutaway-over-unbroken-speech) to the assembly. Keep the first look at a real reaction in sync. Choose an effect from `effects` only when it serves the beat.
 
 `render --estimate` before a long final. A long render starts as a background job: keep its ID, follow `job-status`, never raise `--timeout` by hand, and never call a completed job accepted or reviewed.
 

@@ -64,6 +64,56 @@ class Assembly(unittest.TestCase):
         self.assertTrue(all(abs(r['out_error_frames']) <= 0.5 for r in plan['shots']))
         apply_operations(self.p, plan['operations'])
 
+    def test_cutaways_cover_the_picture_but_leave_the_quote_and_its_timing_whole(self):
+        from fc_render import audio_events
+        from fc_board import composed_frame
+        from fc_captions import project_captions
+        from fc_render import compile_project
+        spec = {'sequence': 'main', 'fps': 25, 'clips': [{'id': 'answer', 'asset': 'src', 'in': 1, 'out': 5}],
+                'deliverable': {'id': 'wide', 'width': 160, 'height': 90}}
+        words = [{'id': 'w1', 'text': 'Here', 'start': 1.0, 'end': 1.44}, {'id': 'w2', 'text': 'now.', 'start': 1.48, 'end': 2.2}]
+        self.p['analyses']['src'] = {'language': 'en', 'words': words, 'source_hash': self.p['assets']['src']['sha256']}
+        plain = plan_assembly(self.p, spec)['operations'][0]['value']
+        spec['cutaways'] = [{'id': 'before', 'asset': 'card', 'at': 0, 'seconds': .8},
+                            {'asset': 'src', 'in': 8, 'seconds': .4, 'speed': 2, 'anchor': {'clip': 'answer', 'offset': 2.04}}]
+        plan = plan_assembly(self.p, spec)
+        p = apply_operations(self.p, plan['operations'])[0]
+        seq = p['sequences'][0]
+        self.assertEqual(seq['clips'], plain['clips'])
+        self.assertEqual(audio_events(p, seq), audio_events(p, plain))
+        self.assertEqual(project_captions(p, seq), project_captions(p, plain))
+        self.assertEqual([w['text'] for w in project_captions(p, seq)['words']], ['Here', 'now.'])
+        self.assertEqual([e['start_frame'] for e in plan['cutaways']], [0, 51])
+        self.assertEqual(plan['cutaways'][1]['actual_out'], 8.8)
+        self.assertTrue(all(e['mute'] for e in seq['overlays']))
+        view = compile_project(p, self.root, 'wide')
+        self.assertGreater(composed_frame(p, self.root, view, 19).getpixel((80, 45))[2], 220)
+        self.assertEqual(composed_frame(p, self.root, view, 20).tobytes(),
+                         composed_frame(p, self.root, {**view, 'sequence': plain}, 20).tobytes())
+
+    def test_cutaways_respect_source_handles_existing_graphics_and_the_ending(self):
+        spec = {'sequence': 'main', 'fps': 25, 'clips': [{'asset': 'src', 'in': 1, 'out': 5}]}
+        good = {'asset': 'card', 'seconds': 1, 'at': 2}
+        for bad in [dict(good, asset='src', **{'in': 39.5}), dict(good, at=3.1), dict(good, at=2.5), dict(good, at=0, gain_db=1)]:
+            with self.subTest(bad), self.assertRaises(FrameCutError):
+                plan_assembly(self.p, {**spec, 'cutaways': [good, bad]})
+        p = apply_operations(self.p, plan_assembly(self.p, spec)['operations'])[0]
+        logo = {'id': 'bug', 'asset': 'card', 'start': 0, 'duration': 100, 'rect': [0, 0, .2, .2]}
+        p['sequences'][0]['overlays'] = [logo]
+        updated = plan_assembly(p, {**spec, 'replace': True, 'cutaways': [good]})['operations'][0]['value']
+        self.assertEqual(updated['overlays'][-1], logo)
+        self.assertEqual(updated['overlays'][0]['id'], 'insert01')
+
+    def test_an_insert_can_begin_before_its_anchor_and_bridge_a_picture_join(self):
+        spec = {'sequence': 'main', 'fps': 25,
+                'clips': [{'asset': 'src', 'in': 1, 'out': 3}, {'id': 'return', 'asset': 'src', 'in': 6, 'out': 8}],
+                'cutaways': [{'asset': 'card', 'seconds': 1, 'anchor': {'clip': 'return', 'offset': -.4}}]}
+        plan = plan_assembly(self.p, spec)
+        self.assertEqual(plan['cutaways'][0]['start_frame'], 40)
+        seq = plan['operations'][0]['value']
+        self.assertEqual(seq['overlays'][0]['anchor'], {'clip': 'return', 'offset': -10})
+        self.assertEqual([c['start'] for c in seq['clips']], [0, 50])
+
     def test_a_plan_with_nothing_to_change_says_so(self):
         with self.assertRaises(FrameCutError) as caught:
             apply_operations(self.p, [])

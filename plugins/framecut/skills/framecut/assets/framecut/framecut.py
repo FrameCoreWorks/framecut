@@ -789,6 +789,8 @@ def main(argv=None):
                 result = {k: plan[k] for k in ("status", "sequence", "fps", "base_revision", "duration_frames", "duration_seconds", "warnings")}
                 if "fps_choice" in plan:
                     result["fps_choice"] = {k: plan["fps_choice"][k] for k in ("sentence", "alternatives")}
+                if "cutaways" in plan:
+                    result["cutaways"] = len(plan["cutaways"])
                 result.update(shots=len(plan["shots"]), audio=len(plan["audio"]), dry_run=plan["dry_run"]["status"], plan=args.out, ops=args.ops_out,
                               next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --reason \"assembly\" (add --dry-run to see the impact first)")
             elif cmd == "beats":

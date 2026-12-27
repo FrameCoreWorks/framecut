@@ -14,10 +14,10 @@ import re
 from fractions import Fraction
 
 from fc_captions import CAPTION_FONT
-from fc_core import FrameCutError, apply_operations, identifier, keys, number, ratio, require, round_boundary
+from fc_core import FrameCutError, apply_operations, event_start, identifier, keys, number, ratio, require, round_boundary
 from fc_time import fraction_data
 
-SPEC_FIELDS = ("sequence", "fps", "motion", "place", "replace", "background", "music", "intro", "clips", "outro", "audio", "deliverable")
+SPEC_FIELDS = ("sequence", "fps", "motion", "place", "replace", "background", "music", "intro", "clips", "outro", "cutaways", "audio", "deliverable")
 CLIP_FIELDS = ("id", "asset", "in", "out", "seconds", "speed", "gain_db", "mute", "fit", "crop", "transition",
                "picture_fade_in", "picture_fade_out", "fade", "note")
 MUSIC_CLIP_FIELDS = ("bars", "beats", "until", "hit")
@@ -122,13 +122,13 @@ def _shot(project, item, index, role, fps, warnings, frames=None):
     else:
         require("seconds" not in item, f"{shot_id}: a video shot takes in/out source seconds, not \"seconds\"")
         available = Fraction(str(asset["probe"]["duration"]))
-        to_music = frames is not None
-        if to_music:
+        fixed_length = frames is not None
+        if fixed_length:
             require("in" in item, f"{shot_id}: give source \"in\" in seconds")
             requested_in = _seconds(item["in"], f"{shot_id} in")
             requested_out = _source(asset, requested_in)[1] + Fraction(frames) / fps * speed
             require(requested_out <= available + Fraction(1, 1000), f"{shot_id}: {float(requested_out - requested_in):.2f} s of {asset_id} are needed from {float(requested_in):.2f} s and "
-                    f"{float(max(Fraction(0), available - requested_in)):.2f} s are left; begin earlier, slow it down or count fewer beats", "insufficient_handles")
+                    f"{float(max(Fraction(0), available - requested_in)):.2f} s are left. Begin earlier, slow it down or shorten the shot.", "insufficient_handles")
         else:
             require("in" in item and "out" in item, f"{shot_id}: give source \"in\" and \"out\" in seconds")
             requested_in, requested_out = _seconds(item["in"], f"{shot_id} in"), _seconds(item["out"], f"{shot_id} out")
@@ -136,7 +136,7 @@ def _shot(project, item, index, role, fps, warnings, frames=None):
         require(requested_out <= available + Fraction(1, 1000),
                 f"{shot_id}: out {float(requested_out):.3f} s is past the end of {asset_id} ({float(available):.3f} s)", "insufficient_handles")
         source_in, actual_in = _source(asset, requested_in)
-        if not to_music:
+        if not fixed_length:
             frames = round_boundary((requested_out - actual_in) * fps / speed)
         # Rounding up a frame must not read past the source; drop that frame instead and say so.
         while frames > 1 and actual_in + Fraction(frames) / fps * speed > available + Fraction(1, 1000):
@@ -180,13 +180,7 @@ def _shot(project, item, index, role, fps, warnings, frames=None):
     return clip, row
 
 
-def _audio(project, item, index, clips, duration, fps, warnings):
-    keys(item, AUDIO_FIELDS, ("asset", "bus"))
-    event_id = identifier(item.get("id", f"a{index:02d}"))
-    asset_id = item["asset"]
-    require(asset_id in project["assets"], f"{event_id}: unknown asset {asset_id}; ingest it first")
-    asset = project["assets"][asset_id]
-    require(asset["probe"].get("has_audio"), f"{event_id}: {asset_id} has no audio stream")
+def _placement(event_id, item, clips, duration, fps):
     require(("at" in item) != ("anchor" in item), f"{event_id}: place it with \"at\" (timeline seconds) or \"anchor\", exactly one")
     if "anchor" in item:
         keys(item["anchor"], ("clip", "offset"), ("clip",))
@@ -199,6 +193,48 @@ def _audio(project, item, index, clips, duration, fps, warnings):
         start = round_boundary(_seconds(item["at"], f"{event_id} at") * fps)
         placement = {"start": start}
     require(0 <= start < duration, f"{event_id}: starts outside the sequence (frame {start} of {duration})")
+    return start, placement
+
+
+def _cutaways(project, sequence, items, fps, warnings):
+    """Lay opaque pictures under existing graphics. Leave the original clip, sound and transcript intact."""
+    require(isinstance(items, list), '"cutaways" is a list of pictures')
+    if not items:
+        return []
+    inserts, rows, spans = [], [], []
+    kept = sequence.get("overlays", [])
+    for e in kept:
+        if e["rect"] == [0, 0, 1, 1] and e.get("alpha") != "straight":
+            start = event_start(e, sequence)
+            spans.append((start, start + e["duration"], e["id"]))
+    for index, item in enumerate(items, 1):
+        keys(item, ("id", "asset", "at", "anchor", "in", "seconds", "speed", "fit", "crop", "note"), ("asset", "seconds"))
+        name = identifier(item.get("id", f"insert{index:02d}"))
+        start, placement = _placement(name, item, sequence["clips"], sequence["duration"], fps)
+        frames = round_boundary(_seconds(item["seconds"], f"{name} seconds", .001, 3600) * fps)
+        require(start + frames <= sequence["duration"], f"{name}: cutaway would run past the end of the film")
+        source = {k: v for k, v in item.items() if k not in ("at", "anchor", "seconds")}
+        event, row = _shot(project, {**source, "id": name}, index, "cutaway", fps, warnings, frames)
+        event.update(**placement, rect=[0, 0, 1, 1], mute=True)
+        if event not in kept:
+            for a, b, other in spans:
+                require(b <= start or a >= start + frames, f"{name}: cutaway overlaps {other}. Set the pictures in order.", "edit_conflict")
+            spans.append((start, start + frames, name))
+            inserts.append(event)
+        rows.append({**row, "start_frame": start, "start_seconds": float(Fraction(start) / fps)})
+    if inserts:
+        sequence["overlays"] = inserts + kept
+    return rows
+
+
+def _audio(project, item, index, clips, duration, fps, warnings):
+    keys(item, AUDIO_FIELDS, ("asset", "bus"))
+    event_id = identifier(item.get("id", f"a{index:02d}"))
+    asset_id = item["asset"]
+    require(asset_id in project["assets"], f"{event_id}: unknown asset {asset_id}; ingest it first")
+    asset = project["assets"][asset_id]
+    require(asset["probe"].get("has_audio"), f"{event_id}: {asset_id} has no audio stream")
+    start, placement = _placement(event_id, item, clips, duration, fps)
     available = Fraction(str(asset["probe"]["duration"]))
     requested_in = _seconds(item.get("in", 0), f"{event_id} in")
     require(requested_in < available, f"{event_id}: in is past the end of {asset_id}")
@@ -336,6 +372,7 @@ def plan_assembly(project, spec, grid=None):
             warnings.append(f"replaced audio events: {', '.join(dropped)} (list them under \"audio\" to keep them)")
     if "background" in spec:
         sequence["background"] = spec["background"]
+    cutaways = _cutaways(project, sequence, spec.get("cutaways", []), fps, warnings)
     operations = [{"op": "set_sequence", "sequence": seq_id, "value": sequence} if existing is not None
                   else {"op": "add_sequence", "value": sequence}]
     if spec.get("deliverable"):
@@ -351,6 +388,7 @@ def plan_assembly(project, spec, grid=None):
             **({"fps_choice": {k: choice[k] for k in ("sentence", "alternatives", "footage")}} if choice else {}),
             "base_revision": project["revision"], "duration_frames": duration, "duration_seconds": float(Fraction(duration) / fps),
             "shots": shots, "audio": sounds, "warnings": warnings, "operations": operations,
+            **({"cutaways": cutaways} if cutaways else {}),
             "dry_run": {"status": "PASS", "invalidated": invalidated, "impact": change_impact(project, candidate)},
             "limitations": ["Seconds are rounded once to frames and source PTS with the engine's rounding; out_error_frames shows the "
                             "difference from the asked out point.",

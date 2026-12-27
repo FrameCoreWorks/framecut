@@ -258,6 +258,25 @@ python3 framecut.py apply job/project.json --ops plans/assembly-ops.json --base-
 
 Seconds become source PTS (`start_pts + round(s / time_base)`) and whole frames once, with the engine's own rounding; the plan's `shots` table shows each shot's actual in and out, its start, its length in frames and `out_error_frames` (at most half a frame from the asked out point). A transition overlaps the previous shot, so the film is shorter by its length. A shot past its source end is refused (`insufficient_handles`); audio longer than its source or the sequence stops there and warns. An existing sequence is rebuilt only with `"replace": true`: its clips and audio come from the list, its captions settings, background, titles and overlays stay. The operations (`add_sequence` or `set_sequence`, and `set_deliverables`) are validated through the same path as `apply`; nothing is saved until you apply them at the `base_revision` the plan names.
 
+### A cutaway over unbroken speech
+
+Start with the full answer. Add `cutaways` to the same assembly file for a listener, a detail the speaker names or a clearly labelled illustration over damaged picture.
+
+```json
+{
+  "sequence": "visit",
+  "clips": [{"id": "answer", "asset": "interview", "in": 10, "out": 20}],
+  "cutaways": [
+    {"asset": "door", "in": 6, "at": 0, "seconds": 1.2},
+    {"asset": "photo", "anchor": {"clip": "answer", "offset": 4.56}, "seconds": 1.6}
+  ]
+}
+```
+
+Here the voice starts over the door before we see the speaker (J-cut). Then the same voice continues over a photo (L-cut). Each insert takes `seconds` on the timeline, a source `in` for video and either `at` or a shot `anchor` in seconds. A negative offset starts before its shot. Use `id`, `crop`, `fit`, `speed` and `note` as needed. Choose a synchronous listener shot when its timing conveys a reaction. Check the reported start and duration in frames against both edges of a damaged interval. The picture underneath still decodes, so completely unreadable media may need repair first.
+
+The assembly puts muted full-frame inserts below existing overlays. Speech, room tone, titles and captions keep their clocks. For an audible incoming scene, place its sound separately in `audio` and mute the duplicate. Keep inserts apart and inside the film. A rebuild keeps existing overlays. Use `set_overlays` with the complete updated list to move or remove one.
+
 ### Shots measured and matched
 
 ```bash
