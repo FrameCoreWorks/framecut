@@ -122,6 +122,27 @@ class Heard(unittest.TestCase):
         issue, = checked['findings']
         self.assertEqual((issue['code'], issue['at_seconds'], issue['heard']), ('meaning_mismatch', 2.81, 'not'))
 
+    def test_readback_rejects_a_swapped_film_before_speech_decoding(self):
+        import json
+        from unittest.mock import patch
+        project = self.project((0, 6))
+        bundle = self.root / 'swapped'
+        bundle.mkdir()
+        movie = bundle / 'video.mp4'
+        movie.write_bytes((self.root / 'talk.mov').read_bytes())
+        receipt = {'project_hash': fc_heard.fingerprint(project), 'sequence': 'main',
+                   'files': {'video.mp4': fc_heard.file_hash(self.root / 'talk.wav')}}
+        (bundle / 'receipt.json').write_text(json.dumps(receipt))
+        with patch('fc_media.ffmpeg') as decode, patch('fc_heard.file_hash', wraps=fc_heard.file_hash) as redundant:
+            with self.assertRaisesRegex(fc_heard.FrameCutError, 'video changed since render'):
+                fc_heard.check_heard(project, self.root, bundle.name, sys.executable, movie)
+        decode.assert_not_called()
+        redundant.assert_not_called()
+        receipt['files'].clear()
+        (bundle / 'receipt.json').write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(fc_heard.FrameCutError, 'No video.mp4'):
+            fc_heard.check_heard(project, self.root, bundle.name, sys.executable, movie)
+
 
 class Compare(unittest.TestCase):
     def test_readback_needs_one_recognition_pass_and_keeps_the_same_words(self):

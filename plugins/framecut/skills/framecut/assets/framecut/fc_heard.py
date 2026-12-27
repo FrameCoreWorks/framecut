@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 
 import fc_shots
-from fc_core import confined, event_start, file_hash, fingerprint, ratio, read_json, require, source_clock, span_seconds
+from fc_core import FrameCutError, confined, event_start, file_hash, fingerprint, ratio, read_json, require, source_clock, span_seconds
 from fc_media import probe, run, transcribe
 from fc_speech import FILLERS, _bare, _is, _keeps
 from fc_time import timeline_offset
@@ -161,9 +161,17 @@ def check_heard(project, root, bundle, python, model, language=None, timeout=180
         language = spoken.pop() if len(spoken) == 1 else "auto"
     video = f"{bundle}/video.mp4"
     path = confined(root, video, True)
-    asset = {"path": video, "probe": probe(path), "sha256": file_hash(path)}
-    heard = transcribe(root, asset, python, model, language, timeout, words_only=True,
-                       cache_project=project.get("id") if cache else None)["words"]
+    # speech_wav checks the expected digest before decoding, including on a recognition cache hit.
+    digest = receipt["files"].get("video.mp4") if "files" in receipt else file_hash(path)
+    require(digest, "No video.mp4 in the delivery receipt", "qa_failed")
+    asset = {"path": video, "probe": probe(path), "sha256": digest}
+    try:
+        heard = transcribe(root, asset, python, model, language, timeout, words_only=True,
+                           cache_project=project.get("id") if cache else None)["words"]
+    except FrameCutError as error:
+        if error.code != "stale_source":
+            raise
+        raise FrameCutError("qa_failed", "Bundle video changed since render") from error
     changes = []
     beside, elsewhere, total = compare_words(planned, heard, language, changes=changes)
     joins = {}
