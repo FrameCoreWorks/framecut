@@ -272,7 +272,7 @@ def _closer(out, into, delivery, assets):
 
 def look_at_joins(project, root, seq, shots):
     """Both sides of every join as the viewer gets them, plus the pictures for the sheet."""
-    from fc_picture import clip_frame, geometry
+    from fc_picture import clip_samples, geometry
     fps, assets = ratio(seq["fps"]), project["assets"]
     delivery = next((d for d in project["deliverables"] if d["sequence"] == seq["id"]), None)
     if delivery is None:
@@ -294,10 +294,16 @@ def look_at_joins(project, root, seq, shots):
             original = originals[clip["id"]]
             key = clip["id"], clip["start"] + f - event_start(original, seq)
             pair[side] = key
-            wanted[key] = original
+            wanted.setdefault(clip["id"], set()).add(key[1])
         pairs.append(pair)
+
+    def look(name):
+        original, frames = originals[name], sorted(wanted[name])
+        images = clip_samples(root, assets[original["asset"]], original, delivery, fps, frames, 120)
+        return [((name, frame), View(image.convert("RGB"))) for frame, image in zip(frames, images)]
+
     with ThreadPoolExecutor(4) as pool:
-        views = dict(zip(wanted, pool.map(lambda item: View(clip_frame(root, assets[item[1]["asset"]], item[1], delivery, fps, item[0][1], 120).convert("RGB")), wanted.items())))
+        views = dict(pair for group in pool.map(look, wanted) for pair in group)
     shown = [{k: views[v] for k, v in pair.items()} for pair in pairs]
     findings, joins = [], []
     for n, (shot, after) in enumerate(zip(shots, shots[1:])):

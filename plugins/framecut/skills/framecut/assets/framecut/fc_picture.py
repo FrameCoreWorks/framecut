@@ -364,7 +364,7 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha, span
         ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(count),*encoding,str(output)], timeout)
 
 
-def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, still_cache=None):
+def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, still_cache=None, *, decoded=None):
     from fc_media import run
     from fc_mask import masked
     from fc_steady import steadied
@@ -373,15 +373,45 @@ def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, s
     # decode_command already ends in RGBA. One frame at the 4096 working limit fits run's 64 MiB cap.
     still = asset['kind'] == 'image' or event.get('freeze')
     size = working_size(asset, event, delivery)
-    command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
-    # The same hold can have many structural moments. Reuse only the last source picture in this board.
-    if still and still_cache is not None:
-        key = tuple(command)
-        if key not in still_cache:
-            still_cache.clear()
-            still_cache[key] = run(command, timeout, binary=True)[0]
-        raw = still_cache[key]
-    else:
-        raw, _ = run(command, timeout, binary=True)
+    raw = decoded
+    if raw is None:
+        command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
+        # The same hold can have many structural moments. Reuse only the last source picture in this board.
+        if still and still_cache is not None:
+            key = tuple(command)
+            if key not in still_cache:
+                still_cache.clear()
+                still_cache[key] = run(command, timeout, binary=True)[0]
+            raw = still_cache[key]
+        else:
+            raw, _ = run(command, timeout, binary=True)
     require(len(raw) == size[0] * size[1] * 4, 'Requested frame could not be decoded', 'render_failed')
     return transform(Image.frombytes('RGBA', size, raw), event, delivery, frame, alpha)
+
+
+def clip_samples(root, asset, event, delivery, fps, frames, timeout, alpha=False):
+    """Review moments in order. Decode neighbours together, transform each on its own animation clock."""
+    from bisect import bisect_left
+    from fc_media import run
+    size = working_size(asset, event, delivery)
+    one = size[0] * size[1] * 4
+    # A short burst saves a seek at each side of a cut. Keep large views and distant samples independent.
+    burst = min(1 + round(fps * .15), (8 * 1024 * 1024) // one)
+    if asset['kind'] == 'image' or event.get('freeze'):
+        burst = 1
+    hold, i = {}, 0
+    while i < len(frames):
+        first = frames[i]
+        stop = bisect_left(frames, first + burst, i + 1)
+        count = frames[stop - 1] - first + 1
+        raw = None
+        if count > 1:
+            command = decode_command(root, asset, event, fps, size=size, span=(first, count))
+            raw, _ = run(command, timeout, binary=True)
+            if len(raw) != count * one:
+                raw = None   # Retry incomplete spans as individual frames.
+        for frame in frames[i:stop]:
+            offset = (frame - first) * one
+            decoded = raw[offset:offset + one] if raw is not None else None
+            yield clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha, still_cache=hold, decoded=decoded)
+        i = stop

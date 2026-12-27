@@ -350,6 +350,43 @@ class Pictures(unittest.TestCase):
         self.assertGreater(full["joins"][0]["motion_after_at"][0], .6)            # the moving square is on the right
         self.assertNotIn("jump_cut", codes(full))
 
+    def test_nearby_review_frames_share_a_read_and_keep_their_own_clock(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from fc_media import run
+        from fc_picture import clip_frame, clip_samples
+        asset = json.loads((self.root / "project.json").read_text())["assets"]["cam"]
+        tick = asset["probe"]["clock"]["den"]
+        event = {"id": "move", "duration": 72, "source_in": round(8.05 * tick),
+                 "keyframes": {"zoom": [{"frame": 0, "value": 1}, {"frame": 71, "value": 1.3}]},
+                 "speed_curve": [{"frame": 0, "speed": {"num": 1, "den": 2}}, {"frame": 72, "speed": {"num": 3, "den": 2}}]}
+        delivery, fps, frames = {"width": 160, "height": 90}, Fraction(30), [0, 4, 33, 67, 71]
+        for clip, reads in ((event, 3), ({"id": "hold", "duration": 72, "source_in": tick * 9,
+                                         "freeze": True, "keyframes": event["keyframes"]}, 1)):
+            args = (self.root, asset, clip, delivery, fps)
+            expected = [clip_frame(*args, f, 30).tobytes() for f in frames]
+            self.assertNotEqual(expected[0], expected[-1])
+            with patch("fc_media.run", wraps=run) as decode:
+                self.assertEqual([im.tobytes() for im in clip_samples(*args, frames, 30)], expected)
+                self.assertEqual(decode.call_count, reads)
+
+    def test_an_incomplete_burst_retries_the_original_frames(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from fc_media import run
+        from fc_picture import clip_frame, clip_samples
+        asset = json.loads((self.root / "project.json").read_text())["assets"]["cam"]
+        args = (self.root, asset, {"id": "shot", "duration": 24}, {"width": 160, "height": 90}, Fraction(25))
+        frames = [0, 3]
+        def read(command, *a, **kw):
+            if command[command.index("-frames:v") + 1] == "4":
+                return b"truncated", ""
+            return run(command, *a, **kw)
+        with patch("fc_media.run", side_effect=read) as decode:
+            pictures = [im.tobytes() for im in clip_samples(*args, frames, 30)]
+            self.assertEqual(decode.call_count, 3)
+        self.assertEqual(pictures, [clip_frame(*args, f, 30).tobytes() for f in frames])
+
     def test_a_return_to_the_interview_uses_the_original_frame_after_the_insert(self):
         from unittest.mock import patch
         from fc_picture import clip_frame
