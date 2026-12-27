@@ -30,6 +30,12 @@ def analysis(words, language="en", segments=()):
 
 
 class Reading(unittest.TestCase):
+    def test_sign_of_a_spoken_amount_survives_the_sheet_and_take_comparison(self):
+        r = read_speech(analysis(talk("Our balance is -100 dollars.", .5, "Our balance is 100 dollars.")))
+        self.assertEqual(r["sentences"][0]["keep"], ["-100"])
+        self.assertTrue(r["takes"][0]["meaning_differs"])
+        self.assertIsNone(r["takes"][0]["hear_first"])
+
     def test_sentences_follow_punctuation_and_long_pauses(self):
         r = read_speech(analysis(talk("We opened in May. It was cold", 3.0, "but nobody came.")))
         self.assertEqual([s["text"] for s in r["sentences"]], ["We opened in May.", "It was cold", "but nobody came."])

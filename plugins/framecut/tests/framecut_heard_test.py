@@ -85,6 +85,22 @@ class Heard(unittest.TestCase):
         self.assertEqual([round(w["at"], 2) for w in planned], [0, 1.2, 2.7])
         self.assertTrue(all(w["beside"] for w in planned))
 
+    def test_check_heard_reports_an_inserted_not_in_the_delivered_file(self):
+        import json
+        from unittest.mock import patch
+        project = self.project((0, 6))
+        bundle = self.root / 'review'
+        bundle.mkdir()
+        (bundle / 'receipt.json').write_text(json.dumps({'project_hash': fc_heard.fingerprint(project), 'sequence': 'main'}))
+        (bundle / 'video.mp4').write_bytes((self.root / 'talk.mov').read_bytes())
+        said = heard('one two not three four')
+        said[2]['start'] = 2.81
+        with patch.object(fc_heard, 'transcribe', return_value={'words': said}):
+            checked = fc_heard.check_heard(project, self.root, 'review', sys.executable, 'mock', language='auto')
+        self.assertEqual(checked['status'], 'read_the_findings')
+        issue, = checked['findings']
+        self.assertEqual((issue['code'], issue['at_seconds'], issue['heard']), ('meaning_mismatch', 2.81, 'not'))
+
 
 class Compare(unittest.TestCase):
     def test_readback_needs_one_recognition_pass_and_keeps_the_same_words(self):
@@ -110,6 +126,34 @@ class Compare(unittest.TestCase):
     def test_a_word_missing_at_a_join_is_found(self):
         beside, away, total = fc_heard.compare_words(self.plan("we roast by hand every morning", {3}), heard("we roast by every morning"), "en")
         self.assertEqual(([m[0]["text"] for m in beside], away, total), (["hand"], [], 6))
+
+    def test_a_single_qualified_word_or_value_can_reverse_a_line(self):
+        for first, second in (("100", "1000"), ("100", "-100"), ("15", "1.5"), ("5", ".5"),
+                              ("5%", "5"), ("$5", "€5"), ("can", "cannot"), ("can", "can't"),
+                              ("only", "lonely"), ("never", "ever"), ("nie", "nic"), ("prawie", "prawda")):
+            language = "pl" if first in ("nie", "prawie") else "en"
+            with self.subTest(first=first, second=second):
+                beside, _, _ = fc_heard.compare_words(self.plan(first, {0}), heard(second), language)
+                self.assertEqual(len(beside), 1)
+                issues = []
+                fc_heard.compare_words(self.plan(first), heard(second), language, changes=issues)
+                self.assertEqual(issues[0]["code"], "meaning_mismatch")
+                self.assertEqual((issues[0]["words"], issues[0]["heard"]), ([first], second))
+
+    def test_inserted_negation_is_located_even_away_from_the_join(self):
+        said = heard("we did not leave")
+        said[2]["start"] = 1.87
+        issues = []
+        fc_heard.compare_words(self.plan("we did leave"), said, "en", changes=issues)
+        self.assertEqual([(m["at_seconds"], m["heard"], m["events"]) for m in issues], [(1.87, "not", ["c1"])])
+        issues.clear()
+        fc_heard.compare_words(self.plan("we did not leave"), heard("we did leave"), "en", changes=issues)
+        self.assertEqual((issues[0]["words"], issues[0]["at_seconds"]), (["not"], 2))
+
+    def test_numbers_and_contractions_tolerate_typography(self):
+        issues = []
+        beside, away, _ = fc_heard.compare_words(self.plan("“−100,” can't"), heard("-100 can’t."), "en", changes=issues)
+        self.assertEqual((beside, away, issues), ([], [], []))
 
     def test_spelling_that_sounds_the_same_is_the_same_word(self):
         beside, away, _ = fc_heard.compare_words(self.plan("bez burzy, na chmurze", {1, 3}), heard("bez bórzy na hmuże"), "pl")

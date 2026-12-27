@@ -252,7 +252,7 @@ Three frames of every base shot, as delivered, give its brightness, the colour o
 python3 framecut.py check-heard project.json --bundle renders/r5 --python /absolute/isolated/bin/python --model /absolute/ggml-base.bin --out heard.json
 ```
 
-It transcribes the delivered film and compares it with the planned words: `word_lost_at_cut` within two words of a join, `words_not_heard` where four or more in a row are gone, usually because something is louder than the voice. Single differences elsewhere are listed, not reported. It needs word times in the project and the same optional PyWhisperCpp runtime as `transcribe`; a small model misreads rare words, so use the same model or a larger one. A recogniser fills in clipped words from the sentence: listen at the named places, and do not take silence as proof.
+Compare the delivered film with the planned words. Listen first at `meaning_mismatch`, where even one added or lost negation, qualification or number matters. The check recognises digits and selected English and Polish words. A spoken number written another way can also trigger a finding. `word_lost_at_cut` covers words within two of a join and `words_not_heard` covers runs of four or more. Other isolated differences are listed for reference. The check needs word times and the same optional PyWhisperCpp runtime as `transcribe`. A recogniser can fill in clipped words from context or mishear names. Listen at the indicated places even if the subtitles look right.
 
 ### What is written, against the picture behind it
 

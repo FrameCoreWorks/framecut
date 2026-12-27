@@ -10,7 +10,7 @@ from fractions import Fraction
 import fc_shots
 from fc_core import confined, event_start, file_hash, fingerprint, ratio, read_json, require, source_clock, span_seconds
 from fc_media import probe, run, transcribe
-from fc_speech import FILLERS, _bare, _is
+from fc_speech import FILLERS, _bare, _is, _keeps
 
 STEP = fc_shots.STEP
 NEAR_LOUD = 10.0        # decibels under this recording's loud voice; a cut inside a held sound stays above it on both sides
@@ -101,23 +101,48 @@ def _same(first, second):
     return first == second or SequenceMatcher(None, first, second, autojunk=False).ratio() >= SAME
 
 
-def compare_words(planned, heard, language):
-    """Planned words that the finished film does not give back, split into those beside a join and the rest."""
+def _key(text, language):
+    # Preserve the spelling of a number, negation or qualification even if it sounds close to another word.
+    if _keeps(language, text) or language in ("auto", "unknown") and (_keeps("en", text) or _keeps("pl", text)):
+        return _bare(text).casefold().replace("’", "'").replace("−", "-"), True
+    return _sound(text), False
+
+
+def compare_words(planned, heard, language, *, changes=None):
+    """Missing words beside a join and elsewhere. Optionally separate meaning changes, including insertions."""
     planned = [w for w in planned if _bare(w["text"]) and not _is(FILLERS, language, w["text"])]
-    want = [_sound(w["text"]) for w in planned]
-    got = [_sound(w["text"]) for w in heard if _bare(w["text"])]
+    heard = [w for w in heard if _bare(w["text"])]
+    want = [_key(w["text"], language) for w in planned]
+    got = [_key(w["text"], language) for w in heard]
     missing = []
     for tag, a, b, c, d in SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
-        if tag == "equal" or a == b:
+        if tag == "equal":
             continue
-        there, place, spelt = got[c:d], 0, [w["text"] for w in heard if _bare(w["text"])][c:d]
+        instead = " ".join(w["text"] for w in heard[c:d])
+        critical = any(flag for _, flag in want[a:b] + got[c:d])
+        if critical and changes is not None:
+            context = planned[a:b] or planned[a:a + 1] or planned[-1:]
+            at = heard[c].get("start") if c < d else None
+            if at is None:
+                at = context[0]["at"] if context else 0
+            words = [w["text"] for w in planned[a:b]]
+            changes.append({"code": "meaning_mismatch", "at_seconds": round(at, 2),
+                            "events": list(dict.fromkeys(w["event"] for w in context)), "words": words, "heard": instead,
+                            "message": f'Check the number, negation or qualification at {at:.2f} s. Planned “{" ".join(words) or "—"}”, heard “{instead or "—"}”. Listen for a change of meaning.'})
+            if b - a < LOST_RUN:
+                continue
+        if a == b:
+            continue
         # One word heard as two, or two as one, is still the same speech.
-        if there and _same("".join(want[a:b]), "".join(there)) and abs(len("".join(want[a:b])) - len("".join(there))) <= 2:
+        first = "".join(key for key, _ in want[a:b])
+        second = "".join(key for key, _ in got[c:d])
+        if not critical and second and abs(len(first) - len(second)) <= 2 and _same(first, second):
             continue
+        place = c
         for i in range(a, b):
-            match = next((k for k in range(place, len(there)) if _same(want[i], there[k])), None)
+            match = next((k for k in range(place, d) if not want[i][1] and not got[k][1] and _same(want[i][0], got[k][0])), None)
             if match is None:
-                missing.append((planned[i], " ".join(spelt), i))
+                missing.append((planned[i], instead, i))
             else:
                 place = match + 1
     return [m for m in missing if m[0]["beside"]], [m for m in missing if not m[0]["beside"]], len(planned)
@@ -137,13 +162,15 @@ def check_heard(project, root, bundle, python, model, language=None, timeout=180
     path = confined(root, video, True)
     asset = {"path": video, "probe": probe(path), "sha256": file_hash(path)}
     heard = transcribe(root, asset, python, model, language, timeout, words_only=True)["words"]
-    beside, elsewhere, total = compare_words(planned, heard, language)
+    changes = []
+    beside, elsewhere, total = compare_words(planned, heard, language, changes=changes)
     joins = {}
     for word, instead, _ in beside:
         joins.setdefault((round(word["cut"], 2), word["beside"], word["event"]), []).append((word["text"], instead))
     findings = [{"code": "word_lost_at_cut", "at_seconds": cut, "events": [event], "words": [w for w, _ in words],
                  "message": f"{'Before' if side == 'before' else 'After'} the cut at {cut:.2f} s the plan says \"{' '.join(w for w, _ in words)}\"; the film was heard as \"{words[0][1] or 'nothing'}\". Listen there"}
                 for (cut, side, event), words in sorted(joins.items())]
+    findings.extend(changes)
     run_of = []
     for word, instead, i in [*elsewhere, (None, "", None)]:
         if run_of and i != run_of[-1][2] + 1:

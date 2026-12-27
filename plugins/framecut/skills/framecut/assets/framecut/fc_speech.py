@@ -37,6 +37,9 @@ LEANS = {"en": "but because or he she they him her them this these those which t
 
 
 def _bare(token):
+    if any(c.isdigit() for c in token):
+        # A leading sign, decimal point or currency symbol is part of a value, even inside quotation marks.
+        return token.lstrip(" \t\n\"'“‘„«([{:").rstrip(" \t\n\"'”’»)]}.,:;!?…")
     return re.sub(r"^[^\w]+|[^\w%]+$", "", token)
 
 
