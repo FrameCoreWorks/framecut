@@ -157,6 +157,28 @@ class FitMusic(unittest.TestCase):
             for word in words:
                 self.assertFalse(word['start'] + .03 < join['leaves'] < word['end'] - .03 or word['start'] + .03 < join['enters'] < word['end'] - .03, join)
 
+    def test_the_whole_blend_clears_the_vocal_or_calls_for_a_listen(self):
+        plain = self.plan(26)
+        out, incoming = self.pieces(plain)
+        project = json.loads(json.dumps(self.project))
+        analysis = {'source_hash': project['assets']['song']['sha256']}
+        project['analyses']['song'] = analysis
+        # Both beats are clear. Only the incoming side of the fade touches a syllable.
+        word = {'id': 'w1', 'text': 'home', 'start': incoming[2] + .004, 'end': incoming[2] + .024}
+        analysis['words'] = [word]
+        moved = self.plan(26, project)
+        first, second = self.pieces(moved)
+        self.assertNotEqual(moved['joins'][0]['shift_frames'], 0)
+        self.assertAlmostEqual(second[3], incoming[3], places=4)
+        self.assertAlmostEqual(first[3] - out[3], second[2] - incoming[2], places=4)
+        overlap = (first[1] - second[0]) * moved['speed_percent'] / 100
+        self.assertTrue(second[2] + overlap <= word['start'] or second[2] >= word['end'])
+        analysis['words'] = [{**word, 'start': 0, 'end': self.ending}]
+        held = self.plan(26, project)
+        self.assertEqual(held['joins'][0]['timed_words'], ['home'])
+        self.assertNotEqual(held['joins'][0]['verdict'], 'clean')
+        self.assertTrue(any(w.startswith('vocal_join:') for w in held['warnings']))
+
     def test_a_song_without_a_beat_is_refused_with_the_other_way(self):
         with self.assertRaisesRegex(FrameCutError, 'backtime-music'):
             self.plan(26, grid={**self.grid, 'beats': []})

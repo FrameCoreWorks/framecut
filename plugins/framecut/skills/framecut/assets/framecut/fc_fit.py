@@ -151,6 +151,30 @@ def aligned(samples, leave, enter):
     return (best[1] / FINE, best[0]) if best[0] > .5 else (0.0, best[0])
 
 
+def vocal_gap(words, song, stop, lap, leave, enter, begin, last):
+    """Move only the overlap, keeping the same two beats aligned and the same total length."""
+    def touched(frame):
+        found = []
+        for shift in (0, enter - leave):
+            a, b = song(frame - lap) + shift, song(frame) + shift
+            found.extend(w["text"] for w, (x, y) in words.near(a, b) if a < y and b > x)
+        return list(dict.fromkeys(found))
+
+    crossing = touched(stop)
+    if crossing:
+        # Stay inside the 350 ms compared in aligned(), and off the attack itself.
+        step = song(stop) - song(stop - 1)
+        beat = stop + (leave - song(stop)) / step
+        before = max(begin + lap, math.ceil(beat - Fraction(15, 100) / step) + lap)
+        after = min(last - 1, math.floor(beat + Fraction(20, 100) / step))
+        for frame in sorted(range(before, after + 1), key=lambda f: abs(f - stop)):
+            if frame > stop and song(frame - lap) < leave + Fraction(8, 1000):
+                continue
+            if not touched(frame):
+                return frame, []
+    return stop, crossing
+
+
 def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0, end_frame=None, stretch=2.0, most=6, event_id="music", gain_db=0.0, duck_db=None):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
@@ -169,7 +193,8 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     known = meter.get("confidence") in ("clear", "likely") and grid.get("bars")
     count, first = (meter["beats_per_bar"], grid["bars"][0]["beat"]) if known else (None, 0)
     analysis = project["analyses"].get(asset_id, {})
-    words = [(w["start"], w["end"]) for w in analysis.get("words", []) if w.get("start") is not None]
+    timed = [w for w in analysis.get("words", []) if w.get("start") is not None]
+    words = [(w["start"], w["end"]) for w in timed]
     longer = wanted > ending
     warnings = [] if known else ["bars_unknown: the bar lines of this song are uncertain; listen to every join, or run `beats` again with --downbeat-at"]
     mapped = min(ending, grid.get("analyzed_seconds", beats[-1] + beats[-1] - beats[-2]))
@@ -199,7 +224,11 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         speed = Fraction(1)
     early = wanted - length / float(speed)
 
-    # Pieces on the timeline. The change of piece ends just before the beat, so the beat itself is heard once and whole.
+    # Place the blend just before the beat when possible.
+    vocals = None
+    if timed and path:
+        from fc_captions import WordTimes
+        vocals = WordTimes(timed)
     tick = Fraction(asset["probe"]["time_base"])
     origin = Fraction(asset["probe"]["start_pts"]) * tick
     lap = max(1, round(fps / 30))
@@ -213,6 +242,17 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         else:
             beat = start_frame + (leave - offset) / speed * fps
             stop = math.floor(beat - Fraction(8, 1000) * fps)
+            if vocals:
+                original = stop
+                stop, crossing = vocal_gap(vocals, song, stop, lap, leave, enter, begin, last)
+                if crossing:
+                    told[n]["timed_words"] = crossing
+                    if told[n]["verdict"] == "clean":
+                        told[n]["verdict"] = "listen"
+                    warnings.append(f"vocal_join: the blend at {float(stop / fps):.2f} s crosses timed singing. Listen to both sides before applying, "
+                                    "or keep the phrase whole and change the film length.")
+                elif original != stop:
+                    told[n]["shift_frames"] = stop - original
         event = {"id": event_id if not n else f"{event_id}-{n + 1}", "asset": asset_id, "start": begin, "duration": stop - begin, "bus": "music"}
         at = max(origin, song(begin) + origin)
         event["source_in"] = at // tick
