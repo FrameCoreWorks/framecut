@@ -436,6 +436,20 @@ class Backtime(unittest.TestCase):
         self.assertAlmostEqual(head + (300 - plan['entry_frame']) / 30, 18.5, places=4)
         self.assertEqual(plan['fade_in_frames'], 3)
 
+    def test_backtime_preserves_the_sound_offset_inside_a_camera_tick(self):
+        from fractions import Fraction
+        from fc_core import span_seconds
+        p = with_music()
+        asset = p['assets']['m']
+        asset['probe'].update(time_base='1/25', start_pts=35, clock={'num': 1, 'den': 25})
+        for accent in (8.023, 8.0 + 1 / 3):
+            plan = plan_music_backtime(p, 'main', 'm', ending=9.6, end_frame=240, land_at=accent)
+            e = plan['event']
+            offset = span_seconds(asset, e, Fraction(30))[0]
+            self.assertAlmostEqual(float(offset), accent - 8, places=9)
+            self.assertAlmostEqual(plan['head_cut_seconds'], float(offset), places=9)
+            validate(apply_operations(p, plan['operations'])[0])
+
     def test_entry_moves_to_a_bar_when_the_bars_are_known(self):
         p = with_music(20)
         beats = {'beats': [i * 0.5 + 0.25 for i in range(40)], 'meter': {'confidence': 'clear'}, 'bars': [{'start': i * 2 + 0.75} for i in range(9)]}
@@ -497,6 +511,23 @@ class Backtime(unittest.TestCase):
                 stream.writeframes(sound.tobytes())
             self.assertAlmostEqual(audible_end(file, max_seconds=1), 31920 / 11025, delta=.011)
 
+    def test_the_last_note_uses_the_selected_sound_on_the_picture_clock(self):
+        from fc_core import file_hash
+        from fc_editor import music_end
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ffmpeg(['-f', 'lavfi', '-i', 'color=s=64x64:r=25:d=16', '-f', 'lavfi', '-i', 'sine=d=4',
+                    '-itsoffset', '0.75', '-f', 'lavfi', '-i', 'sine=d=10', '-map', '0:v', '-map', '1:a', '-map', '2:a',
+                    '-c:v', 'libx264', '-c:a', 'pcm_s16le', str(root / 'concert.mov')])
+            a = ingest(root, 'concert.mov', 'a', audio_index=1)
+            b = ingest(root, 'concert.mov', 'b', audio_index=2)
+            self.assertAlmostEqual(music_end(root, a, -50), 4, delta=.011)
+            self.assertAlmostEqual(music_end(root, b, -50), 10.75, delta=.011)
+            self.assertAlmostEqual(music_end(root, b, -50, max_seconds=3), 10.75, delta=.011)
+            ffmpeg(['-f', 'lavfi', '-i', 'sine=d=8', str(root / 'voice.wav')])
+            b['voice'] = {'path': 'voice.wav', 'sha256': file_hash(root / 'voice.wav')}
+            self.assertAlmostEqual(music_end(root, b, -50, max_seconds=3), 8.75, delta=.011)
+
     def test_replaces_its_own_event_and_flags_other_music(self):
         p = with_music(20)
         p['sequences'][0]['audio'] = [{'id': 'music', 'asset': 'm', 'start': 0, 'duration': 30, 'bus': 'music'},
@@ -504,6 +535,18 @@ class Backtime(unittest.TestCase):
         plan = plan_music_backtime(p, 'main', 'm', ending=18.5)
         self.assertEqual([a['id'] for a in plan['operations'][0]['value']], ['bed', 'music'])
         self.assertTrue(any(w.startswith('music_overlap: bed') for w in plan['warnings']))
+
+    def test_warn_when_a_shot_already_plays_music_even_with_an_empty_audio_lane(self):
+        p = with_music()
+        shot = p['sequences'][0]['clips'][0]
+        shot['bus'] = 'music'
+        def warnings():
+            return [w.split()[1] for w in plan_music_backtime(p, 'main', 'm', 18)['warnings'] if w.startswith('music_overlap:')]
+        self.assertEqual(warnings(), ['take'])
+        shot['mute'] = True
+        self.assertEqual(warnings(), [])
+        shot.update(mute=False, freeze=True)
+        self.assertEqual(warnings(), [])
 
 
 class DenseFrames(unittest.TestCase):

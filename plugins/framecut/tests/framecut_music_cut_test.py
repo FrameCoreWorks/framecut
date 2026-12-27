@@ -226,6 +226,31 @@ class Checking(Base):
     def test_the_same_length_over_and_over_is_mentioned(self):
         self.assertIn("even_rhythm", self.codes(self.check(self.bars(12))))
 
+    def test_four_beats_stay_four_beats_across_a_tempo_change(self):
+        g = grid(first=0, bars=12, sections=((1, 4), (5, 12)))
+        def second(i):
+            return min(i, 16) * .6 + max(0, i - 16) * .48
+        g["beats"] = [second(i) for i in range(48)]
+        for i, bar in enumerate(g["bars"]):
+            bar.update(start=second(i * 4), end=second((i + 1) * 4))
+        for section in g["sections"]:
+            start, stop = section["bars"]
+            section.update(start=second((start - 1) * 4), end=second(stop * 4))
+        g["tempo"] = {"kind": "steps"}
+        r = self.check([60] * 4 + [48] * 8, g=g)
+        self.assertEqual([s["beats"] for s in r["shot_beats"]], [4] * 12)
+        self.assertEqual(len(next(f["clips"] for f in r["findings"] if f["code"] == "even_rhythm")), 12)
+        # Half of the last slow beat and half of the first fast one.
+        r = self.check([385, 27, 40], g=g, fps=50, source=1.6)
+        self.assertEqual(r["shot_beats"][1]["beats"], 1)
+
+    def test_do_not_invent_a_rhythm_after_the_end_of_the_map(self):
+        g = grid(bpm=120, first=0, bars=2, sections=((1, 2),))
+        r = self.check([50] * 12, g=g)
+        self.assertEqual([s["beats"] for s in r["shot_beats"]], [4, 4] + [None] * 10)
+        self.assertNotIn("even_rhythm", self.codes(r))
+        self.assertGreater(r["cuts_outside_the_map"], 0)
+
     def test_the_song_may_start_later_in_the_film(self):
         b = self.bars(4)
         r = self.check([50 + b[0], b[1], b[2]], start=50)
@@ -280,6 +305,32 @@ class Checking(Base):
     def test_a_sequence_without_the_song_is_refused(self):
         with self.assertRaises(FrameCutError):
             self.check([40, 40], g={**grid(), "source_hash": "f" * 64})
+
+    def test_review_a_recorded_performance_under_silent_cutaways(self):
+        g = grid(bpm=120, first=0)
+        p = project()
+        p["assets"]["cam"]["sha256"] = SONG
+        p["assets"]["cam"]["probe"]["has_audio"] = True
+        seq = dict(id="live", duration=200, fps={"num": 25, "den": 1},
+                   clips=[dict(id="stage", asset="cam", duration=200, start=0, source_in=50000)],
+                   overlays=[dict(id="hands", asset="short", start=50, duration=50, mute=True, rect=[0, 0, 1, 1])])
+        p, _ = apply_operations(p, [{"op": "add_sequence", "value": seq}])
+        report = check_music(p, "live", g)
+        self.assertEqual([(c["clip"], c["frame"], c["bar"]) for c in report["cuts"]], [("hands", 50, 3), ("stage", 100, 4)])
+        self.assertEqual([s["beats"] for s in report["shot_beats"]], [4, 4, 8])
+        shot = p["sequences"][0]["clips"][0]
+        for field in ("mute", "freeze"):
+            shot[field] = True
+            with self.assertRaises(FrameCutError):
+                check_music(p, "live", g)
+            del shot[field]
+
+    def test_a_sting_cut_from_the_same_file_cannot_move_the_score(self):
+        g = grid(bpm=120, first=0)
+        p, _ = apply_operations(project(), self.plan(*[{"asset": "cam", "in": 0, "bars": 1} for _ in range(3)], g=g)["operations"])
+        original = check_music(p, "main", g)
+        p["sequences"][0]["audio"].insert(0, dict(id="accent", asset="song", start=0, duration=60, source_in=123456, bus="sfx"))
+        self.assertEqual(check_music(p, "main", g), original)
 
 
 class CommandLine(unittest.TestCase):

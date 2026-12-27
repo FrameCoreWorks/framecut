@@ -163,12 +163,16 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
 
 
 def _decode(path, rate, max_seconds, timeout, audio_filter=None, *, start=0):
+    extra = ["-af", audio_filter] if audio_filter else []
+    seek = ["-ss", f"{start:.9f}"] if start else []
+    return _mono([*seek, "-i", str(path), *extra], rate, max_seconds, timeout)
+
+
+def _mono(inputs, rate, max_seconds, timeout):
     from fc_media import ffmpeg
     with tempfile.TemporaryDirectory(prefix=".framecut-beats-") as tmp:
         pcm = Path(tmp) / "mono.pcm"
-        extra = ["-af", audio_filter] if audio_filter else []
-        seek = ["-ss", f"{start:.9f}"] if start else []
-        ffmpeg([*seek, "-i", str(path), "-t", str(max_seconds), "-vn", *extra, "-ac", "1", "-ar", str(rate), "-f", "s16le", str(pcm)], timeout)
+        ffmpeg([*inputs, "-t", str(max_seconds), "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", str(pcm)], timeout)
         samples = array.array("h")
         samples.frombytes(pcm.read_bytes())
     return samples
@@ -264,17 +268,38 @@ def write_click(path, out, grid, seconds=None, accent_every=None, downbeat=0, ti
 
 def audible_end(path, threshold_db=-50, max_seconds=1200, timeout=300, *, duration=None):
     """Find the final sound above threshold in 10 ms blocks. Bound each decode, not the track."""
-    rate, block = 11025, 110
     if duration is None:
         from fc_media import probe
         duration = probe(path)["duration"]
+    return _last_sound(duration, threshold_db, max_seconds,
+                       lambda start, length, rate: _decode(path, rate, length, timeout, start=start))
+
+
+def music_end(root, asset, threshold_db, max_seconds=1200, timeout=300):
+    """Use the same stream, delay and optional voice as the track on the timeline."""
+    from fc_audio import audio_input
+    from fc_core import confined
+    from fc_music import music_track
+    duration = asset["probe"]["duration"]
+    if not music_track(asset):
+        return audible_end(confined(root, asset["path"], True), threshold_db, max_seconds, timeout, duration=duration)
+
+    def read(start, length, rate):
+        opened, stream, filters = audio_input(root, asset, Fraction(str(start)), Fraction(str(length)), rate)
+        return _mono([*opened, "-map", f"0:{stream}", "-af", ",".join(filters)], rate, length, timeout)
+
+    return _last_sound(duration, threshold_db, max_seconds, read)
+
+
+def _last_sound(duration, threshold_db, max_seconds, read):
+    rate, block = 11025, 110
     require(max_seconds > 0, "Music analysis window must be positive")
     limit = (32768 * 10 ** (threshold_db / 20)) ** 2
     stop = duration
     window = min(60, max_seconds) if duration > max_seconds else max_seconds
     while stop > 0:
         start = max(0, stop - window)
-        samples = _decode(path, rate, stop - start, timeout, start=start)
+        samples = read(start, stop - start, rate)
         for first in reversed(range(0, len(samples), block)):
             chunk = samples[first:first + block]
             if sum(v * v for v in chunk) / len(chunk) > limit:
@@ -339,25 +364,24 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
                         "loop a phrase or start the picture later")
     duration = event_end - start
     require(duration > 0, "The selected music is shorter than one frame")
-    tb, origin = Fraction(asset["probe"]["time_base"]), Fraction(asset["probe"]["start_pts"]) * Fraction(asset["probe"]["time_base"])
-    source_in = round((max(head, Fraction(0)) + origin) / tb)
+    from fc_time import audio_start
     if fade_in_frames is None:
         fade_in_frames = 0 if whole else max(1, round(fps / 10)) if snapped is not None else round(fps / 2)
         fade_in_frames = min(fade_in_frames, duration - 1)
     fade_in_frames = integer(fade_in_frames, "fade-in frames", 0, max(0, duration - 1))
-    event = {"id": event_id, "asset": asset_id, "start": start, "duration": duration, "source_in": source_in, "bus": "music",
+    event = {"id": event_id, "asset": asset_id, "start": start, "duration": duration, **audio_start(asset, max(0, head)), "bus": "music",
              "note": f"Back-timed: track {float(land):.3f} s lands on frame {end_frame}; head cut {float(max(head, 0)):.3f} s."}
     if gain_db:
         event["gain_db"] = gain_db
     if fade_in_frames:
         event["keyframes"] = {"gain_db": [{"frame": 0, "value": -40, "easing": "smooth"}, {"frame": fade_in_frames, "value": 0}]}
-    audio = [e for e in seq.get("audio", []) if e["id"] != event_id]
-    for other in audio:
-        if other.get("bus") == "music" and other.get("start", 0) < event_end and other.get("start", 0) + other["duration"] > start:
-            warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
+    from fc_music import music_overlaps, previous_music
+    audio, replaced = previous_music(seq, event_id)
+    warnings.extend(music_overlaps(project, seq, audio, start, event_end))
     operation = {"op": "set_audio", "sequence": sequence_id, "value": [*audio, event]}
     apply_operations(project, [operation])  # validates the event against the asset (handles, PTS, bus)
     return {"status": "backtime_plan", "sequence": sequence_id, "asset": asset_id, "event": event,
+            **({"replaced": replaced} if replaced else {}),
             "entry_frame": start, "landing_frame": end_frame, "track_landing_seconds": float(land), "track_ending_seconds": float(ending),
             "head_cut_seconds": float(max(head, Fraction(0))), "entry_beat_seconds": float(snapped) if snapped is not None else None,
             "fade_in_frames": fade_in_frames, "warnings": warnings, "operations": [operation],

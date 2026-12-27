@@ -3,6 +3,7 @@ import array
 import math
 import sys
 import wave
+from bisect import bisect_left
 from fractions import Fraction
 from fc_core import ratio, require, round_boundary, source_clock, span_seconds
 from fc_jobs import checkpoint
@@ -31,52 +32,110 @@ def audio_window(start, length, rate):
             f'asetpts=PTS-({float(start):.9f})/TB', f'aresample={rate}:async=1:first_pts=0']
 
 
-def varispeed(root, asset, event, fps, cache):
+SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the place of every sample; the rest is decoded from its start
+
+
+def audio_input(root, asset, relative, length, rate, *, seek_pcm_only=False):
+    """Open the chosen stream on the picture clock, identically for mixing and listening to an excerpt."""
     from fc_voice import sound_of
+    from fc_picture import SEEK_AFTER, SEEK_LEAD
+    sound, stream, onto_clock = sound_of(root, asset)
+    _, origin = source_clock(asset)
+    start_seconds = origin + relative
+    track = next((s for s in asset["probe"].get("streams", []) if s["index"] == asset["probe"]["audio_index"]), {})
+    late = float(track.get("start_time") or 0)
+    seek = float(relative) - SEEK_LEAD - max(0.0, late - float(origin))
+    # As for pictures: decode from shortly before the sound, not from the start of a long recording for every cut.
+    seekable = bool(track) and sound.suffix.lower() in SOUND_SEEKABLE
+    if seek_pcm_only:
+        # Seeking changes some decoded AAC samples. A replacement voice has no codec in the original probe.
+        seekable = sound.suffix.lower() == ".wav" and not asset.get("voice") and str(track.get("codec_name")).startswith("pcm_")
+    early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and seekable else []
+    opened = ["-copyts", *early, "-protocol_whitelist", "file,pipe", "-i", str(sound)]
+    return opened, stream, [*onto_clock, *audio_window(start_seconds, length, rate)]
+
+
+def _blend(raw, indexes, first, np):
+    """Linear interpolation between stereo samples, rounded to nearest even in each channel."""
+    if np is not None and indexes[0] >= first and math.floor(indexes[-1]) + 1 < first + len(raw) // 8:
+        # Subtract in double precision. A jump between opposite peaks will overflow a 32-bit integer.
+        stereo = np.frombuffer(raw, dtype='<i4').reshape(-1, 2).astype(np.float64)
+        position = np.floor(indexes).astype(np.int64)
+        blend = (indexes - position)[:, None]
+        position -= first
+        a = stereo[position]
+        return np.rint(a + (stereo[position + 1] - a) * blend).astype('<i4').tobytes()
+
+    stereo = array.array('i', raw)
+    if sys.byteorder != 'little':
+        stereo.byteswap()
+    values = array.array('i')
+    for index in indexes:
+        position = math.floor(index)
+        blend = index - position
+        for channel in range(2):
+            i = 2 * (position - first) + channel
+            a = stereo[i] if 0 <= i < len(stereo) else 0
+            b = stereo[i+2] if 0 <= i+2 < len(stereo) else a
+            values.append(round(a + (b - a) * blend))
+    if sys.byteorder != 'little':
+        values.byteswap()
+    return values.tobytes()
+
+
+def _retime(reader, writer, event, fps, samples, source_frames):
+    np = None
+    if samples >= 4 * 48000:  # Avoid paying for an import on a short transition.
+        try:
+            import numpy as np
+        except (ImportError, OSError):
+            pass
+    points = speed_points(event)
+    factor = float(fps) / 48000
+    begin = 0
+    for a, b in zip(points, points[1:]):
+        start = a['frame']
+        base = float(source_offset(event, start, fps) * 48000)
+        speed = float(ratio(a['speed']))
+        quadratic = float(ratio(b['speed']) - ratio(a['speed'])) / (2 * (b['frame'] - start))
+
+        def position(u):
+            return base + (speed * u + quadratic * u * u) / factor
+
+        # Split blocks at speed keys on the original floating-point clock, including fractional frame rates.
+        end = bisect_left(range(samples), b['frame'], lo=begin, key=lambda i: i * factor)
+        for offset in range(begin, end, 4096):
+            checkpoint('varispeed:' + event['id'], frame=offset, total=samples, unit='samples')
+            stop = min(offset + 4096, end)
+            if np is None:
+                indexes = [position(i * factor - start) for i in range(offset, stop)]
+            else:
+                indexes = position(np.arange(offset, stop, dtype=np.float64) * factor - start)
+            first = max(0, math.floor(indexes[0]))
+            last = min(source_frames, math.floor(indexes[-1]) + 2)
+            reader.seek(min(first, source_frames) * 8)
+            raw = reader.read(max(0, last - first) * 8)
+            writer.writeframesraw(_blend(raw, indexes, first, np))
+        begin = end
+
+
+def varispeed(root, asset, event, fps, cache):
     from fc_media import ffmpeg
     settings = {'source': asset['sha256'], 'probe': asset['probe'], **({'voice': asset['voice']['sha256']} if asset.get('voice') else {}), 'event': {k:event[k] for k in ('source_in','source_remainder','duration','speed_curve') if k in event}, 'fps':str(fps), 'audio_policy':'continuous-varispeed-pitch-follows-speed'}
     def build(out):
         relative, length = span_seconds(asset,event,fps)
-        _,origin = source_clock(asset)
-        start = relative+origin
         samples = round_boundary(Fraction(event['duration'])/fps*48000)
         source = out.with_name('source.pcm')
         n_source = math.ceil(length*48000)+2
-        sound, stream, onto_clock = sound_of(root, asset)
-        filters = [*onto_clock, *audio_window(start, length, 48000), 'aformat=channel_layouts=stereo']
+        opened, stream, filters = audio_input(root, asset, relative, length, 48000, seek_pcm_only=True)
+        filters.append('aformat=channel_layouts=stereo')
         filters += [f'apad=whole_len={n_source}',f'atrim=end_sample={n_source}']
-        ffmpeg(['-copyts','-protocol_whitelist','file,pipe','-i',str(sound),
-                '-map',f'0:{stream}','-af',','.join(filters),'-c:a','pcm_s32le','-f','s32le',str(source)],cache.timeout)
-        points = speed_points(event)
-        spans = [(a['frame'],b['frame'],float(source_offset(event,a['frame'],fps)*48000),float(ratio(a['speed'])),float(ratio(b['speed'])-ratio(a['speed']))/(2*(b['frame']-a['frame']))) for a,b in zip(points,points[1:])]
-        factor = float(fps)/48000
+        ffmpeg([*opened, '-map', f'0:{stream}', '-af', ','.join(filters),
+                '-c:a', 'pcm_s32le', '-f', 's32le', str(source)], cache.timeout)
         with source.open('rb') as reader, wave.open(str(out),'wb') as writer:
-            source_frames = source.stat().st_size // 8
-            writer.setnchannels(2); writer.setsampwidth(4); writer.setframerate(48000)
-            span_index = 0
-            for offset in range(0,samples,4096):
-                checkpoint('varispeed:'+event['id'], frame=offset, total=samples, unit='samples')
-                indexes = []
-                for index in range(offset,min(offset+4096,samples)):
-                    frame = index*factor
-                    while span_index+1<len(spans) and frame>=spans[span_index][1]: span_index+=1
-                    a,b,base,speed,quadratic = spans[span_index]
-                    u = frame-a
-                    indexes.append(base+(speed*u+quadratic*u*u)/factor)
-                first = max(0,math.floor(indexes[0]))
-                last = min(source_frames,math.floor(indexes[-1])+2)
-                reader.seek(min(first,source_frames)*8)
-                raw = array.array('i',reader.read(max(0,last-first)*8))
-                if sys.byteorder!='little': raw.byteswap()
-                values = array.array('i')
-                for index in indexes:
-                    pos = math.floor(index)-first
-                    blend = index-math.floor(index)
-                    for channel in range(2):
-                        i = 2*pos+channel
-                        a = raw[i] if 0<=i<len(raw) else 0
-                        b = raw[i+2] if 0<=i+2<len(raw) else a
-                        values.append(max(-2147483648,min(2147483647,round(a+(b-a)*blend))))
-                if sys.byteorder!='little': values.byteswap()
-                writer.writeframes(values.tobytes())
+            writer.setnchannels(2)
+            writer.setsampwidth(4)
+            writer.setframerate(48000)
+            writer.setnframes(samples)
+            _retime(reader, writer, event, fps, samples, source.stat().st_size // 8)
     return cache.stage('varispeed',settings,'.wav',build)

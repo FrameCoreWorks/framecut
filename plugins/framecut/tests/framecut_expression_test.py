@@ -92,6 +92,27 @@ class Expression(unittest.TestCase):
             self.assertIsNone(row['shut'])
         self.assertEqual(read[5], [])
 
+    def test_a_series_of_cuts_uses_one_thread_per_model_and_keeps_each_result(self):
+        from unittest.mock import patch
+        import fc_expression
+        import fc_faces
+        import onnxruntime
+        workers = {'fc_faces.py': fc_faces.worker, 'fc_expression.py': fc_expression.worker}
+
+        def here(argv, timeout):
+            workers[Path(argv[1]).name](*argv[2:])
+            return '', ''
+
+        first = scene((380, 200, {}))
+        views = [first, scene((380, 200, {'shut': True})), first]
+        with patch('fc_media.run', here), patch.object(onnxruntime, 'InferenceSession', wraps=onnxruntime.InferenceSession) as sessions:
+            faces = find_faces(views)
+            looks = look_closer(views, faces)
+        self.assertEqual([row[0]['shut'] for row in looks], [False, True, False])
+        self.assertEqual((faces[0], looks[0]), (faces[2], looks[2]))
+        self.assertEqual(sessions.call_count, 3)
+        self.assertEqual([call.args[1].intra_op_num_threads for call in sessions.call_args_list], [1, 1, 1])
+
     def test_takes_name_closed_eyes_at_their_ends_and_measure_the_smile(self):
         rows = compare_takes(self.project, 'cam', self.root, ['0-1.9', '2-3', '1-2.25', '4.1-5.9'])['groups'][0]
         self.assertEqual(rows[0]['notes'], [])

@@ -122,6 +122,29 @@ class Intent(unittest.TestCase):
         with self.assertRaises(FrameCutError):
             check_edit(self.p, "main", intent="typo")
 
+    def test_reaction_review_distinguishes_a_return_a_real_response_and_a_borrowed_look(self):
+        p = project({"id": "talk", "duration": 100, "source_in": 5}, words=[{"start": 1.54, "end": 2.32, "text": "flower?"}],
+                    overlays=[{"id": "opening", "asset": "spare", "start": 0, "duration": 17, "rect": [0, 0, 1, 1]}])
+        seq = p["sequences"][0]
+
+        def point():
+            return check_edit(p, "main", intent="interview")["review_point"]
+
+        self.assertIn("from opening to talk", point()["observation"])
+        look = {"id": "listener", "asset": "cam", "anchor": {"clip": "talk", "offset": 39},
+                "duration": 52, "source_in": 44, "rect": [0, 0, 1, 1], "crop": [.5, 0, .5, 1]}
+        seq["overlays"].append(look)
+        self.assertEqual(point()["at_seconds"], 1.56)
+        for fact in ("listener", "flower?", "1.760 s"):
+            self.assertIn(fact, point()["observation"])
+        look["source_in"] += 50
+        self.assertIn("2.000 s later", point()["observation"])
+        self.assertIn("in sync", point()["try"])
+        look.update(source_in=44, speed={"num": 3, "den": 4})
+        self.assertIn("0.510 s earlier", point()["observation"])
+        seq["clips"][0]["mute"] = True
+        self.assertIn("mute settings", point()["try"])
+
     def test_independent_recordist_and_a_song_that_leaves_before_the_picture(self):
         seq = self.p["sequences"][0]
         seq["clips"][0]["mute"] = True
@@ -143,6 +166,34 @@ class Intent(unittest.TestCase):
 
 
 class Numbers(unittest.TestCase):
+    def test_blink_groups_keep_an_empty_edge_and_short_searches_in_place(self):
+        from unittest.mock import patch
+        from fc_craft import EYE_BATCH, closed_eyes
+        p = project(*[{"duration": 4, "source_in": 10*n} for n in range(29)])
+        seq = p["sequences"][0]
+        shots = [{"clips": [c]} for c in seq["clips"]]
+        groups = []
+
+        def pictures(root, asset, start, length, *args):
+            first = round(start * 25)
+            if first == 20:
+                return []
+            return [(i / 25, first + i) for i in range(round(length * 25))]
+
+        def detect(images, *args):
+            groups.append(len(images))
+            return [[{}] for _ in images]
+
+        def read(images, *args):
+            return [[{"shut": i in (0, 10, 13, 273) or i >= 280, "lids": 0}] for i in images]
+
+        with patch("fc_faces.source_pictures", pictures), patch("fc_faces.find_faces", detect), patch("fc_expression.look_closer", read):
+            found = closed_eyes(p, None, seq, shots)
+        self.assertLessEqual(max(groups), EYE_BATCH)
+        self.assertEqual([(f["clips"][0], f["edge"], f["open_after_frames"]) for f in found],
+                         [("c1", "first", 1), ("c2", "first", 1), ("c2", "last", 1),
+                          ("c28", "last", 1), ("c29", "first", None), ("c29", "last", None)])
+
     def test_a_cutaway_changes_two_pictures_and_keeps_the_live_voice(self):
         c = {'id': 'detail', 'asset': 'spare', 'source_in': 0, 'start': 25, 'duration': 40, 'rect': [0, 0, 1, 1]}
         p = project({'duration': 100}, overlays=[c])
@@ -197,6 +248,35 @@ class Numbers(unittest.TestCase):
         words = [{"id": f"w{i}", "text": "word", "start": i * .5, "end": i * .5 + .45} for i in range(40)]
         r = check_edit(project({"source_in": 0, "duration": 70}, {"source_in": 100, "duration": 150}, {"source_in": 8000, "duration": 60}, words=words), "main")
         self.assertNotIn("long_hold", codes(r))
+
+    def test_review_windows_match_a_full_scan_on_reordered_and_overlapping_speech(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from fc_captions import WordTimes
+        from fc_heard import planned_words
+        from fc_sound import _spoken
+        from fc_speech import check_speech
+        words = [{"id": f"w{i}", "text": f"word{i}.", "start": i * .5, "end": i * .5 + .45} for i in range(800)]
+        words[38]["end"] = 22.6   # a long overlapping word beginning before the 20 s cut
+        p = project(*[{"source_in": i*25, "duration": 150} for i in (220, 375, 20, 118, 22, 84)], words=words)
+        seq = p["sequences"][0]
+        seen, near = [], WordTimes.near
+
+        def count(index, a, b):
+            window = near(index, a, b)
+            seen.append(len(window))
+            return window
+
+        checks = [lambda: check_speech(p, "main"), lambda: planned_words(p, seq),
+                  lambda: _spoken(p, seq, Fraction(25)), lambda: check_edit(p, "main", "short")]
+        for check in checks:
+            seen.clear()
+            with patch.object(WordTimes, "near", count):
+                actual = check()
+            with patch.object(WordTimes, "near", lambda index, a, b: list(zip(index.units, index.spans))):
+                self.assertEqual(actual, check())
+            self.assertTrue(seen)
+            self.assertLess(sum(seen), len(words))
 
     def test_a_late_first_change_is_named_in_a_short_film_only(self):
         clips = [dict(c) for c in GOOD]
@@ -321,6 +401,43 @@ class Pictures(unittest.TestCase):
         self.assertGreater(full["joins"][0]["motion_after_at"][0], .6)            # the moving square is on the right
         self.assertNotIn("jump_cut", codes(full))
 
+    def test_nearby_review_frames_share_a_read_and_keep_their_own_clock(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from fc_media import run
+        from fc_picture import clip_frame, clip_samples
+        asset = json.loads((self.root / "project.json").read_text())["assets"]["cam"]
+        tick = asset["probe"]["clock"]["den"]
+        event = {"id": "move", "duration": 72, "source_in": round(8.05 * tick),
+                 "keyframes": {"zoom": [{"frame": 0, "value": 1}, {"frame": 71, "value": 1.3}]},
+                 "speed_curve": [{"frame": 0, "speed": {"num": 1, "den": 2}}, {"frame": 72, "speed": {"num": 3, "den": 2}}]}
+        delivery, fps, frames = {"width": 160, "height": 90}, Fraction(30), [0, 4, 33, 67, 71]
+        for clip, reads in ((event, 3), ({"id": "hold", "duration": 72, "source_in": tick * 9,
+                                         "freeze": True, "keyframes": event["keyframes"]}, 1)):
+            args = (self.root, asset, clip, delivery, fps)
+            expected = [clip_frame(*args, f, 30).tobytes() for f in frames]
+            self.assertNotEqual(expected[0], expected[-1])
+            with patch("fc_media.run", wraps=run) as decode:
+                self.assertEqual([im.tobytes() for im in clip_samples(*args, frames, 30)], expected)
+                self.assertEqual(decode.call_count, reads)
+
+    def test_an_incomplete_burst_retries_the_original_frames(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from fc_media import run
+        from fc_picture import clip_frame, clip_samples
+        asset = json.loads((self.root / "project.json").read_text())["assets"]["cam"]
+        args = (self.root, asset, {"id": "shot", "duration": 24}, {"width": 160, "height": 90}, Fraction(25))
+        frames = [0, 3]
+        def read(command, *a, **kw):
+            if command[command.index("-frames:v") + 1] == "4":
+                return b"truncated", ""
+            return run(command, *a, **kw)
+        with patch("fc_media.run", side_effect=read) as decode:
+            pictures = [im.tobytes() for im in clip_samples(*args, frames, 30)]
+            self.assertEqual(decode.call_count, 3)
+        self.assertEqual(pictures, [clip_frame(*args, f, 30).tobytes() for f in frames])
+
     def test_a_return_to_the_interview_uses_the_original_frame_after_the_insert(self):
         from unittest.mock import patch
         from fc_picture import clip_frame
@@ -348,6 +465,59 @@ class Pictures(unittest.TestCase):
     def test_a_recording_that_went_silent_counts_as_silence(self):
         _, full = self.check("quiet", (0.4, 40, {}), (4.4, 60, {}), (8.5, 50, {}))
         self.assertEqual([f["message"][:33] for f in full["findings"] if f["code"] == "silent_stretch"], ["Nothing sounds at 4.00-6.00 s: ca"])
+
+    def test_the_sound_under_a_cut_must_actually_play(self):
+        from fc_craft import measure, quiet_clips
+        p = json.loads((self.root / "project.json").read_text())
+        tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+        seq = project({"source_in": 0, "duration": 25, "gain_db": -70},
+                      {"source_in": 5*tick, "duration": 25, "mute": True},
+                      audio=[{"id": "song", "asset": "cam", "source_in": 9*tick, "bus": "music",
+                              "anchor": {"clip": "c1", "offset": 0}, "duration": 50}])["sequences"][0]
+        quiet = quiet_clips(p, self.root, seq)
+        self.assertEqual(quiet, {"song", "c1"})
+        report, _ = measure(p, seq, "short", quiet)
+        self.assertIn("no_sound", codes(report))
+        self.assertEqual(report["cuts_with_sound_running_across"], 0)
+        seq["audio"][0]["source_in"] = tick
+        seq["clips"][0].update(gain_db=0, keyframes={"gain_db": [{"frame": 0, "value": -70}]})
+        quiet = quiet_clips(p, self.root, seq)
+        self.assertEqual(quiet, {"c1"})
+        report, _ = measure(p, seq, "short", quiet)
+        self.assertNotIn("no_sound", codes(report))
+        self.assertEqual(report["cuts_with_sound_running_across"], 1)
+
+    def test_an_applied_voice_can_change_which_part_of_a_recording_is_silent(self):
+        from fc_craft import quiet_clips
+        p = json.loads((self.root / "project.json").read_text())
+        asset = p["assets"]["cam"]
+        tick = asset["probe"]["clock"]["den"]
+        seq = project({"source_in": 0, "duration": 25}, {"source_in": 9*tick, "duration": 25})["sequences"][0]
+        self.assertEqual(quiet_clips(p, self.root, seq), {"c2"})
+        voice = self.root / "late.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=4,adelay=8000", str(voice)], check=True)
+        asset["voice"] = {"path": voice.name}
+        self.assertEqual(quiet_clips(p, self.root, seq), {"c1"})
+
+    def test_peak_checks_reuse_only_equal_windows_and_keep_their_own_names(self):
+        from unittest.mock import patch
+        from fc_craft import quiet_clips
+        from fc_media import run
+        p = json.loads((self.root / "project.json").read_text())
+        tick = p["assets"]["cam"]["probe"]["clock"]["den"]
+        seq = project({"source_in": 0, "duration": 100, "mute": True}, audio=[
+            {"id": f"sound{i}", "asset": "cam", "source_in": second*tick, "start": i*25,
+             "duration": 25, "gain_db": gain, "bus": "sfx"}
+            for i, (second, gain) in enumerate(((9, 0), (1, 0), (1, -80), (9, 0)))])["sequences"][0]
+        with patch("fc_media.run", wraps=run) as calls:
+            self.assertEqual(quiet_clips(p, self.root, seq), {"sound0", "sound2", "sound3"})
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(calls.call_args.args[0].count("-i"), 3)
+
+        # An older log that omits the name of a filter cannot say which window was quiet.
+        with patch("fc_media.run", side_effect=[("", "max_volume: -91 dB"), ("", "max_volume: -91 dB"),
+                                                ("", "max_volume: -10 dB"), ("", "max_volume: -80 dB")]):
+            self.assertEqual(quiet_clips(p, self.root, seq), {"sound0", "sound2", "sound3"})
 
     def test_the_same_picture_again_from_another_moment(self):
         _, full = self.check("alike", (0.2, 30, {}), (4.5, 45, {}), (2.4, 38, {}))

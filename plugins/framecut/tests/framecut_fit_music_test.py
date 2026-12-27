@@ -132,6 +132,43 @@ class FitMusic(unittest.TestCase):
         self.assertEqual(plan['joins'], [])
         self.assertAlmostEqual(plan['speed_percent'], 101, delta=.1)
 
+    def test_rounding_the_rate_cannot_take_the_last_frame_of_a_song(self):
+        from fc_core import span_seconds
+        p = json.loads(json.dumps(self.project))
+        seq = p['sequences'][0]
+        seq.update(fps={'num': 25, 'den': 1}, duration=1600)
+        seq['clips'][0]['duration'] = 1600
+        asset = p['assets']['song']
+        asset['probe']['duration'] = 12.4
+        # At 98.4127% the end would pass the file boundary by just 0.2 microseconds.
+        # Also exercise an early ending, where 317 frames cannot fit the speed limit.
+        for slot, length in [(315, 315), (400, 316)]:
+            plan = plan_fit(p, 'main', 'song', self.root / 'song.wav', 12.4, self.grid, start_frame=9, end_frame=slot + 9, most=0)
+            event, = plan['operations'][0]['value']
+            self.assertEqual((event['start'], event['duration']), (9, length))
+            self.assertEqual(sum(span_seconds(asset, event, Fraction(25))), Fraction(62, 5))
+            self.assertAlmostEqual(plan['ends_early_seconds'], (slot - length) / 25)
+            self.assertLessEqual(abs(plan['speed_percent'] - 100), 2)
+
+    def test_report_when_zero_stretch_leaves_no_room_for_the_last_fraction_of_a_frame(self):
+        p = json.loads(json.dumps(self.project))
+        p['assets']['song']['probe']['duration'] = 12.41
+        plan = plan_fit(p, 'main', 'song', self.root / 'song.wav', 12.41, self.grid, end_frame=380, most=0, stretch=0)
+        self.assertEqual(plan['speed_percent'], 100)
+        self.assertEqual(plan['operations'][0]['value'][0]['duration'], 372)
+        self.assertTrue(any(w.startswith('tail_clipped:') and '10.0 ms' in w for w in plan['warnings']))
+
+    def test_splice_clocks_keep_the_last_source_sample_even_on_coarse_camera_ticks(self):
+        from fc_core import span_seconds
+        p = json.loads(json.dumps(self.project))
+        asset = p['assets']['song']
+        asset['probe'].update(duration=self.ending, time_base='1/25', start_pts=14, clock={'num': 1, 'den': 25})
+        for seconds in (26, 58):
+            plan = self.plan(seconds, p)
+            self.assertGreaterEqual(len(plan['joins']), 1)
+            tail = plan['operations'][0]['value'][-1]
+            self.assertAlmostEqual(float(sum(span_seconds(asset, tail, Fraction(30)))), self.ending, places=6)
+
     def test_a_partial_map_limits_join_search_but_the_song_keeps_its_ending(self):
         import fc_fit
         from unittest.mock import patch
@@ -144,7 +181,11 @@ class FitMusic(unittest.TestCase):
         self.assertAlmostEqual(self.pieces(plan)[-1][3], self.ending, delta=.06)
 
     def test_no_second_analysis_when_no_join_can_win(self):
-        from unittest.mock import patch
+        from unittest.mock import MagicMock, patch
+        window = MagicMock()
+        uncut = plan_fit(self.project, 'main', 'song', window, self.ending, self.grid, 0, round(self.ending * 30))
+        self.assertEqual(uncut['joins'], [])
+        window.__enter__.assert_not_called()
         with patch('fc_fit.portraits', side_effect=AssertionError('unnecessary decode')):
             for factor in (1.019, .981):
                 self.assertEqual(self.plan(self.ending / factor)['joins'], [])
@@ -207,6 +248,93 @@ class FitMusic(unittest.TestCase):
         self.assertEqual([e['id'] for e in plan['operations'][0]['value']], ['music'])
         self.assertEqual(plan['warnings'], [])
 
+    def test_changing_the_recording_or_the_kind_of_ending_replaces_the_whole_fit(self):
+        from fc_editor import plan_music_backtime
+        first = self.plan(26, event_id='song-A')
+        self.assertGreater(len(first['events']), 1)
+        p, _ = apply_operations(self.project, first['operations'])
+        p['assets']['alternate'] = dict(p['assets']['song'])
+        p['sequences'][0]['audio'].append({'id': 'song-A-88', 'asset': 'song', 'start': 1200, 'duration': 90, 'bus': 'music'})
+        refit = plan_fit(p, 'main', 'alternate', self.root / 'song.wav', self.ending, self.grid, end_frame=780, event_id='song-A')
+        ending = plan_music_backtime(p, 'main', 'song', self.ending, end_frame=780, event_id='song-A')
+        for plan, names in [(refit, refit['events']), (ending, ['song-A'])]:
+            self.assertEqual([e['id'] for e in plan['operations'][0]['value']], ['song-A-88', *names])
+            self.assertEqual(plan['replaced'], first['events'])
+        self.assertEqual([e['id'] for e in p['sequences'][0]['audio']], [*first['events'], 'song-A-88'])
+
+    def test_do_not_erase_a_numbered_sound_or_guess_which_cue_to_replace(self):
+        sting = {'id': 'music-2', 'asset': 'song', 'start': 900, 'duration': 90, 'bus': 'sfx'}
+        p, _ = apply_operations(self.project, [{'op': 'set_audio', 'sequence': 'main', 'value': [sting]}])
+        self.assertEqual(self.plan(self.ending, p)['operations'][0]['value'][0], sting)
+        with self.assertRaisesRegex(FrameCutError, 'music-2.*--id'):
+            self.plan(26, p)
+        self.assertEqual(self.plan(26, p, event_id='overture')['operations'][0]['value'][0], sting)
+
+    def test_a_numbered_music_cue_separate_from_the_blend_is_not_part_of_the_fit(self):
+        from fc_editor import plan_music_backtime
+        p, _ = apply_operations(self.project, self.plan(26)['operations'])
+        events = p['sequences'][0]['audio']
+        events[1]['start'] += 60
+        for plan in (self.plan(self.ending, p), plan_music_backtime(p, 'main', 'song', self.ending)):
+            self.assertEqual(plan['operations'][0]['value'][:-1], events[1:])
+
+    def test_recognise_only_a_continuous_chain_of_fitted_crossfades(self):
+        from fc_music import previous_music
+        first = dict(id='bed', asset='song', start=0, duration=480, bus='music',
+                     keyframes={'gain_db': [{'frame': 478, 'value': 0}, {'frame': 480, 'value': -40}]})
+        second = dict(id='bed-2', asset='song', start=478, duration=200, bus='music', fade=1001 / 30000)
+        third = {**second, 'id': 'bed-3', 'start': 676}
+        seq = {'fps': {'num': 60000, 'den': 1001}, 'audio': [third, first, second]}
+        self.assertEqual(previous_music(seq, 'bed'), ([], ['bed', 'bed-2', 'bed-3']))
+        for change in ({'bus': 'sfx'}, {'asset': 'other'}, {'fade': .25}, {'id': 'bed-7'}):
+            seq['audio'] = [first, {**second, **change}, third]
+            self.assertEqual(previous_music(seq, 'bed'), (seq['audio'][1:], ['bed']))
+
+    def test_both_plans_check_music_at_its_anchor_and_ignore_the_muted_take(self):
+        from fc_editor import plan_music_backtime
+        bed = {'asset': 'song', 'duration': 60, 'bus': 'music'}
+        rooms = [{**bed, 'id': 'early', 'anchor': {'clip': 'g', 'offset': 60}},
+                 {**bed, 'id': 'late', 'anchor': {'clip': 'g', 'offset': 1440}},
+                 {**bed, 'id': 'muted', 'start': 0, 'duration': 1000, 'mute': True}]
+        p, _ = apply_operations(self.project, [{'op': 'set_audio', 'sequence': 'main', 'value': rooms}])
+        for plan, name in ((self.plan(26, p), 'early'),
+                           (plan_music_backtime(p, 'main', 'song', self.ending, start_frame=120), 'late')):
+            self.assertEqual([w.split()[1] for w in plan['warnings'] if w.startswith('music_overlap:')], [name])
+
+    def test_music_that_ends_early_leaves_room_for_the_next_cue(self):
+        next_cue = {'id': 'next', 'asset': 'song', 'bus': 'music', 'start': 1500, 'duration': 120}
+        p, _ = apply_operations(self.project, [{'op': 'set_audio', 'sequence': 'main', 'value': [next_cue]}])
+        plan = self.plan(58, p, most=0)
+        self.assertGreater(plan['ends_early_seconds'], 10)
+        self.assertFalse(any('music_overlap' in w for w in plan['warnings']))
+
+    def test_late_join_reel_matches_the_full_mix_on_a_fractional_clock(self):
+        import copy
+        from unittest.mock import patch
+        from fc_fit import write_joins
+        from fc_render import Cache, soundtrack
+        p = copy.deepcopy(self.project)
+        seq = p['sequences'][0]
+        seq['fps'] = {'num': 30000, 'den': 1001}
+        plan = plan_fit(p, 'main', 'song', self.root / 'song.wav', self.ending, self.grid, 427, 1206)
+        self.assertTrue(plan['joins'])
+        saved = copy.deepcopy(plan)
+        cache = Cache(self.root, 'hear', {}, 120)
+        out = self.root / 'late.wav'
+        with patch('fc_render.soundtrack', wraps=soundtrack) as render:
+            write_joins(self.root, p, plan, cache, out)
+        excerpt = render.call_args.args[2]
+        self.assertLess(excerpt['audio'][0]['start'], 427)
+        self.assertLess(excerpt['duration'], seq['duration'])
+        self.assertEqual(plan, saved)
+        full = soundtrack(self.root, p, dict(seq, clips=[], audio=plan['operations'][0]['value']), {}, cache)
+        with wave.open(str(full), 'rb') as source, wave.open(str(out), 'rb') as reel:
+            rate = source.getframerate()
+            for join in plan['joins']:
+                source.setpos(int(Fraction(join['frame'] * 1001, 30000) * rate) - 4 * rate)
+                self.assertEqual(reel.readframes(8 * rate), source.readframes(8 * rate))
+                self.assertFalse(any(reel.readframes(rate // 2)))
+
     def test_from_the_command_line_with_the_joins_to_listen_to(self):
         self.assertEqual(cli('beats', self.root / 'project.json', '--asset', 'song', '--out', 'beats.json')[0], 0)
         song = self.root / next(a['path'] for n, a in json.loads((self.root / 'project.json').read_text())['assets'].items() if n == 'song')
@@ -226,8 +354,34 @@ class FitMusic(unittest.TestCase):
             seconds = w.getnframes() / w.getframerate()
         self.assertAlmostEqual(seconds, sum(8.5 for _ in told['joins']), delta=2.5)
         self.assertTrue(any(raw))
+        from framecut import dry_run_command
+        self.assertEqual(told['next'], dry_run_command((self.root / 'project.json').resolve(), self.project['revision'], 'fit-ops.json', 'fit music'))
+        self.assertIn('joins.wav', told['review'])
         code, made = cli('apply', self.root / 'project.json', '--ops', self.root / 'fit-ops.json', '--base-revision', self.project['revision'], '--reason', 'music')
         self.assertEqual(code, 0, made)
+
+    def test_a_fit_without_joins_offers_a_dry_run_and_no_phantom_audition(self):
+        import io
+        import shlex
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from framecut import main
+        path = self.root / "band's edit.json"
+        original = json.dumps(self.project)
+        path.write_text(original)
+        self.assertEqual(cli('beats', path, '--asset', 'song', '--out', 'grid.json')[0], 0)
+        with redirect_stdout(io.StringIO()) as out, patch('sys.platform', 'linux'):
+            self.assertEqual(main(['fit-music', str(path), '--sequence', 'main', '--asset', 'song', '--beats', 'grid.json',
+                                   '--end-frame', '1266', '--out', 'rate.json', '--ops-out', 'rate only.ops', '--joins-out', 'none.wav']), 0)
+        told = json.loads(out.getvalue())
+        self.assertEqual(told['joins'], [])
+        self.assertFalse((self.root / 'none.wav').exists())
+        self.assertNotIn('none.wav', told['review'])
+        command = shlex.split(told['next'])
+        self.assertIn('--dry-run', command)
+        trial = subprocess.run(command, cwd=self.root.parent, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(trial.stdout)['status'], 'dry_run')
+        self.assertEqual(path.read_text(), original)
 
 
 if __name__ == '__main__':

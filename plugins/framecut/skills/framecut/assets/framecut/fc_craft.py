@@ -12,7 +12,7 @@ from fractions import Fraction
 from statistics import median
 
 from fc_core import FrameCutError, confined, event_start, file_hash, pace, ratio, read_json, require, span_seconds
-from fc_time import covers_picture, timeline_offset, visible_clips
+from fc_time import covers_picture, source_offset, timeline_offset, visible_clips
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
 INTENTS = ("interview", "event", "tutorial", "family", "ad", "documentary", "music")
@@ -38,12 +38,17 @@ def _seconds(frames, fps):
     return round(float(frames / fps), 2)
 
 
-def _talks(project, clip, fps):
-    words = project["analyses"].get(clip["asset"], {}).get("words", [])
-    if clip.get("mute") or not words:
+def _talks(project, clip, fps, sources):
+    from fc_captions import WordTimes
+    name = clip["asset"]
+    if clip.get("mute"):
         return False
-    start, length = map(float, span_seconds(project["assets"][clip["asset"]], clip, fps))
-    spoken = sum(max(0, min(w["end"], start + length) - max(w["start"], start)) for w in words if w.get("start") is not None)
+    if name not in sources:
+        sources[name] = WordTimes([w for w in project["analyses"].get(name, {}).get("words", []) if w.get("start") is not None])
+    if not sources[name].units:
+        return False
+    start, length = map(float, span_seconds(project["assets"][name], clip, fps))
+    spoken = sum(max(0, min(w["end"], start + length) - max(w["start"], start)) for w, _ in sources[name].near(start, start + length))
     return spoken > length / 2
 
 
@@ -99,11 +104,15 @@ def measure(project, seq, kind, quiet=(), check_lengths=True):
     if check_lengths and _seconds(first, fps) > limit["opening"] and total > first:
         report("slow_opening", f"The first edit or change of text or overlay is at {_seconds(first, fps)} s. Check what happens inside the opening shot before trimming it.", [clips[0]["id"]])
     intervals = zip(changes, changes[1:]) if check_lengths else ()
+    sources = {}
     for a, b in intervals:
+        if (b - a) / fps <= limit["hold"]:
+            continue
         shot = next((s for s in reversed(shots) if s["at"] <= a), shots[0])
         moving = any(len({p["value"] for p in track}) > 1 for c in shot["clips"] for k, track in c.get("keyframes", {}).items() if k != "gain_db")
-        allowed = limit["hold"] * (TALKING if any(_talks(project, c, fps) for c in shot["clips"]) else 1)
-        if (b - a) / fps > allowed and not moving and not (a == 0 and "slow_opening" in [f["code"] for f in findings]):
+        if moving or (a == 0 and any(f["code"] == "slow_opening" for f in findings)):
+            continue
+        if (b - a) / fps > limit["hold"] * TALKING or not any(_talks(project, c, fps, sources) for c in shot["clips"]):
             report("long_hold", f"{shot['clips'][0]['id']} holds for {_seconds(b - a, fps)} s ({_seconds(a, fps)}–{_seconds(b, fps)} s). Compare leaving at the end of the action with staying for the response.", [shot["clips"][0]["id"]])
 
     seen = []
@@ -125,11 +134,11 @@ def measure(project, seq, kind, quiet=(), check_lengths=True):
             run = i
 
     live = [c for c in seq["clips"] if assets[c["asset"]]["probe"].get("has_audio") and assets[c["asset"]]["kind"] == "video" and not c.get("mute") and not c.get("freeze") and c["id"] not in quiet]
-    laid_sound = [(event_start(e, seq), event_start(e, seq) + e["duration"]) for e in seq.get("audio", []) if not e.get("mute")]
+    laid_sound = [(event_start(e, seq), event_start(e, seq) + e["duration"]) for e in seq.get("audio", []) if not e.get("mute") and e["id"] not in quiet]
     sounding = [(c["start"], c["start"] + c["duration"]) for c in live] + laid_sound
     silent = [(a, b) for a, b in _uncovered(sounding, total) if (b - a) / fps > limit["silence"]]
     if not sounding:
-        report("no_sound", "The film has no sound at all: no clip sound, music, voice or effect")
+        report("no_sound", f"No active recording, score or effect peaks above {SILENT_DB} dB. Check the mix unless silence is intended.")
     elif silent:
         report("silent_stretch", "Nothing sounds at " + ", ".join(f"{float(a / fps):.2f}-{float(b / fps):.2f} s" for a, b in silent[:8]) + ": carry room tone, music or an effect through, unless the silence is the idea")
     joins = [s["at"] for s in shots[1:]]
@@ -151,23 +160,68 @@ def measure(project, seq, kind, quiet=(), check_lengths=True):
 
 
 def quiet_clips(project, root, seq):
-    """Clips whose own recording holds only digital silence: they have a sound track, and the viewer hears nothing."""
+    """Camera and independent events below the threshold before summing and mastering."""
+    from fc_audio import audio_input
     from fc_media import run
-    fps, assets, quiet = ratio(seq["fps"]), project["assets"], set()
+    from fc_render import audio_events, dialogue_spans, event_audio
+    fps, assets = ratio(seq["fps"]), project["assets"]
+    live = audio_events(project, seq)
+    independent = {e["id"] for e in seq.get("audio", [])}
+    dialogue = dialogue_spans(project, seq, live) if any(e.get("bus") == "music" for e in live) else []
 
-    def peak(clip):
+    def inputs(clip):
         asset = assets[clip["asset"]]
-        start, length = map(float, span_seconds(asset, clip, fps))
-        stream = asset["probe"].get("audio_index")
-        _, log = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-protocol_whitelist", "file,pipe", "-i", str(confined(root, asset["path"], True)),
-                      "-map", f"0:{stream}" if stream is not None else "0:a:0", "-af", "volumedetect", "-f", "null", "-"], 120)
-        found = re.search(r"max_volume: (-?[\d.]+|-inf) dB", log)
-        return clip["id"], float(found.group(1)) if found else None
+        if clip.get("speed_curve"):
+            # A ramp needs a separate varispeed render. Check its complete recording here.
+            opened, stream, filters = audio_input(root, asset, *span_seconds(asset, clip, fps), 48000)
+            filters.append(f"volume={clip.get('gain_db', 0)}dB")
+        else:
+            opened, stream, filters, _, _ = event_audio(root, asset, clip, seq, fps, clip["id"] in independent, dialogue)
+        return tuple(opened), stream, ",".join(filters)
 
-    live = [c for c in seq["clips"] if assets[c["asset"]]["kind"] == "video" and assets[c["asset"]]["probe"].get("has_audio") and not c.get("mute") and not c.get("freeze")]
-    with ThreadPoolExecutor(4) as pool:
-        quiet.update(name for name, level in pool.map(peak, live) if level is not None and level < SILENT_DB)
-    return quiet
+    # Repeated placements with identical input, trim and gain need only one measurement.
+    events = {}
+    for clip in live:
+        events.setdefault(inputs(clip), []).append(clip)
+
+    def groups():
+        group, size, frames = [], 0, 0
+        for key, placements in events.items():
+            weight = sum(map(len, key[0])) + len(key[2]) + 120
+            duration = placements[0]["duration"]
+            # Bound open files and argument length. Long recordings keep their own time budget.
+            if group and (len(group) == 12 or size + weight > 24000 or frames + duration > 180 * fps):
+                yield group
+                group, size, frames = [], 0, 0
+            group.append(key)
+            size += weight
+            frames += duration
+        if group:
+            yield group
+
+    def peaks(group):
+        command = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info"]
+        if len(group) == 1:
+            opened, stream, filters = group[0]
+            _, log = run([*command, *opened, "-map", f"0:{stream}", "-af", filters + ",volumedetect", "-f", "null", "-"], 120)
+            found = re.search(r"max_volume: (-?[\d.]+|-inf) dB", log)
+            return [group[0]] if found and float(found.group(1)) < SILENT_DB else []
+        graph, maps = [], []
+        for i, (opened, stream, filters) in enumerate(group):
+            command.extend(opened)
+            graph.append(f"[{i}:{stream}]{filters},volumedetect@peak{i}[a{i}]")
+            maps.extend(["-map", f"[a{i}]"])
+        _, log = run([*command, "-filter_complex_threads", "1", "-filter_complex", ";".join(graph), *maps, "-f", "null", "-"], 120)
+        levels = {int(i): float(v) for i, v in re.findall(r"volumedetect@peak(\d+)\b[^\r\n]*max_volume: (-?[\d.]+|-inf) dB", log)}
+        # Log formats vary. Never assign a peak by the order in which streams finished.
+        quiet = [key for i, key in enumerate(group) if i in levels and levels[i] < SILENT_DB]
+        for i, key in enumerate(group):
+            if i not in levels:
+                quiet.extend(peaks([key]))
+        return quiet
+
+    with ThreadPoolExecutor(2) as pool:
+        return {e["id"] for quiet in pool.map(peaks, groups()) for key in quiet for e in events[key]}
 
 
 class View:
@@ -218,7 +272,7 @@ def _closer(out, into, delivery, assets):
 
 def look_at_joins(project, root, seq, shots):
     """Both sides of every join as the viewer gets them, plus the pictures for the sheet."""
-    from fc_picture import clip_frame, geometry
+    from fc_picture import clip_samples, geometry
     fps, assets = ratio(seq["fps"]), project["assets"]
     delivery = next((d for d in project["deliverables"] if d["sequence"] == seq["id"]), None)
     if delivery is None:
@@ -240,10 +294,16 @@ def look_at_joins(project, root, seq, shots):
             original = originals[clip["id"]]
             key = clip["id"], clip["start"] + f - event_start(original, seq)
             pair[side] = key
-            wanted[key] = original
+            wanted.setdefault(clip["id"], set()).add(key[1])
         pairs.append(pair)
+
+    def look(name):
+        original, frames = originals[name], sorted(wanted[name])
+        images = clip_samples(root, assets[original["asset"]], original, delivery, fps, frames, 120)
+        return [((name, frame), View(image.convert("RGB"))) for frame, image in zip(frames, images)]
+
     with ThreadPoolExecutor(4) as pool:
-        views = dict(zip(wanted, pool.map(lambda item: View(clip_frame(root, assets[item[1]["asset"]], item[1], delivery, fps, item[0][1], 120).convert("RGB")), wanted.items())))
+        views = dict(pair for group in pool.map(look, wanted) for pair in group)
     shown = [{k: views[v] for k, v in pair.items()} for pair in pairs]
     findings, joins = [], []
     for n, (shot, after) in enumerate(zip(shots, shots[1:])):
@@ -273,10 +333,12 @@ def look_at_joins(project, root, seq, shots):
 
 
 BURST = 12                      # frames in which a blink is over, at 30 a second and slower
+EYE_BATCH = 48                 # each picture also makes two 640 square inputs for the face detector
 
 
 def closed_eyes(project, root, seq, shots, python=None, timeout=600):
     """Shots that begin or end on closed eyes, with how many frames further in they are open again."""
+    from itertools import islice
     from fc_expression import OPEN, look_closer
     from fc_faces import find_faces, source_pictures
     from fc_punch import _covered
@@ -300,13 +362,24 @@ def closed_eyes(project, root, seq, shots, python=None, timeout=600):
         found = find_faces(pictures, python, timeout)
         return [row[0] if row else {"shut": None} for row in look_closer(pictures, [f[:1] for f in found], python, timeout)]
 
+    def inspect(pool, wanted, count):
+        # A long cut can have 480 ends. Release the 960 px pictures before opening the next group.
+        per_group = max(1, EYE_BATCH // count)
+        for start in range(0, len(wanted), per_group):
+            group = wanted[start:start + per_group]
+            pictures = list(pool.map(lambda e: frames(*e, count), group))
+            readings = iter(eyes([p for row in pictures for p in row]))
+            sizes = list(map(len, pictures))
+            del pictures
+            for edge, size in zip(group, sizes):
+                yield edge, list(islice(readings, size))
+
     with ThreadPoolExecutor(3) as pool:
-        looked = [(e, p[0]) for e, p in zip(edges, pool.map(lambda e: frames(*e, 1), edges)) if p]
+        closed = [e for e, row in inspect(pool, edges, 1) if row and row[0]["shut"]]
+        closer = list(inspect(pool, closed, round(BURST * pace(fps)) + 1))
     findings = []
-    for (edge, clip), seen in zip([e for e, _ in looked], eyes([p for _, p in looked])):
-        if not seen["shut"]:
-            continue
-        later = next((n for n, seen in enumerate(eyes(frames(edge, clip, round(BURST * pace(fps)) + 1))) if seen["shut"] is False and seen["lids"] < OPEN), None)
+    for (edge, clip), row in closer:
+        later = next((n for n, seen in enumerate(row) if seen["shut"] is False and seen["lids"] < OPEN), None)
         way = f"{'start' if edge == 'first' else 'end'} it {later} frame{'s' if later > 1 else ''} {'later' if edge == 'first' else 'earlier'}, if no word is lost" if later else "choose another moment, or lay a picture over it"
         findings.append({"code": "eyes_closed_at_cut", "clips": [clip["id"]], "edge": edge, "open_after_frames": later,
                          "message": f"{clip['id']} {'begins' if edge == 'first' else 'ends'} on closed or lowered eyes: {way}"})
@@ -417,11 +490,42 @@ def _review_point(project, seq, intent, shots, joins, quiet):
         return point(s["at"] / fps, f"{s['clips'][0]['id']} holds for {_seconds(end - s['at'], fps)} s.", trial)
 
     if intent == "interview":
-        for shot in shots[1:]:
+        if not dialogue:
+            return shot_at(shots[0], "If we should hear this exchange, check the microphone and mute settings. Otherwise test whether the looks alone carry it.")
+
+        def source_at(event, start, frame):
+            asset = project["assets"][event["asset"]]
+            return span_seconds(asset, event, fps)[0] + source_offset(event, frame - start, fps)
+
+        reveal = None
+        for before, shot in zip(shots, shots[1:]):
+            at, picture = shot["at"], shot["clips"][0]
             for sound, start in dialogue:
-                if start < shot["at"] < start + sound["duration"]:
-                    return point(shot["at"] / fps, f"Dialogue track {sound['id']} runs across the change to {shot['clips'][0]['id']}.",
-                                 "Compare staying with the speaker through the thought with showing a simultaneous listener response. Keep the words fixed.")
+                if not start < at < start + sound["duration"]:
+                    continue
+                if sound["id"] == picture["id"]:
+                    # A return to the speaker after an opening insert can precede the actual reaction shot.
+                    if reveal is None:
+                        reveal = point(at / fps, f"Dialogue track {sound['id']} is already playing at the cut from {before['clips'][-1]['id']} to {picture['id']}.",
+                                       "Compare seeing the speaker on the first word with waiting until the end of the line. When do we need to see who is speaking?")
+                    continue
+                heard = source_at(sound, start, at)
+                words = project["analyses"].get(sound["asset"], {}).get("words", [])
+                word = next((w.get("text") for w in words if w.get("start") is not None and w["start"] <= float(heard) < w["end"]), None)
+                note = f"Dialogue track {sound['id']} continues under {picture['id']}."
+                if word and len(word) <= 80:
+                    note += f" The transcript places “{word}” at this cut."
+                if project["assets"][sound["asset"]]["sha256"] == project["assets"][picture["asset"]]["sha256"]:
+                    last = min(shot["end"], picture["start"] + picture["duration"], start + sound["duration"]) - 1
+                    for frame, where in ((at, "At the cut"), (last, "By the last shared frame")):
+                        gap = source_at(picture, picture["start"], frame) - source_at(sound, start, frame)
+                        if abs(gap) * fps >= .5:
+                            note += f" {where}, the picture comes from {float(abs(gap)):.3f} s {'later' if gap > 0 else 'earlier'} in the same recording."
+                            return point(at / fps, note, "Compare with the same moment in sync. A look from elsewhere can imply an answer that never happened.")
+                    note += f" Picture and sound agree within half a frame at the cut ({float(heard):.3f} s in {picture['asset']})."
+                return point(at / fps, note, "Compare holding on the speaker with a view of the listener. Keep the words fixed and verify the response in the original exchange.")
+        if reveal:
+            return reveal
         return shot_at(shots[0], "Try hearing the next voice before seeing the speaker. Keep the question if the answer depends on it.")
     if intent == "event":
         enabled = {e["id"] for e in sounds}
@@ -484,6 +588,9 @@ def check_edit(project, sequence_id, kind=None, root=None, sheet=None, python=No
     quiet = quiet_clips(project, root, seq) if root is not None else ()
     result, shots = measure(project, seq, kind, quiet, check_lengths)
     result["joins"], sheets, limitations = [], [], []
+    if root is not None and any(e.get("speed_curve") and not e.get("mute") and project["assets"][e["asset"]]["probe"].get("has_audio")
+                                for e in [*seq["clips"], *seq.get("audio", [])]):
+        limitations.append("On speed ramps, silence was checked before retiming and gain automation.")
     if analysis is not None:
         damage, limits = picture_damage(project, seq, root, analysis)
         result["findings"].extend(damage)

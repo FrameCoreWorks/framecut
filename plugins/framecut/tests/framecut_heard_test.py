@@ -57,6 +57,26 @@ class Heard(unittest.TestCase):
         self.assertEqual([f["at_seconds"] for f in found], [1.8, 1.8])
         self.assertEqual(unjudged, [])
 
+    def test_a_long_measurement_keeps_the_same_levels_off_the_process_log(self):
+        from fc_media import run
+        from fc_shots import sound_levels
+        path = self.root / "talk.wav"
+        direct = sound_levels(path, 0, 6, run, 0)
+        folders = []
+
+        def bounded(argv, timeout, cwd):
+            folders.append(Path(cwd))
+            out, errors = run(argv, timeout, cwd)
+            self.assertEqual(out, "")
+            return out, errors
+
+        # The source ends after six seconds even when asked for a six-hour window.
+        long = sound_levels(path, 0, 21600, bounded, 0)
+        self.assertEqual(len(direct), 300)
+        self.assertEqual(list(long), direct)
+        self.assertEqual(len(folders), 1)
+        self.assertFalse(folders[0].exists())
+
     def test_voice_at_cuts_uses_the_picture_clock_and_the_applied_voice(self):
         from fc_core import file_hash
         # At 1.2 on the picture the delayed microphone is 0.6 into a sustained sound. At 0.2 it is silent.
@@ -73,6 +93,38 @@ class Heard(unittest.TestCase):
         subprocess.run(['ffmpeg', '-v', 'error', '-i', str(clean), '-af', 'adelay=800', str(shifted)], check=True)
         asset['voice'] = {'path': shifted.name, 'sha256': file_hash(shifted)}
         self.assertEqual(fc_heard.voice_at_cuts(p, self.root, 'main'), ([], []))
+
+    def test_only_a_complete_verified_measurement_on_this_track_can_serve_the_next_edit(self):
+        from unittest.mock import patch
+        from fc_core import file_hash
+        from fc_media import ingest, inspect_media, recording_levels
+        from fc_shots import sound_levels
+        path = self.root / "takes.mka"
+        subprocess.run(["ffmpeg", "-v", "error", "-stream_loop", "4", "-i", str(self.root / "talk.wav"), "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=121",
+                        "-map", "0:a", "-map", "1:a", "-filter:a:0", "apad=whole_dur=121", "-c:a", "flac", str(path)], check=True)
+        asset = ingest(self.root, path.name, "takes", audio_index=0)
+        seconds = asset["probe"]["duration"]
+        expected = list(recording_levels(self.root, asset, seconds))
+        with patch("fc_shots.sound_levels", wraps=sound_levels) as measure:
+            inspect_media(self.root, asset, self.root / "part", max_seconds=120, cache_project="test")
+            inspect_media(self.root, asset, self.root / "full", cache_project="test")
+            self.assertEqual(measure.call_count, 2)
+            p = self.project()
+            p["assets"]["talk"] = asset
+            p["sequences"][0].update(duration=25, audio=[{"asset": "talk", "id": "cue", "source_in": 500, "start": 0, "duration": 25}])
+            findings, _ = fc_heard.voice_at_cuts(p, self.root, "main", cache_project="test")
+            self.assertEqual([f["at_seconds"] for f in findings], [0.0])
+            self.assertEqual(list(recording_levels(self.root, asset, seconds, "test")), expected)
+            self.assertEqual(measure.call_count, 2)
+            saved, = (self.root / ".framecut/test/cache/levels").glob("*.json")
+            saved.write_text('{"levels":"AAAA","proof":"bad"}')
+            self.assertEqual(list(recording_levels(self.root, asset, seconds, "test")), expected)
+            self.assertEqual(measure.call_count, 3)
+            other = ingest(self.root, path.name, "takes", audio_index=1)
+            self.assertLess(max(recording_levels(self.root, other, seconds, "test", voice=True)), -85)
+            other["voice"] = {"path": "talk.wav", "sha256": file_hash(self.root / "talk.wav")}
+            self.assertGreater(max(recording_levels(self.root, other, seconds, "test", voice=True)), -25)
+            self.assertEqual(measure.call_count, 5)
 
     def test_a_split_that_plays_on_is_not_a_cut(self):
         found, _ = fc_heard.voice_at_cuts(self.project((0, .4), (.4, 1.2)), self.root, "main")

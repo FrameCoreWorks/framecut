@@ -14,7 +14,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
-                     identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
+                     identifier, integer, ratio, read_json, require, round_boundary, span_seconds, validate)
 from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
 from fc_effects import moves
 from fc_captions import ass_document, caption_font, caption_font_warnings, project_captions, sidecars, writing_filter
@@ -619,13 +619,41 @@ def sound_rate(audio, work, timeout, *, trial=None):
 STEMS = {"dialogue": "voices and the clips' own sound", "music": "music, already lowered under speech", "sfx": "effects"}
 
 
-SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the place of every sample; the rest is decoded from its start
 LARGE_WAV = ("-rf64", "auto")    # a plain WAV ends at 4 GB: about three hours of a part in floating point
+
+
+def event_audio(root, asset, e, seq, fps, independent, dialogue):
+    """Inputs, filters and exact sample placement of one event before summing."""
+    from fc_audio import audio_input, gain_expression
+    relative, length = span_seconds(asset, e, fps)
+    opened, stream, filters = audio_input(root, asset, relative, length, 48000)
+    speed = ratio(e.get("speed", {"num": 1, "den": 1}))
+    duration = Fraction(e["duration"]) / fps
+    n = round_boundary(duration * 48000)
+    start_samples = round_boundary(Fraction(event_start(e, seq)) / fps * 48000)
+    filters += [*tempo_filters(speed), "aformat=channel_layouts=stereo"]
+    filters += [f"apad=whole_len={n}", f"atrim=end_sample={n}", f"volume={e.get('gain_db',0)}dB"]
+    from fc_effects import audio_filters
+    gain = gain_expression(e, fps)
+    if gain:
+        filters.append(gain)
+    # Picture effects stay on picture; independent audio owns audio effects.
+    if independent:
+        filters.extend(audio_filters(e.get("effects", [])))
+    for direction, frames in (("in", e.get("_fade_in_frames", 0)), ("out", e.get("_fade_out_frames", 0))):
+        fade = max(float(Fraction(frames) / fps), e.get("fade", 0), EDGE_FADE_SECONDS if e.get("_edge_" + direction) else 0)
+        if fade:
+            filters.append(f"afade=t={direction}:st={0 if direction=='in' else decimal(duration-Fraction(str(fade)))}:d={fade}")
+    duck = e.get("duck_db", DEFAULT_DUCK_DB)
+    if e.get("bus") == "music" and duck < 0 and dialogue:
+        # Smooth ramps follow the speech, not the whole clip; duck_db 0 keeps the music level.
+        filters.append(duck_gain(dialogue, round(10 ** (duck / 20), 4), float(Fraction(event_start(e, seq)) / fps)))
+    return opened, stream, filters, start_samples, n
 
 
 def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=None):
     """The mix at its delivery loudness, or one `bus` of it at the same gain, before any limiter: the parts of a master."""
-    from fc_audio import audio_window, gain_expression, varispeed
+    from fc_audio import varispeed
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
@@ -637,14 +665,13 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=
                 "speech": speech_intervals(project, seq)}
     if bus:
         settings.update(bus=bus, gain_db=gain_db)
-    from fc_voice import sound_of
-    from fc_picture import SEEK_AFTER, SEEK_LEAD
     def build(out):
         def bed(length):
             return ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"], [f"[0:a]atrim=end_sample={length},asetpts=PTS-STARTPTS[silence]"]
         sounds = []       # (input arguments, stream, filters, first sample on the timeline, samples)
         dialogue = dialogue_spans(project, seq, events, settings["speech"])
         heard = [e for e in events if not bus or e.get("bus", "dialogue") == bus]
+        independent = {a["id"] for a in seq.get("audio", [])}
         for e in heard:
             asset = project["assets"][e["asset"]]
             if e.get("speed_curve"):
@@ -653,37 +680,7 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=
                 e = copy.deepcopy(e)
                 e.pop("speed_curve", None); e.pop("source_remainder", None)
                 e["source_in"] = asset["probe"]["start_pts"]
-            sound, stream, onto_clock = sound_of(root, asset)
-            relative, length = span_seconds(asset, e, fps)
-            _, origin = source_clock(asset)
-            start_seconds = origin + relative
-            late = float(next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"]).get("start_time") or 0)
-            seek = float(relative) - SEEK_LEAD - max(0.0, late - float(origin))
-            # As for pictures: decode from shortly before the sound, not from the start of a long recording for every cut.
-            early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and sound.suffix.lower() in SOUND_SEEKABLE else []
-            opened = ["-copyts", *early, "-protocol_whitelist", "file,pipe", "-i", str(sound)]
-            speed = ratio(e.get("speed", {"num": 1, "den": 1}))
-            duration = Fraction(e["duration"]) / fps
-            n = round_boundary(duration * 48000)
-            start_samples = round_boundary(Fraction(event_start(e, seq)) / fps * 48000)
-            filters = [*onto_clock, *audio_window(start_seconds, length, 48000), *tempo_filters(speed), "aformat=channel_layouts=stereo"]
-            filters += [f"apad=whole_len={n}", f"atrim=end_sample={n}", f"volume={e.get('gain_db',0)}dB"]
-            from fc_effects import audio_filters
-            gain = gain_expression(e, fps)
-            if gain:
-                filters.append(gain)
-            # Picture effects stay on picture; independent audio owns audio effects.
-            if e in seq.get("audio", []) or e.get("id") in {a["id"] for a in seq.get("audio", [])}:
-                filters.extend(audio_filters(e.get("effects", [])))
-            for direction, frames in (("in", e.get("_fade_in_frames", 0)), ("out", e.get("_fade_out_frames", 0))):
-                fade = max(float(Fraction(frames) / fps), e.get("fade", 0), EDGE_FADE_SECONDS if e.get("_edge_" + direction) else 0)
-                if fade:
-                    filters.append(f"afade=t={direction}:st={0 if direction=='in' else decimal(duration-Fraction(str(fade)))}:d={fade}")
-            duck = e.get("duck_db", DEFAULT_DUCK_DB)
-            if e.get("bus") == "music" and duck < 0 and dialogue:
-                # Smooth ramps follow the speech, not the whole clip; duck_db 0 keeps the music level.
-                filters.append(duck_gain(dialogue, round(10 ** (duck / 20), 4), float(Fraction(event_start(e, seq)) / fps)))
-            sounds.append((opened, stream, filters, start_samples, n))
+            sounds.append(event_audio(root, asset, e, seq, fps, e["id"] in independent, dialogue))
         groups, size = [[]], 0
         for one in sorted(sounds, key=lambda x: x[3]) if len(sounds) > MOST_INPUTS else sounds:
             weight = sum(len(f) + 1 for f in one[2]) + 80

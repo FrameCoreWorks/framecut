@@ -20,6 +20,23 @@ EVENTS = [{}, {"speed": {"num": 2, "den": 1}}, {"freeze": True}, {"speed_curve":
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is missing")
 class Seek(unittest.TestCase):
+    def test_review_frames_and_sections_keep_the_whole_clips_clock_at_rounding_ties(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=9",
+                            "-video_track_timescale", "12800", "-c:v", "libx264", str(root / "moving.mp4")], check=True)
+            asset = ingest(root, "moving.mp4", "cam")
+            # 50 ms into a 25 Hz source on a 30 Hz timeline. Some pictures land exactly halfway between frames.
+            event = {"id": "c", "duration": 240, "source_in": 640}
+            def decode(span=None):
+                command = fc_picture.decode_command(root, asset, event, Fraction(30), span=span)
+                return subprocess.run(command, check=True, capture_output=True).stdout
+            whole = decode()
+            size = 160 * 90 * 4
+            self.assertEqual(len(whole), 240 * size)
+            for first, count in ((4, 1), (10, 24), (154, 24), (239, 1)):
+                self.assertTrue(decode((first, count)) == whole[first*size:(first+count)*size], (first, count))
+
     def test_one_tick_per_frame_with_a_nonzero_cut(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -44,6 +44,19 @@ class Assembly(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_independent_sound_can_start_between_picture_ticks_on_the_same_recording(self):
+        ffmpeg(['-f', 'lavfi', '-i', 'color=blue:s=160x90:r=25:d=3', '-f', 'lavfi', '-i', 'sine=d=3',
+                '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', str(self.root / 'old.avi')])
+        self.p['assets']['old'] = ingest(self.root, 'old.avi', 'old')
+        plan = plan_assembly(self.p, {'sequence': 'tape', 'fps': 25, 'clips': [{'asset': 'old', 'in': .023, 'out': 2, 'mute': True}],
+                                      'audio': [{'asset': 'old', 'in': .023, 'out': 1.1, 'bus': 'dialogue', 'at': 0}]})
+        picture, = plan['shots']
+        self.assertEqual(picture['actual_in'], .04)
+        sound, = plan['audio']
+        self.assertEqual((sound['actual_in'], sound['duration_frames']), (.023, 27))
+        event, = plan['operations'][0]['value']['audio']
+        self.assertEqual((event['source_in'], event['source_remainder']), (0, {'num': 23, 'den': 1000}))
+
     def test_seventeen_shots_match_hand_written_operations_to_the_frame(self):
         shots = [{'id': f'u{n:02d}', 'asset': 'src', 'in': round(n * 2.13, 2), 'out': round(n * 2.13 + 1.37, 2), 'gain_db': -n % 7}
                  for n in range(17)]

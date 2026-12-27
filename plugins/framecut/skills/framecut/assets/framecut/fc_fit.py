@@ -9,10 +9,13 @@ import copy
 import math
 import re
 import wave
+from contextlib import nullcontext
 from fractions import Fraction
+from os import PathLike
 
 from fc_core import apply_operations, integer, number, ratio, require
-from fc_time import fraction_data
+from fc_music import fit_fade, music_overlaps, previous_music
+from fc_time import audio_start, fraction_data
 from music_map import RATE, _floats, envelopes, note_changes
 
 AROUND = 4                 # beats compared on each side of a join
@@ -200,40 +203,52 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         warnings.append(f"partial_map: joins can only use the first {mapped:g} s. The original ending is at {ending:g} s.")
     # A full-length fit within the allowed speed costs at most .06 in chain().
     # Every cut costs at least JOIN (.1), so comparing beats cannot improve that fit.
-    edges = []
-    if most and not 1 - stretch <= ending / wanted <= 1 + stretch:
+    search = most and not 1 - stretch <= ending / wanted <= 1 + stretch
+    if search:
         require(ending - beats[-1] <= wanted * (1 + stretch),
                 "The music after the last mapped beat alone exceeds the slot. Use backtime-music to keep the ending.", "unsupported_operation")
-        edges = joins(portraits(source, beats, mapped + 1), beats, count, first, words, longer)
-    best = chain(edges, beats, ending, wanted, stretch, most)
-    require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
-    _, path, length = best
-    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", mapped + 1) if path else []
+    # A path is ready to read. Enter a selected-track window only if a join could win.
+    window = nullcontext(source) if not search or isinstance(source, (str, PathLike)) else source
+    with window as track:
+        edges = joins(portraits(track, beats, mapped + 1), beats, count, first, words, longer) if search else []
+        best = chain(edges, beats, ending, wanted, stretch, most)
+        require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
+        _, path, _ = best
+        sound = _floats(track, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", mapped + 1) if path else []
     told, moves = [], []
     for cost, differs, i, j in path:
         shift, alike = aligned(sound, beats[i], beats[j])
         moves.append((exact(beats[i]), exact(beats[j] + shift)))
-        length -= shift
         sections = [next((s["letter"] for s in grid.get("sections", []) if s["start"] - .05 <= beats[k] < s["end"] - .05), None) for k in (i, j)]
         told.append({"leaves": round(beats[i], 3), "enters": round(beats[j] + shift, 3), "bars": round((j - i) / count, 2) if count else None, "beats": j - i, "sections": sections,
                      "unlike": round(differs, 3), "verdict": "clean" if differs <= CLEAR else "listen" if differs <= FAIR else "likely heard"})
-    speed = Fraction(str(round(min(1 + stretch, max(1 - stretch, length / wanted)), 6)))
-    if abs(speed - 1) < Fraction(1, 20000):
+    # Use the actual aligned splices and the file boundary on one clock. Rounding
+    # speed before deciding how many frames fit can drop the entire last attack.
+    skipped = sum(enter - leave for leave, enter in moves)
+    available = Fraction(str(asset["probe"]["duration"])) - skipped
+    length = min(available, exact(ending) - skipped)
+    limit = Fraction(str(stretch)).limit_denominator(10**9)
+    frames = min(end_frame - start_frame, math.floor((available + Fraction(1, 1000)) * fps / (1 - limit)))
+    require(frames > 0 and length > 0, "No music left after the joins. Try backtime-music.", "unsupported_operation")
+    speed = max(1 - limit, min(1 + limit, length * fps / frames))
+    if abs(speed - 1) < Fraction(1, 20000) and length <= frames / fps <= available:
         speed = Fraction(1)
-    early = wanted - length / float(speed)
+    last = start_frame + min(frames, math.ceil(length * fps / speed))
+    clipped = length - speed * (last - start_frame) / fps
+    if clipped > 0:
+        warnings.append(f"tail_clipped: the speed limit leaves {float(clipped * 1000):.1f} ms of the song outside the fit. "
+                        "Check the last note, allow more stretch or use backtime-music.")
+    early = wanted - min(float(length / speed), float((last - start_frame) / fps))
 
     # Place the blend just before the beat when possible.
     vocals = None
     if timed and path:
         from fc_captions import WordTimes
         vocals = WordTimes(timed)
-    tick = Fraction(asset["probe"]["time_base"])
-    origin = Fraction(asset["probe"]["start_pts"]) * tick
     lap = max(1, round(fps / 30))
     events, begin, offset = [], start_frame, Fraction(0)              # song second = offset + speed * seconds since start_frame
     def song(frame):
         return offset + speed * Fraction(frame - start_frame) / fps
-    last = min(end_frame, start_frame + math.ceil(exact(length) / speed * fps))
     for n, (leave, enter) in enumerate([*moves, (None, None)]):
         if leave is None:
             stop = last
@@ -252,11 +267,7 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
                 elif original != stop:
                     told[n]["shift_frames"] = stop - original
         event = {"id": event_id if not n else f"{event_id}-{n + 1}", "asset": asset_id, "start": begin, "duration": stop - begin, "bus": "music"}
-        at = max(origin, song(begin) + origin)
-        event["source_in"] = at // tick
-        rest = at - event["source_in"] * tick
-        if rest:
-            event["source_remainder"] = fraction_data(rest)
+        event.update(audio_start(asset, max(0, song(begin))))
         if speed != 1:
             event["speed_curve"] = [{"frame": f, "speed": fraction_data(speed)} for f in (0, stop - begin)]
         if gain_db:
@@ -266,25 +277,19 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         if n:
             event["fade"] = float(Fraction(lap) / fps)
         elif leave is not None:
-            # Only its end is lowered: a fade of its own would also soften the first note of the film.
-            event["keyframes"] = {"gain_db": [{"frame": stop - begin - lap, "value": 0}, {"frame": stop - begin, "value": -40}]}
+            event["keyframes"] = fit_fade(stop - begin, lap)
         events.append(event)
         if leave is not None:
             told[n]["frame"] = stop
             told[n]["at"] = round(float(Fraction(stop) / fps), 2)
             begin = stop - lap
             offset += enter - leave
-    # The song's file may stop right at its last sound.
     tail = events[-1]
-    over = float((Fraction(tail["source_in"]) * tick - origin + speed * Fraction(tail["duration"]) / fps) - Fraction(str(asset["probe"]["duration"])))
-    if over > 0:
-        tail["duration"] -= math.ceil(over / float(speed) * fps)
-        if "speed_curve" in tail:
-            tail["speed_curve"][-1]["frame"] = tail["duration"]
-    old = [e for e in seq.get("audio", []) if e["id"] != event_id and not (re.fullmatch(re.escape(event_id) + r"-\d+", e["id"]) and e["asset"] == asset_id)]
+    old, replaced = previous_music(seq, event_id)
+    names = {e["id"] for e in events}
     for other in old:
-        if other.get("bus") == "music" and other.get("start", 0) < end_frame and other.get("start", 0) + other["duration"] > start_frame:
-            warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
+        require(other["id"] not in names, f"{other['id']} belongs to another sound. Choose a different --id for this fit.", "edit_conflict")
+    warnings.extend(music_overlaps(project, seq, old, start_frame, tail["start"] + tail["duration"]))
     clean = None
     if any(j["verdict"] == "likely heard" for j in told):
         once = [beats[i] - beats[j] for _, differs, i, j in edges if differs <= CLEAR]
@@ -299,6 +304,7 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     operation = {"op": "set_audio", "sequence": sequence_id, "value": [*copy.deepcopy(old), *events]}
     apply_operations(project, [operation])
     return {"status": "fit_plan", "sequence": sequence_id, "asset": asset_id, "song_seconds": round(ending, 3), "wanted_seconds": round(wanted, 3), "joins": told,
+            **({"replaced": replaced} if replaced else {}),
             **({"clean_lengths_seconds": sorted(clean)} if clean else {}), "speed_percent": round(float(speed) * 100, 3), "ends_early_seconds": round(max(0.0, early), 3), "events": [e["id"] for e in events], "warnings": warnings, "operations": [operation],
             "limitations": ["The joins are chosen by measured likeness of chords and levels, not by ear: listen to each one, above all under singing."]}
 
@@ -306,19 +312,33 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
 def write_joins(root, project, plan, cache, out, around=4.0):
     """A WAV with every join as the film will play it: `around` seconds on each side, half a second of silence between two joins."""
     from fc_render import soundtrack
+    from fc_time import trim_time
     seq = copy.deepcopy(next(s for s in project["sequences"] if s["id"] == plan["sequence"]))
     names = set(plan["events"])
-    seq["audio"] = [e for e in plan["operations"][0]["value"] if e["id"] in names]
+    events = [e for e in plan["operations"][0]["value"] if e["id"] in names]
+    fps, starts, wrote = ratio(seq["fps"]), [], 0
+    # Keep every source start (including its resampling phase). Skip only leading silence
+    # on a whole sample boundary, and leave a second after the excerpts for fades and limiter lookahead.
+    joins = [j["frame"] for j in plan["joins"]]
+    pad = math.ceil((Fraction(str(around)) + 1) * fps)
+    period = (48000 / fps).denominator
+    shift = max(0, min(events[0]["start"], min(joins)) - pad) // period * period
+    stop = min(seq["duration"], max(joins) + pad)
+    seq["duration"], seq["audio"] = stop - shift, []
+    for event in events:
+        length = stop - event["start"]
+        if length < event["duration"]:
+            event = trim_time(event, 0, length, project["assets"][event["asset"]], fps)
+        seq["audio"].append({**event, "start": event["start"] - shift})
     seq["tracks"] = []
     seq["clips"] = []
     mix = soundtrack(root, project, seq, {}, cache)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fps, starts, wrote = ratio(seq["fps"]), [], 0
     with wave.open(str(mix), "rb") as reader, wave.open(str(out), "wb") as writer:
         rate, size = reader.getframerate(), reader.getnchannels() * reader.getsampwidth()
         writer.setparams(reader.getparams())
         for join in plan["joins"]:
-            middle = int(Fraction(join["frame"]) / fps * rate)
+            middle = int(Fraction(join["frame"] - shift) / fps * rate)
             first, last = max(0, middle - int(around * rate)), min(reader.getnframes(), middle + int(around * rate))
             reader.setpos(first)
             starts.append(round((wrote + middle - first) / rate, 2))

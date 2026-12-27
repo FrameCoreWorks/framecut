@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import median
 
-from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, source_clock, span_seconds
+from fc_core import confined, event_start, integer, keys, number, pace, ratio, require, round_boundary, source_clock, span_seconds
 from fc_time import source_offset, timeline_offset, visible_clips
 
 SOUND_MAP = "framecore-sound-map/1"
@@ -91,6 +91,16 @@ class Song:
     def frame(self, second):
         return self.at + round_boundary(self.offset(second)) - self.lead
 
+    def beat_position(self, frame):
+        """Fractional beat on the played map. Allow rounding to the first and last mapped frames."""
+        second = self.source(frame)
+        i = bisect.bisect_right(self.ends, second) - 1
+        if i < 0:
+            return 0 if frame == self.frame(self.ends[0]) else None
+        if i == len(self.ends) - 1:
+            return i if frame == self.frame(self.ends[-1]) else None
+        return i + (second - self.ends[i]) / (self.ends[i + 1] - self.ends[i])
+
     def end_of(self, item, position, name):
         """The frame on which the shot that begins at `position` ends."""
         given = [f for f in END_FIELDS if f in item]
@@ -160,12 +170,10 @@ def same_track(asset, grid):
 @contextmanager
 def music_source(root, asset, seconds=900):
     """The shared beat mapper expects a single track starting at zero. Prepare just its window when needed."""
-    from fc_audio import audio_window
+    from fc_audio import audio_input
     from fc_media import ffmpeg
-    from fc_voice import sound_of
-    sound, stream, onto_clock = sound_of(root, asset)
     if not music_track(asset):
-        yield sound
+        yield confined(root, asset["path"], True)
         return
     probe = asset["probe"]
     length = min(probe["duration"], seconds)
@@ -173,8 +181,8 @@ def music_source(root, asset, seconds=900):
     codec = "pcm_s16le" if not asset.get("voice") and recording.get("sample_fmt") == "s16" else "pcm_f32le"
     with tempfile.TemporaryDirectory(prefix="framecut-song-") as folder:
         target = Path(folder) / "song.wav"
-        filters = [*onto_clock, *audio_window(source_clock(asset)[1], Fraction(str(length)), 48000)]
-        ffmpeg(["-copyts", "-i", str(sound), "-map", f"0:{stream}", "-vn", "-af", ",".join(filters),
+        opened, stream, filters = audio_input(root, asset, 0, Fraction(str(length)), 48000)
+        ffmpeg([*opened, "-map", f"0:{stream}", "-vn", "-af", ",".join(filters),
                 "-ac", "1", "-c:a", codec, "-t", str(length), str(target)])
         yield target
 
@@ -211,6 +219,49 @@ def open_music(project, music, grid, fps):
     return song, item, warnings
 
 
+def fit_fade(duration, lap):
+    """Lower only the end of the first piece, leaving the opening attack intact."""
+    return {"gain_db": [{"frame": duration - lap, "value": 0}, {"frame": duration, "value": -40}]}
+
+
+def previous_music(seq, event_id):
+    """Replace the named event and its chain of fitted blends. Numbered IDs alone can be unrelated sounds."""
+    remaining = {e["id"]: e for e in seq.get("audio", [])}
+    head = remaining.pop(event_id, None)
+    if not head:
+        return list(remaining.values()), []
+    replaced = [event_id]
+    fps = ratio(seq["fps"])
+    lap = max(1, round(fps / 30))
+    if head.get("bus") == "music" and head.get("keyframes") == fit_fade(head["duration"], lap):
+        previous = head
+        while "start" in previous:
+            part = remaining.get(f"{event_id}-{len(replaced) + 1}")
+            if (not part or part["asset"] != head["asset"] or part.get("bus") != "music"
+                    or part.get("start") != previous["start"] + previous["duration"] - lap
+                    or part.get("fade") != float(lap / fps)):
+                break
+            replaced.append(part["id"])
+            previous = remaining.pop(part["id"])
+    return list(remaining.values()), replaced
+
+
+def _sounds(project, seq, remaining):
+    for event in [*seq["clips"], *remaining]:
+        if not event.get("mute") and not event.get("freeze") and project["assets"][event["asset"]]["probe"].get("has_audio"):
+            yield event
+
+
+def music_overlaps(project, seq, remaining, start, end):
+    """Check the proposed cue against existing music on the picture and the independent audio lane."""
+    for event in _sounds(project, seq, remaining):
+        if event.get("bus") != "music":
+            continue
+        at = event_start(event, seq)
+        if at < end and at + event["duration"] > start:
+            yield f"music_overlap: {event['id']} also plays music at frame {max(at, start)}. Listen there and check whether the blend is intended."
+
+
 def _drifts(offsets, period, pace=1):
     """Frames of steady slip over the film, or None. Offsets are unwrapped, because a cut that slips far lands near the next beat."""
     if len(offsets) < 6:
@@ -234,9 +285,12 @@ def check_music(project, sequence_id, grid):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     fps = ratio(seq["fps"])
-    tracks = {e["asset"] for e in seq.get("audio", []) if not e.get("mute")}
+    sounds = list(_sounds(project, seq, seq.get("audio", [])))
+    tracks = {e["asset"] for e in sounds}
     matches = {name for name in tracks if same_track(project["assets"][name], grid)}
-    playing = [e for e in seq.get("audio", []) if not e.get("mute") and e["asset"] in matches]
+    playing = [e for e in sounds if e["asset"] in matches]
+    # An explicit score takes precedence over a sting or camera sound cut from the same recording.
+    playing = [e for e in playing if e.get("bus") == "music"] or playing
     require(playing, "The song of this beats file does not play in the sequence. Run beats on the selected track.", "stale_source")
     songs = []
     score = Song(grid, fps)
@@ -275,16 +329,19 @@ def check_music(project, sequence_id, grid):
                 report("section_without_cut", f"Part {s['letter']} (bar {s['bars'][0]}, {float(Fraction(frame) / fps):.2f} s) begins inside a shot; a change of part usually wants a new picture, or a movement on that beat")
 
     def played(a, b):
-        """Count played source time once through a crossfade between fitted pieces."""
-        seconds = Fraction(0)
+        """Count local beats, counting a crossfade between fitted pieces only once."""
+        count = Fraction(0)
         for at, end, song in songs:
             left, right = max(at, a), min(end, b)
             if left < right:
-                seconds += song.source(right) - song.source(left)
+                first, last = song.beat_position(left), song.beat_position(right)
+                if first is None or last is None:
+                    return None
+                count += last - first
                 a = right
             if a >= b:
                 break
-        return round(2 * seconds / beat) / 2 if seconds else None
+        return round(2 * count) / 2 if count else None
 
     ends = [m for _, m in moments[1:]] + [seq["duration"]]
     lengths = [played(a, b) for (_, a), b in zip(moments, ends)]

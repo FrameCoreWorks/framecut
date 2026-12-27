@@ -36,6 +36,38 @@ def project():
 
 
 class Contracts(unittest.TestCase):
+    def test_varispeed_matches_without_numpy_at_fractional_keys_and_opposite_peaks(self):
+        import io
+        import struct
+        from unittest.mock import patch
+        import numpy as np
+        from fc_audio import _retime
+
+        class Stereo(io.BytesIO):
+            writeframesraw = io.BytesIO.write
+
+        fps = Fraction(30000, 1001)
+        keys = [(0, 1, 2), (1, 1, 2), (41, 4, 1), (95, 1, 4), (103, 2, 3), (149, 1, 1)]
+        event = {'id': 'ramp', 'duration': 149, 'speed_curve': [
+            {'frame': f, 'speed': {'num': n, 'den': d}} for f, n, d in keys]}
+        samples = round(149 * 48000 / fps)
+        low, high = -2147483648, 2147483647
+        raw = struct.pack('<iiiiii', low, high, high, low, 105, -513) * samples
+
+        def sound():
+            written = Stereo()
+            _retime(io.BytesIO(raw), written, event, fps, samples, len(raw) // 8)
+            return written.getvalue()
+
+        with patch.dict(sys.modules, {'numpy': None}):
+            scalar = sound()
+        self.assertEqual(len(scalar), samples * 8)
+        self.assertEqual(struct.unpack_from('<iiiiii', scalar), (low, high, 0, 0, high, low))
+        with patch.object(np, 'arange', wraps=np.arange) as blocks:
+            self.assertTrue(sound() == scalar)
+        self.assertTrue(blocks.called)
+        self.assertLessEqual(max(c.args[1] - c.args[0] for c in blocks.call_args_list), 4096)
+
     def test_long_storyboard_keeps_all_shots_including_the_end(self):
         clips = [{'id': f's{i}', 'start': 75*i, 'duration': 75} for i in range(180)]
         plan = {'sequence': {'clips': clips, 'duration': 75*len(clips)}, 'deliverable': {}}
@@ -388,6 +420,32 @@ class Media(unittest.TestCase):
             colour=sum(ImageStat.Stat(ImageChops.difference(a.convert('RGB').resize((80,45)),b.convert('RGB').resize((80,45)))).mean)/3
         self.assertLess(luma,5)
         self.assertLess(colour,6)
+
+    def test_a_late_ramp_seeks_only_in_known_pcm_and_preserves_every_sample(self):
+        from unittest.mock import patch
+        from fc_audio import audio_input, varispeed
+        from fc_render import Cache
+        ffmpeg(['-f', 'lavfi', '-i', 'anoisesrc=sample_rate=44100:seed=44:duration=12',
+                '-c:a', 'pcm_s16le', str(self.root/'live.wav')])
+        asset = ingest(self.root, 'live.wav', 'live')
+        event = {'id': 'tail', 'source_in': 373831, 'duration': 60,
+                 'speed_curve': [{'frame': 0, 'speed': {'num': 1, 'den': 2}},
+                                 {'frame': 60, 'speed': {'num': 2, 'den': 1}}]}
+
+        def hear(name):
+            cache = Cache(self.root, name, {}, 60)
+            with patch('fc_media.ffmpeg', wraps=ffmpeg) as read:
+                path = varispeed(self.root, asset, event, Fraction(30000, 1001), cache)
+            return file_hash(path), '-ss' in read.call_args.args[0]
+
+        with patch('fc_picture.SEEK_AFTER', 100):
+            reference, sought = hear('whole')
+        self.assertFalse(sought)
+        self.assertEqual(hear('excerpt'), (reference, True))
+        for other in (self.p['assets']['a'], {**asset, 'voice': {'path': 'live.wav'}},
+                      {**asset, 'probe': {**asset['probe'], 'streams': []}}):
+            opened, _, _ = audio_input(self.root, other, 8, 1, 48000, seek_pcm_only=True)
+            self.assertNotIn('-ss', opened)
 
     @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
     def test_speed_ramp_renders_audio_and_maps_captions(self):

@@ -236,7 +236,8 @@ def analyze_all(root, project, out, max_seconds, thumbnails):
         if asset["kind"] == "image":
             continue
         key = inspection_key(asset, max_seconds, thumbnails, tools)
-        data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails, reuse_key=key)
+        data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails,
+                             reuse_key=key, cache_project=project.get("id"))
         summary = analysis_summary(data, f"{out}/{name}")
         assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences", "picture_errors")}
         if summary["picture_errors"]:
@@ -290,6 +291,8 @@ def main(argv=None):
             q.add_argument("--timeout", type=int, default=1800)
         if name in ("transcribe", "check-heard"):
             q.add_argument("--no-cache", action="store_true", help="Recognise afresh without reading or saving a local speech draft in the project cache")
+        if name == "check-speech":
+            q.add_argument("--no-cache", action="store_true", help="Measure sound levels again without reading or saving a local measurement")
         if name == "transcribe":
             q.add_argument("--python", required=True); q.add_argument("--model", required=True); q.add_argument("--language", default="auto")
             q.add_argument("--word-times", action="store_true", help="Request approximate ASR token word times; review them before kinetic delivery")
@@ -468,7 +471,7 @@ def main(argv=None):
             q.add_argument("--land-at", type=float, help="Moment of the track (seconds) to land on --end-frame, such as the final hit; default its audible end")
             q.add_argument("--beats", help="Beat grid JSON from `beats` for this asset: the entry moves to a beat")
             q.add_argument("--fade-in-frames", type=int, help="Gain ramp on the cut entry (default: 3 frames on a beat, 0.5 s otherwise)")
-            q.add_argument("--id", default="music", help="Audio event ID (an existing event with this ID is replaced)")
+            q.add_argument("--id", default="music", help="Replace the audio event with this ID and its fitted music joins")
             q.add_argument("--gain-db", type=float, default=0.0)
             q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
         if name == "fit-music":
@@ -479,7 +482,7 @@ def main(argv=None):
             q.add_argument("--end-frame", type=int, help="Frame the song's own ending lands on (default: the sequence end)")
             q.add_argument("--stretch", type=float, default=2.0, metavar="PERCENT", help="Most the speed may change, 0 to 4 percent; the pitch moves with it (default 2)")
             q.add_argument("--max-joins", type=int, default=6)
-            q.add_argument("--id", default="music", help="Audio event ID; the pieces are ID, ID-2, ID-3 and replace those already there")
+            q.add_argument("--id", default="music", help="Replace the audio event with this ID and its fitted music joins. The pieces are ID, ID-2, ID-3...")
             q.add_argument("--gain-db", type=float, default=0.0)
             q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
             q.add_argument("--joins-out", help="New project-relative WAV: every join with four seconds around it, to check by ear")
@@ -523,7 +526,8 @@ def main(argv=None):
                     result = analyze_all(root, project, args.out, args.max_seconds, args.thumbnails)
                 else:
                     require(args.asset in project["assets"], f"Unknown asset: {args.asset}")
-                    result = analysis_summary(inspect_media(root, project["assets"][args.asset], confined_output(root, args.out), args.max_seconds, args.thumbnails), args.out)
+                    result = analysis_summary(inspect_media(root, project["assets"][args.asset], confined_output(root, args.out), args.max_seconds, args.thumbnails,
+                                                            cache_project=project["id"]), args.out)
             elif cmd in ("import-transcript", "transcribe"):
                 asset = project["assets"][args.asset]
                 if cmd == "import-transcript":
@@ -774,7 +778,7 @@ def main(argv=None):
                 from fc_speech import check_speech
                 result = check_speech(project, args.sequence)
                 from fc_heard import voice_at_cuts
-                voice, unjudged = voice_at_cuts(project, root, args.sequence)
+                voice, unjudged = voice_at_cuts(project, root, args.sequence, cache_project=None if args.no_cache else project["id"])
                 result["findings"] = sorted([*result["findings"], *voice], key=lambda f: f["at_seconds"])
                 result["voice_not_judged"] = unjudged       # music or noise under the voice: the level says nothing there
                 if voice:
@@ -842,17 +846,16 @@ def main(argv=None):
                     result["strong_beats"] = len(grid["accents"]["strong"])
                 result.update(beats=len(grid["beats"]), path=args.out, click=args.click)
             elif cmd == "fit-music":
-                from fc_editor import audible_end
-                from fc_music import same_track
+                from fc_editor import music_end
+                from fc_music import music_source, same_track
                 from fc_fit import plan_fit, write_joins
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
-                source = confined(root, asset["path"], True)
-                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = read_json(confined(root, args.beats, True))
                 require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
-                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
+                ending = music_end(root, asset, args.threshold_db)
+                source = music_source(root, asset, grid.get("analyzed_seconds", 900) + 1)
                 plan = plan_fit(project, args.sequence, args.asset, source, ending, grid, args.start_frame, args.end_frame,
                                 args.stretch, args.max_joins, args.id, args.gain_db)
                 if args.joins_out and plan["joins"]:
@@ -861,25 +864,33 @@ def main(argv=None):
                     plan["joins_file"] = {"path": args.joins_out, "joins_at_seconds": places}
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
-                result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file") if k in plan}
+                result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file", "replaced") if k in plan}
+                if "joins_file" in plan:
+                    review = f"Play {args.joins_out} and check each join for a doubled beat or a broken word."
+                elif plan["joins"]:
+                    review = "Listen at each join time. To hear the joins together, repeat with --joins-out and fresh output paths."
+                else:
+                    review = "No joins to audition. Check the pitch and listen to the last note against the picture."
+                result.update(plan=args.out, ops=args.ops_out, next=dry_run_command(path, project["revision"], args.ops_out, "fit music"),
+                              review=review)
             elif cmd == "backtime-music":
-                from fc_editor import audible_end, plan_music_backtime
+                from fc_editor import music_end, plan_music_backtime
                 from fc_music import same_track
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
-                source = confined(root, asset["path"], True)
-                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = None
                 if args.beats:
                     grid = read_json(confined(root, args.beats, True))
                     require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
-                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
+                ending = music_end(root, asset, args.threshold_db)
                 plan = plan_music_backtime(project, args.sequence, args.asset, ending, args.end_frame, args.start_frame, args.land_at, grid,
                                            args.fade_in_frames, args.id, args.gain_db)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "entry_frame", "landing_frame", "head_cut_seconds", "entry_beat_seconds", "fade_in_frames", "warnings")}
+                if "replaced" in plan:
+                    result["replaced"] = plan["replaced"]
                 result.update(plan=args.out, ops=args.ops_out, next=dry_run_command(path, project["revision"], args.ops_out, "backtime music"),
                               review="Listen to the entry and the ending.")
             elif cmd == "qa-frames":

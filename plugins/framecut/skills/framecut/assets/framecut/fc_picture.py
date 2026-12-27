@@ -97,6 +97,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
     """FFmpeg's command for a clip's source pictures; `span` (first frame, frames) takes only a section of a long shot."""
     from fc_camera import camera_filters
     from fc_render import decimal
+    from fc_shots import picture_input
     source = confined(root, asset['path'], True)
     args = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error', '-threads', '2', '-filter_threads', '1', '-copyts']
     if asset['kind'] == 'image':
@@ -110,7 +111,7 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
         # the source's own, so the filters below pick exactly the same frames. FFmpeg counts -ss from the file's first stream, which is
         # never later than the picture's own start, so the seek can only be earlier.
         args += ['-ss', decimal(reached - SEEK_LEAD)]
-    args += ['-protocol_whitelist', 'file,pipe', '-i', str(source)]
+    args += ['-protocol_whitelist', 'file,pipe', *picture_input(source, asset['probe'])]
     filters = []
     if asset['kind'] != 'image':
         if event.get('freeze'):
@@ -126,8 +127,12 @@ def decode_command(root, asset, event, fps, frame=None, output=None, size=None, 
     else:
         filters += ['setpts=PTS-STARTPTS']
     width, height = size or geometry(asset)
-    filters += [f'fps=fps={fps}:start_time={decimal(Fraction(first)/fps) if first else 0}', *camera_filters(root, asset, (width, height)), 'setsar=1',
-                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=end_frame={count}', TO_RGB,
+    # fps rounds its starting point to the input clock. A fractional tick can tip a half-frame tie
+    # the other way in a still or section. Begin on the preceding shared tick and discard the lead.
+    skip = first % (tick * fps).numerator
+    filters += [f'fps=fps={fps}:start_time={decimal(Fraction(first-skip)/fps)}',
+                f'tpad=stop_mode=clone:stop_duration={decimal(Fraction(2)/fps)}', f'trim=start_frame={skip}:end_frame={skip+count}',
+                *camera_filters(root, asset, (width, height)), 'setsar=1', TO_RGB,
                 *([*spread(), TO_RGB] if deep(asset) else []), 'format=rgba']
     if frame is not None:
         # Every frame of a still is the same picture: take the first instead of decoding the file hundreds of times.
@@ -360,7 +365,7 @@ def encode_files(root, asset, event, delivery, fps, output, timeout, alpha, span
         ffmpeg(['-framerate',str(fps),'-i',str(directory/'render-%08d.png'),'-frames:v',str(count),*encoding,str(output)], timeout)
 
 
-def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, still_cache=None):
+def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, still_cache=None, *, decoded=None):
     from fc_media import run
     from fc_mask import masked
     from fc_steady import steadied
@@ -369,15 +374,45 @@ def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False, s
     # decode_command already ends in RGBA. One frame at the 4096 working limit fits run's 64 MiB cap.
     still = asset['kind'] == 'image' or event.get('freeze')
     size = working_size(asset, event, delivery)
-    command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
-    # The same hold can have many structural moments. Reuse only the last source picture in this board.
-    if still and still_cache is not None:
-        key = tuple(command)
-        if key not in still_cache:
-            still_cache.clear()
-            still_cache[key] = run(command, timeout, binary=True)[0]
-        raw = still_cache[key]
-    else:
-        raw, _ = run(command, timeout, binary=True)
+    raw = decoded
+    if raw is None:
+        command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
+        # The same hold can have many structural moments. Reuse only the last source picture in this board.
+        if still and still_cache is not None:
+            key = tuple(command)
+            if key not in still_cache:
+                still_cache.clear()
+                still_cache[key] = run(command, timeout, binary=True)[0]
+            raw = still_cache[key]
+        else:
+            raw, _ = run(command, timeout, binary=True)
     require(len(raw) == size[0] * size[1] * 4, 'Requested frame could not be decoded', 'render_failed')
     return transform(Image.frombytes('RGBA', size, raw), event, delivery, frame, alpha)
+
+
+def clip_samples(root, asset, event, delivery, fps, frames, timeout, alpha=False):
+    """Review moments in order. Decode neighbours together, transform each on its own animation clock."""
+    from bisect import bisect_left
+    from fc_media import run
+    size = working_size(asset, event, delivery)
+    one = size[0] * size[1] * 4
+    # A short burst saves a seek at each side of a cut. Keep large views and distant samples independent.
+    burst = min(1 + round(fps * .15), (8 * 1024 * 1024) // one)
+    if asset['kind'] == 'image' or event.get('freeze'):
+        burst = 1
+    hold, i = {}, 0
+    while i < len(frames):
+        first = frames[i]
+        stop = bisect_left(frames, first + burst, i + 1)
+        count = frames[stop - 1] - first + 1
+        raw = None
+        if count > 1:
+            command = decode_command(root, asset, event, fps, size=size, span=(first, count))
+            raw, _ = run(command, timeout, binary=True)
+            if len(raw) != count * one:
+                raw = None   # Retry incomplete spans as individual frames.
+        for frame in frames[i:stop]:
+            offset = (frame - first) * one
+            decoded = raw[offset:offset + one] if raw is not None else None
+            yield clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha, still_cache=hold, decoded=decoded)
+        i = stop

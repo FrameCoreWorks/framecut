@@ -92,6 +92,8 @@ def worker(raw, models, out):
     import numpy as np
     import onnxruntime
     options = onnxruntime.SessionOptions()
+    # The landmark passes run in order on one small face, just like the detector on one square.
+    options.intra_op_num_threads = options.inter_op_num_threads = 1
     options.log_severity_level = 3
     points, shapes = (onnxruntime.InferenceSession(str(Path(models) / name), options, providers=['CPUExecutionProvider']) for name in ('face_landmarks_detector.onnx', 'face_blendshapes.onnx'))
     given, wanted = points.get_inputs()[0].name, shapes.get_inputs()[0].name

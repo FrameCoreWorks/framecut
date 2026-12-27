@@ -15,7 +15,7 @@ from fractions import Fraction
 
 from fc_captions import CAPTION_FONT
 from fc_core import FrameCutError, apply_operations, event_start, identifier, keys, number, ratio, require, round_boundary
-from fc_time import fraction_data
+from fc_time import audio_start, fraction_data
 
 SPEC_FIELDS = ("sequence", "fps", "motion", "place", "replace", "background", "music", "intro", "clips", "outro", "cutaways", "audio", "deliverable")
 CLIP_FIELDS = ("id", "asset", "in", "out", "seconds", "speed", "gain_db", "mute", "fit", "crop", "transition",
@@ -236,9 +236,8 @@ def _audio(project, item, index, clips, duration, fps, warnings):
     require(asset["probe"].get("has_audio"), f"{event_id}: {asset_id} has no audio stream")
     start, placement = _placement(event_id, item, clips, duration, fps)
     available = Fraction(str(asset["probe"]["duration"]))
-    requested_in = _seconds(item.get("in", 0), f"{event_id} in")
-    require(requested_in < available, f"{event_id}: in is past the end of {asset_id}")
-    source_in, actual_in = _source(asset, requested_in)
+    actual_in = _seconds(item.get("in", 0), f"{event_id} in")
+    require(actual_in < available, f"{event_id}: in is past the end of {asset_id}")
     source_frames = int((available - actual_in) * fps + Fraction(1, 1000) * fps)  # whole frames the source can fill
     if item.get("until_end"):
         require(item["until_end"] is True and "out" not in item, f"{event_id}: until_end is true and takes no \"out\"")
@@ -246,7 +245,7 @@ def _audio(project, item, index, clips, duration, fps, warnings):
     else:
         require("out" in item, f"{event_id}: give \"out\" source seconds or \"until_end\": true")
         requested_out = _seconds(item["out"], f"{event_id} out")
-        require(requested_in < requested_out, f"{event_id}: out must be after in")
+        require(actual_in < requested_out, f"{event_id}: out must be after in")
         frames = round_boundary((requested_out - actual_in) * fps)
     if frames > source_frames:
         warnings.append(f"{event_id}: the source ends {float(available):.3f} s; the event stops there")
@@ -255,12 +254,12 @@ def _audio(project, item, index, clips, duration, fps, warnings):
         warnings.append(f"{event_id}: trimmed at the end of the sequence (audio never lengthens it)")
         frames = duration - start
     require(frames >= 1, f"{event_id}: shorter than one frame")
-    event = {"id": event_id, "asset": asset_id, **placement, "duration": frames, "source_in": source_in, "bus": item["bus"]}
+    event = {"id": event_id, "asset": asset_id, **placement, "duration": frames, **audio_start(asset, actual_in), "bus": item["bus"]}
     for field in ("gain_db", "fade", "duck_db", "note"):
         if field in item:
             event[field] = copy.deepcopy(item[field])
     row = {"id": event_id, "asset": asset_id, "bus": item["bus"], "start_frame": start, "start_seconds": float(Fraction(start) / fps),
-           "duration_frames": frames, "source_in_pts": source_in, "actual_in": float(actual_in),
+           "duration_frames": frames, "source_in_pts": event["source_in"], "actual_in": float(actual_in),
            "actual_out": float(actual_in + Fraction(frames) / fps)}
     return event, row
 
@@ -390,8 +389,8 @@ def plan_assembly(project, spec, grid=None):
             "shots": shots, "audio": sounds, "warnings": warnings, "operations": operations,
             **({"cutaways": cutaways} if cutaways else {}),
             "dry_run": {"status": "PASS", "invalidated": invalidated, "impact": change_impact(project, candidate)},
-            "limitations": ["Seconds are rounded once to frames and source PTS with the engine's rounding; out_error_frames shows the "
-                            "difference from the asked out point.",
+            "limitations": ["Shots use whole source ticks and timeline frames. See out_error_frames for the difference from the requested out point. "
+                            "Independent audio can start between source ticks.",
                             "A transition overlaps the end of the previous shot and the start of this one: the film is shorter by its length.",
                             "Picture fades are opacity keyframes over the sequence background; audio fades are the shot's own \"fade\".",
                             "Nothing is saved: apply the operations file with --dry-run, review, then apply."]}

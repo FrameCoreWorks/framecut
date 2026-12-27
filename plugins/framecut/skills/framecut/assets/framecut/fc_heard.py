@@ -8,8 +8,8 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 
 import fc_shots
-from fc_core import FrameCutError, confined, event_start, file_hash, fingerprint, ratio, read_json, require, source_clock, span_seconds
-from fc_media import probe, run, transcribe
+from fc_core import FrameCutError, confined, event_start, file_hash, fingerprint, ratio, read_json, require, span_seconds
+from fc_media import probe, recording_levels, transcribe
 from fc_speech import FILLERS, _bare, _is, _keeps
 from fc_time import timeline_offset
 
@@ -39,8 +39,7 @@ def _joined(first, second):
         and abs(first[3] + first[4] - second[3]) < 1e-7  # Only float roundoff on the timeline. One missing frame is audible.
 
 
-def voice_at_cuts(project, root, sequence_id):
-    from fc_voice import sound_of
+def voice_at_cuts(project, root, sequence_id, *, cache_project=None):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     events, levels, findings, not_judged = _events(project, seq), {}, [], []
@@ -48,8 +47,7 @@ def voice_at_cuts(project, root, sequence_id):
         asset = project["assets"][asset_id]
         if not asset["probe"].get("has_audio"):
             continue
-        sound, stream, onto_clock = sound_of(root, asset)
-        measured = fc_shots.sound_levels(sound, stream, asset["probe"]["duration"], run, source_clock(asset)[1], onto_clock)
+        measured = recording_levels(root, asset, asset["probe"]["duration"], cache_project, voice=True)
         gate = fc_shots.pauses(measured, asset["probe"]["duration"])[1]
         if not gate or gate["loud_db"] - gate["quiet_db"] < FLAT:
             not_judged.append(asset_id)
@@ -72,10 +70,15 @@ def voice_at_cuts(project, root, sequence_id):
 
 def planned_words(project, seq):
     """The project's words where the film plays them, with the join each one stands beside."""
+    from fc_captions import WordTimes
     words, events, fps = [], _events(project, seq), ratio(seq["fps"])
+    sources = {}
     for n, event in enumerate(events):
-        source = [w for w in project["analyses"][event[0]["asset"]].get("words", []) if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))]
-        inside = [w for w in source if event[1] <= (w["start"] + w["end"]) / 2 < event[2]]
+        asset = event[0]["asset"]
+        if asset not in sources:
+            sources[asset] = WordTimes([w for w in project["analyses"][asset].get("words", [])
+                                        if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))])
+        inside = [w for w, _ in sources[asset].near(event[1], event[2]) if event[1] <= (w["start"] + w["end"]) / 2 < event[2]]
         opens = _joined(events[n - 1] if n else None, event)
         closes = _joined(event, events[n + 1] if n + 1 < len(events) else None)
         for i, w in enumerate(inside):
