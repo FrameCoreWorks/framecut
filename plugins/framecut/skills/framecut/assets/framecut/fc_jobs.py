@@ -88,7 +88,7 @@ def cancel(root, project_id, job_id):
 
 
 def validate_request(request):
-    keys(request, ('kind', 'deliverable', 'out', 'mode', 'timeout', 'max_disk_mb', 'panels'), ('kind', 'deliverable', 'out'))
+    keys(request, ('kind', 'deliverable', 'out', 'mode', 'timeout', 'max_disk_mb', 'panels', 'reuse'), ('kind', 'deliverable', 'out'))
     require(request['kind'] in ('render', 'storyboard'), 'Unknown job kind')
     identifier(request['deliverable'])
     require(request.get('mode', 'preview') in ('preview', 'final', 'master'), 'Unknown render mode')
@@ -171,7 +171,8 @@ def worker(project_path, job_id):
                 result = render(project, path.parent, request['deliverable'], request['out'], request.get('mode', 'preview'), request.get('timeout'), request.get('max_disk_mb'))
             else:
                 from fc_board import storyboard
-                result = storyboard(project, path.parent, request['deliverable'], request['out'], request.get('panels'), request.get('timeout') or 600)
+                result = storyboard(project, path.parent, request['deliverable'], request['out'], request.get('panels'), request.get('timeout') or 600,
+                                    reuse=request.get('reuse'))
             state.update(status='completed', result=result, stage='completed')
         except BaseException as error:
             state.update(status='cancelled' if getattr(error, 'code', None) == 'cancelled' or isinstance(error, KeyboardInterrupt) else 'failed',

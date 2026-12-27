@@ -8,9 +8,10 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 
 import fc_shots
-from fc_core import confined, event_start, file_hash, fingerprint, ratio, read_json, require, span_seconds
+from fc_core import confined, event_start, file_hash, fingerprint, ratio, read_json, require, source_clock, span_seconds
 from fc_media import probe, run, transcribe
-from fc_speech import FILLERS, _bare, _is
+from fc_speech import FILLERS, _bare, _is, _keeps
+from fc_time import timeline_offset
 
 STEP = fc_shots.STEP
 NEAR_LOUD = 10.0        # decibels under this recording's loud voice; a cut inside a held sound stays above it on both sides
@@ -35,10 +36,11 @@ def _events(project, seq):
 def _joined(first, second):
     """The second stretch goes on where the first one stops: nothing was cut."""
     return first is not None and second is not None and first[0]["asset"] == second[0]["asset"] and abs(first[2] - second[1]) <= .045 \
-        and abs(first[3] + first[4] - second[3]) <= .045
+        and abs(first[3] + first[4] - second[3]) < 1e-7  # Only float roundoff on the timeline. One missing frame is audible.
 
 
 def voice_at_cuts(project, root, sequence_id):
+    from fc_voice import sound_of
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     events, levels, findings, not_judged = _events(project, seq), {}, [], []
@@ -46,7 +48,8 @@ def voice_at_cuts(project, root, sequence_id):
         asset = project["assets"][asset_id]
         if not asset["probe"].get("has_audio"):
             continue
-        measured = fc_shots.sound_levels(confined(root, asset["path"], True), asset["probe"]["audio_index"], asset["probe"]["duration"], run)
+        sound, stream, onto_clock = sound_of(root, asset)
+        measured = fc_shots.sound_levels(sound, stream, asset["probe"]["duration"], run, source_clock(asset)[1], onto_clock)
         gate = fc_shots.pauses(measured, asset["probe"]["duration"])[1]
         if not gate or gate["loud_db"] - gate["quiet_db"] < FLAT:
             not_judged.append(asset_id)
@@ -69,10 +72,9 @@ def voice_at_cuts(project, root, sequence_id):
 
 def planned_words(project, seq):
     """The project's words where the film plays them, with the join each one stands beside."""
-    words, events = [], _events(project, seq)
+    words, events, fps = [], _events(project, seq), ratio(seq["fps"])
     for n, event in enumerate(events):
         source = [w for w in project["analyses"][event[0]["asset"]].get("words", []) if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))]
-        pace = event[4] / max(1e-6, event[2] - event[1])
         inside = [w for w in source if event[1] <= (w["start"] + w["end"]) / 2 < event[2]]
         opens = _joined(events[n - 1] if n else None, event)
         closes = _joined(event, events[n + 1] if n + 1 < len(events) else None)
@@ -82,7 +84,8 @@ def planned_words(project, seq):
                 beside = "after"
             if i >= len(inside) - BESIDE and not closes and (beside is None or len(inside) - 1 - i < i):
                 beside = "before"
-            words.append({"text": w["text"], "at": event[3] + (w["start"] - event[1]) * pace, "event": event[0]["id"], "beside": beside,
+            offset = timeline_offset(event[0], max(0, w["start"] - event[1]), fps)
+            words.append({"text": w["text"], "at": event[3] + float(offset / fps), "event": event[0]["id"], "beside": beside,
                           "cut": event[3] if beside == "after" else event[3] + event[4]})
     return sorted(words, key=lambda w: w["at"])
 
@@ -99,29 +102,54 @@ def _same(first, second):
     return first == second or SequenceMatcher(None, first, second, autojunk=False).ratio() >= SAME
 
 
-def compare_words(planned, heard, language):
-    """Planned words that the finished film does not give back, split into those beside a join and the rest."""
+def _key(text, language):
+    # Preserve the spelling of a number, negation or qualification even if it sounds close to another word.
+    if _keeps(language, text) or language in ("auto", "unknown") and (_keeps("en", text) or _keeps("pl", text)):
+        return _bare(text).casefold().replace("’", "'").replace("−", "-"), True
+    return _sound(text), False
+
+
+def compare_words(planned, heard, language, *, changes=None):
+    """Missing words beside a join and elsewhere. Optionally separate meaning changes, including insertions."""
     planned = [w for w in planned if _bare(w["text"]) and not _is(FILLERS, language, w["text"])]
-    want = [_sound(w["text"]) for w in planned]
-    got = [_sound(w["text"]) for w in heard if _bare(w["text"])]
+    heard = [w for w in heard if _bare(w["text"])]
+    want = [_key(w["text"], language) for w in planned]
+    got = [_key(w["text"], language) for w in heard]
     missing = []
     for tag, a, b, c, d in SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
-        if tag == "equal" or a == b:
+        if tag == "equal":
             continue
-        there, place, spelt = got[c:d], 0, [w["text"] for w in heard if _bare(w["text"])][c:d]
+        instead = " ".join(w["text"] for w in heard[c:d])
+        critical = any(flag for _, flag in want[a:b] + got[c:d])
+        if critical and changes is not None:
+            context = planned[a:b] or planned[a:a + 1] or planned[-1:]
+            at = heard[c].get("start") if c < d else None
+            if at is None:
+                at = context[0]["at"] if context else 0
+            words = [w["text"] for w in planned[a:b]]
+            changes.append({"code": "meaning_mismatch", "at_seconds": round(at, 2),
+                            "events": list(dict.fromkeys(w["event"] for w in context)), "words": words, "heard": instead,
+                            "message": f'Check the number, negation or qualification at {at:.2f} s. Planned “{" ".join(words) or "—"}”, heard “{instead or "—"}”. Listen for a change of meaning.'})
+            if b - a < LOST_RUN:
+                continue
+        if a == b:
+            continue
         # One word heard as two, or two as one, is still the same speech.
-        if there and _same("".join(want[a:b]), "".join(there)) and abs(len("".join(want[a:b])) - len("".join(there))) <= 2:
+        first = "".join(key for key, _ in want[a:b])
+        second = "".join(key for key, _ in got[c:d])
+        if not critical and second and abs(len(first) - len(second)) <= 2 and _same(first, second):
             continue
+        place = c
         for i in range(a, b):
-            match = next((k for k in range(place, len(there)) if _same(want[i], there[k])), None)
+            match = next((k for k in range(place, d) if not want[i][1] and not got[k][1] and _same(want[i][0], got[k][0])), None)
             if match is None:
-                missing.append((planned[i], " ".join(spelt), i))
+                missing.append((planned[i], instead, i))
             else:
                 place = match + 1
     return [m for m in missing if m[0]["beside"]], [m for m in missing if not m[0]["beside"]], len(planned)
 
 
-def check_heard(project, root, bundle, python, model, language=None, timeout=1800):
+def check_heard(project, root, bundle, python, model, language=None, timeout=1800, *, cache=True):
     folder = confined(root, bundle)
     receipt = read_json(folder / "receipt.json")
     require(receipt["project_hash"] == fingerprint(project), "Delivery belongs to a different project revision", "stale_revision")
@@ -134,14 +162,17 @@ def check_heard(project, root, bundle, python, model, language=None, timeout=180
     video = f"{bundle}/video.mp4"
     path = confined(root, video, True)
     asset = {"path": video, "probe": probe(path), "sha256": file_hash(path)}
-    heard = transcribe(root, asset, python, model, language, timeout, True)["words"]
-    beside, elsewhere, total = compare_words(planned, heard, language)
+    heard = transcribe(root, asset, python, model, language, timeout, words_only=True,
+                       cache_project=project.get("id") if cache else None)["words"]
+    changes = []
+    beside, elsewhere, total = compare_words(planned, heard, language, changes=changes)
     joins = {}
     for word, instead, _ in beside:
         joins.setdefault((round(word["cut"], 2), word["beside"], word["event"]), []).append((word["text"], instead))
     findings = [{"code": "word_lost_at_cut", "at_seconds": cut, "events": [event], "words": [w for w, _ in words],
                  "message": f"{'Before' if side == 'before' else 'After'} the cut at {cut:.2f} s the plan says \"{' '.join(w for w, _ in words)}\"; the film was heard as \"{words[0][1] or 'nothing'}\". Listen there"}
                 for (cut, side, event), words in sorted(joins.items())]
+    findings.extend(changes)
     run_of = []
     for word, instead, i in [*elsewhere, (None, "", None)]:
         if run_of and i != run_of[-1][2] + 1:

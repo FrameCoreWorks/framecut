@@ -1,17 +1,31 @@
 """Editor helpers that plan work for review: a silence cut plan as native operations, and a beat grid for cutting to music.
 Neither applies anything; the host reviews the plan and runs `apply --dry-run` before saving a revision."""
 import array
-import copy
 import math
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_core import FrameCutError, apply_operations, event_start, integer, pace, ratio, require, round_boundary, span_seconds
+from fc_core import MAX_OPERATIONS, FrameCutError, apply_operations, event_start, integer, pace, ratio, require, round_boundary, span_seconds
 
 
 def _frame_of(clip, rel_start, seconds, fps):
     speed = ratio(clip.get("speed", {"num": 1, "den": 1}))
     return clip["start"] + (Fraction(str(seconds)) - rel_start) / speed * fps
+
+
+def _merge_cuts(cuts):
+    """Combine duplicate or touching removals only after giving each pause its speech pads."""
+    merged = []
+    for cut in sorted(cuts, key=lambda c: c["start"]):
+        if not merged or merged[-1]["clip"] != cut["clip"] or merged[-1]["end"] < cut["start"]:
+            merged.append(cut)
+            continue
+        last = merged[-1]
+        last["end"] = max(last["end"], cut["end"])
+        last["frames"] = last["end"] - last["start"]
+        last["source_seconds"][1] = max(last["source_seconds"][1], cut["source_seconds"][1])
+        last["silence"] = [min(last["silence"][0], cut["silence"][0]), max(last["silence"][1], cut["silence"][1])]
+    return merged[::-1]
 
 
 def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=None, post_pad=None, min_cut=None):
@@ -27,7 +41,6 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
     for value, name in ((pre_pad, "pre pad"), (post_pad, "post pad")):
         integer(value, name, 0, 120)
     integer(min_cut, "minimum cut", 1, 100000)
-    require(isinstance(silences, list) and len(silences) <= 5000, "Silences must be a bounded list")
     clips = seq["clips"]
     assets = {c["asset"] for c in clips}
     if asset_id is None:
@@ -35,7 +48,22 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
         asset_id = next(iter(assets))
     require(asset_id in project["assets"], "Unknown asset")
     asset = project["assets"][asset_id]
-    words = [w for w in project.get("analyses", {}).get(asset_id, {}).get("words", []) if w.get("start") is not None and w.get("end") is not None]
+    if isinstance(silences, dict):
+        if "source_hash" in silences:
+            require(silences["source_hash"] == asset["sha256"], f"Pauses belong to a different recording. Use the analysis for {asset_id}.")
+            probe = asset["probe"]
+            if sum(s.get("codec_type") == "audio" for s in probe.get("streams", [])) > 1:
+                require(silences.get("audio_index") == probe["audio_index"],
+                        f"Pauses are from a different or unknown microphone. Analyze {asset_id} again with a new --out folder.")
+        silences = silences.get("silences")
+    require(isinstance(silences, list) and len(silences) <= 5000, "Silences must be a bounded list")
+    from fc_captions import WordTimes
+    from fc_speech import _touches, _untimed
+    speech = project.get("analyses", {}).get(asset_id, {})
+    units = speech.get("words") or speech.get("segments", [])
+    words = WordTimes([w for w in units if w.get("start") is not None and w.get("end") is not None])
+    gaps = list(_untimed(units)) if len(words.units) < len(units) else []
+    pauses = WordTimes(silences) if len(clips) > 1 else None
     ids = {e["id"] for lane in ("clips", "audio", "overlays", "texts") for e in seq.get(lane, [])}
     cuts, skipped = [], []
     for index, clip in enumerate(clips):
@@ -43,8 +71,9 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
             continue
         rel_start, length = span_seconds(asset, clip, fps)
         end_frame = clip["start"] + clip["duration"]
-        for silence in silences:
-            s, e = Fraction(str(silence["start"])), Fraction(str(silence["end"]))
+        nearby = pauses.near(rel_start, rel_start + length) if pauses else ((row, None) for row in silences)
+        for silence, span in nearby:
+            s, e = span or (Fraction(str(silence["start"])), Fraction(str(silence["end"])))
             if e <= rel_start or s >= rel_start + length:
                 continue
             where = {"clip": clip["id"], "silence": [float(s), float(e)]}
@@ -58,8 +87,11 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
                 continue
             speed = ratio(clip.get("speed", {"num": 1, "den": 1}))
             source = (rel_start + Fraction(start - clip["start"]) / fps * speed, rel_start + Fraction(end - clip["start"]) / fps * speed)
-            if any(Fraction(str(w["start"])) < source[1] and Fraction(str(w["end"])) > source[0] for w in words):
-                skipped.append({**where, "reason": "overlaps_timed_word"})
+            if any(a < source[1] and b > source[0] for _, (a, b) in words.near(*source)):
+                skipped.append({**where, "reason": "overlaps_timed_word" if speech.get("words") else "overlaps_timed_segment"})
+                continue
+            if any(_touches(gap, *source) for gap in gaps):
+                skipped.append({**where, "reason": "unknown_timing"})
                 continue
             anchored = [x["id"] for lane in ("audio", "overlays", "texts") for x in seq.get(lane, [])
                         if x.get("anchor", {}).get("clip") == clip["id"] and x["anchor"]["offset"] < end - clip["start"]
@@ -71,14 +103,18 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
                 continue
             cuts.append({"clip": clip["id"], "start": start, "end": end, "frames": end - start,
                          "source_seconds": [float(source[0]), float(source[1])], "silence": [float(s), float(e)]})
-    cuts.sort(key=lambda c: c["start"], reverse=True)
+    cuts = _merge_cuts(cuts)
+    if cuts and sum(c["frames"] for c in cuts) == sum(c["duration"] for c in clips):
+        skipped.extend({"clip": c["clip"], "silence": c["silence"], "reason": "would_remove_all_picture"} for c in cuts)
+        cuts = []
     operations, counter = [], 0
 
-    def fresh(base):
+    def fresh(base, part):
         nonlocal counter
         while True:
             counter += 1
-            name = f"{base}-{counter}"
+            suffix = f"-{part}-{counter}"
+            name = base[:64 - len(suffix)] + suffix
             if name not in ids:
                 ids.add(name)
                 return name
@@ -86,10 +122,10 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
         clip = next(c for c in clips if c["id"] == cut["clip"])
         clip_end = clip["start"] + clip["duration"]
         if cut["end"] < clip_end:
-            operations.append({"op": "split_clip", "sequence": sequence_id, "id": clip["id"], "value": {"frame": cut["end"], "right_id": fresh(clip["id"] + "-keep")}})
+            operations.append({"op": "split_clip", "sequence": sequence_id, "id": clip["id"], "value": {"frame": cut["end"], "right_id": fresh(clip["id"], "keep")}})
         target = clip["id"]
         if cut["start"] > clip["start"]:
-            target = fresh(clip["id"] + "-cut")
+            target = fresh(clip["id"], "cut")
             operations.append({"op": "split_clip", "sequence": sequence_id, "id": clip["id"], "value": {"frame": cut["start"], "right_id": target}})
         operations.append({"op": "remove_clip", "sequence": sequence_id, "id": target, "value": {"ripple": True, "dependents": "reject"}})
     removed = sum(c["frames"] for c in cuts)
@@ -100,13 +136,28 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
             "review": "Listen to every join: keep breaths that carry rhythm, purposeful pauses and pauses before a punchline. "
                       "Silence is detected by level, not meaning; run apply --dry-run, then a storyboard or preview of the joins."}
     if operations:
-        simulated, _ = apply_operations(project, operations)
+        # Simulate whole cuts. A split may create a temporary extra clip until its removal.
+        simulated, first = project, 0
+        while first < len(operations):
+            stop = min(first + MAX_OPERATIONS, len(operations))
+            while operations[stop - 1]["op"] != "remove_clip":
+                stop -= 1
+            simulated, _ = apply_operations(simulated, operations[first:stop])
+            first = stop
         after = next(s for s in simulated["sequences"] if s["id"] == sequence_id)
         tail = max(event_start(x, after) + x["duration"] for lane in ("clips", "audio", "overlays", "texts") for x in after.get(lane, []))
         if tail < after["duration"]:
-            shortened = copy.deepcopy(after)
-            shortened["duration"] = tail
-            operations.append({"op": "set_sequence", "sequence": sequence_id, "value": shortened})
+            after["duration"] = tail
+            operations.append({"op": "set_sequence", "sequence": sequence_id, "value": after})
+        if len(operations) > MAX_OPERATIONS:
+            # Keep the complete review list, but save the simulated timeline and crops as one revision.
+            compact = [{"op": "set_sequence", "sequence": sequence_id, "value": after}]
+            for old, new in zip(project["deliverables"], simulated["deliverables"]):
+                if old.get("framing") != new.get("framing"):
+                    compact.append({"op": "set_framing", "sequence": sequence_id,
+                                    "value": {"deliverable": new["id"], "framing": new["framing"]}})
+            apply_operations(project, compact)  # Whole-sequence edits also protect existing hiding masks.
+            plan["operations"] = compact
         plan["duration_after"] = tail
     return plan
 

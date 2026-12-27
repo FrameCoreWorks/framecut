@@ -9,27 +9,79 @@ import os
 import random
 import tempfile
 from fractions import Fraction
+from itertools import combinations
 from pathlib import Path
 
 from fc_core import atomic_json, confined, event_start, identifier, keys, ratio, require, span_seconds
+from fc_time import source_offset, visible_clips
 
 SAME = .6           # share of the shorter film made of the same source seconds
-ORDER = .6          # share of shared shots that keep their order
+ORDER = .6          # share of matched pairs in order, weighted by the duration in common
 CELLS = 24          # pictures on one candidate's sheet
 
 
 def _shots(project, seq):
     fps, found = ratio(seq["fps"]), []
-    for clip in sorted(seq["clips"], key=lambda c: c["start"]):
+    clips = visible_clips(project, seq)
+    for i, clip in enumerate(clips):
         asset = project["assets"][clip["asset"]]
         start, length = map(float, span_seconds(asset, clip, fps))
-        still = asset["kind"] == "image" or clip.get("freeze")
-        found.append({"id": clip["id"], "source": asset["sha256"], "from": start, "to": start + (float(clip["duration"] / fps) if still else length)})
+        source = asset["sha256"]
+        if asset["kind"] == "image" or clip.get("freeze"):
+            # A hold shows one picture. It uses none of the moving footage that follows it.
+            if asset["kind"] != "image":
+                source += f"@{start}"
+            start, length = 0, float(clip["duration"] / fps)
+        shot = {"source": source, "from": start, "to": start + length}
+        # A long first or last shot can include a completely different passage at its other end.
+        if asset["kind"] == "video" and not clip.get("freeze") and clip["duration"] > fps:
+            if i == 0:
+                shot["opening"] = {"source": source, "from": start, "to": start + float(source_offset(clip, fps, fps))}
+            if i == len(clips) - 1:
+                tail = source_offset(clip, clip["duration"] - fps, fps)
+                shot["ending"] = {"source": source, "from": start + float(tail), "to": start + length}
+        found.append(shot)
     return found
 
 
-def _common(a, b):
-    return max(0.0, min(a["to"], b["to"]) - max(a["from"], b["from"])) if a["source"] == b["source"] else 0.0
+def _shared_footage(a, b):
+    """Each source second counts as many times as BOTH edits use it, even across splits and overlapping trims."""
+    total = min(sum(s["to"] - s["from"] for s in shots) for shots in (a, b))
+    edges = [(s["source"], s[key], side, change) for side, shots in enumerate((a, b))
+             for s in shots for key, change in (("from", 1), ("to", -1))]
+    active = [0, 0]
+    shared = last = 0.0
+    for _, at, side, change in sorted(edges):
+        # Both counts are zero between sources.
+        shared += min(active) * (at - last)
+        active[side] += change
+        last = at
+    return min(1.0, shared / total) if total else 0.0
+
+
+def _same_shot(a, b):
+    if a["source"] != b["source"]:
+        return False
+    common = min(a["to"], b["to"]) - max(a["from"], b["from"])
+    return common > .2 or common >= min(a["to"] - a["from"], b["to"] - b["from"]) / 2
+
+
+def _shared_order(a, b):
+    """Compare two shared source moments in distinct shots. A flash carries less weight than a whole exchange."""
+    remaining = dict(enumerate(b))
+    positions = []
+    for shot in a:
+        match = next((i for i, other in remaining.items() if _same_shot(shot, other)), None)
+        if match is not None:
+            other = remaining.pop(match)
+            common = min(shot["to"], other["to"]) - max(shot["from"], other["from"])
+            positions.append((match, common))
+    same = total = 0.
+    for (i, first), (j, second) in combinations(positions, 2):
+        total += first * second
+        if i < j:
+            same += first * second
+    return round(same / total, 2) if total else None
 
 
 def compare_edits(project, names):
@@ -49,14 +101,9 @@ def compare_edits(project, names):
     for i, one in enumerate(names):
         for two in names[i + 1:]:
             a, b = cuts[one], cuts[two]
-            shared = [(x, y) for x, s in enumerate(a) for y, t in enumerate(b) if _common(s, t) > .2]
-            # Union on the shorter film: how much of its picture the other film also shows.
-            short, long = (a, b) if sum(s["to"] - s["from"] for s in a) <= sum(s["to"] - s["from"] for s in b) else (b, a)
-            total = sum(s["to"] - s["from"] for s in short)
-            share = min(1.0, sum(min(s["to"] - s["from"], sum(_common(s, t) for t in long)) for s in short) / total) if total else 0.0
-            ordered = [(p[0] - q[0]) * (p[1] - q[1]) for k, p in enumerate(shared) for q in shared[k + 1:] if p[0] != q[0] and p[1] != q[1]]
-            order = round(sum(v > 0 for v in ordered) / len(ordered), 2) if ordered else None
-            opening, ending = _common(a[0], b[0]) > .2, _common(a[-1], b[-1]) > .2
+            share, order = _shared_footage(a, b), _shared_order(a, b)
+            opening = _same_shot(a[0].get("opening", a[0]), b[0].get("opening", b[0]))
+            ending = _same_shot(a[-1].get("ending", a[-1]), b[-1].get("ending", b[-1]))
             verdict = "different_film" if share < SAME else "another_order" if order is not None and order < ORDER else "same_film"
             pairs.append({"sequences": [one, two], "verdict": verdict, "shared_footage": round(share, 2), "shared_order": order, "same_opening": opening, "same_ending": ending,
                           "same_music": bool(music[one] & music[two])})
@@ -107,20 +154,26 @@ def _draw_sequence(project, root, name, output):
     chosen.update({k: max(64, round(chosen[k] * scale / 2) * 2) for k in ("width", "height")})
     small["deliverables"] = [chosen]
     plan, fps = compile_project(small, root, chosen["id"]), ratio(seq["fps"])
-    clips = sorted(seq["clips"], key=lambda c: c["start"])
+    clips = visible_clips(project, seq)
     pictures = []
     for i in _pick(len(clips)):
         c = clips[i]
         pictures.append((composed_frame(small, root, plan, c["start"] + c["duration"] // 2), f"{float(c['start'] / fps):.1f} s, lasts {float(c['duration'] / fps):.1f}"))
     _strip(pictures, output)
     seconds = float(seq["duration"] / fps)
-    lines = [f"Length {seconds:.1f} s, {len(clips)} shots. One picture from the middle of each shot" + (f" ({CELLS} of {len(clips)})." if len(clips) > CELLS else ".")]
+    count = "1 shot" if len(clips) == 1 else f"{len(clips)} shots"
+    lines = [f"Length {seconds:.1f} s, {count}. One picture from the middle of each shot" + (f" ({CELLS} of {len(clips)})." if len(clips) > CELLS else ".")]
     words = {"music": "Music", "sfx": "An effect", "dialogue": "A voice or recorded sound"}
     for e in sorted(seq.get("audio", []), key=lambda e: event_start(e, seq)):
         if not e.get("mute"):
             at = event_start(e, seq)
             lines.append(f"{words[e.get('bus', 'dialogue')]} from {float(at / fps):.1f} to {float((at + e['duration']) / fps):.1f} s.")
-    live = sum(c["duration"] for c in clips if not c.get("mute") and project["assets"][c["asset"]]["probe"].get("has_audio"))
+    # An insert leaves the underlying sound running. Count a crossfade only once.
+    live = end = 0
+    for c in seq["clips"]:
+        if not c.get("mute") and not c.get("freeze") and project["assets"][c["asset"]]["probe"].get("has_audio"):
+            live += c["duration"] - max(0, end - c["start"])
+            end = c["start"] + c["duration"]
     lines.append(f"The shots' own sound plays for {float(live / fps):.1f} s." if live else "The shots' own sound is off.")
     for t in sorted(seq.get("texts", []), key=lambda t: event_start(t, seq)):
         lines.append(f"On screen at {float(event_start(t, seq) / fps):.1f} s: {t['text']}")
@@ -203,8 +256,9 @@ def blind_pack(project, root, spec, out_relative, seed=None):
         require(not output.exists(), "The blind folder was created concurrently")
         os.rename(folder, output)
     return {"status": "pack_ready", "give_the_viewer": f"{out_relative}/pack", "keep_from_the_viewer": f"{out_relative}/key.json", "ballots": [f"{out_relative}/pack/ballot-{n}.md" for n in (1, 2)],
-            "next": "One viewer per ballot, each seeing only the pack folder: a fresh agent without this conversation, or a person. Whoever made or argued for an item is not blind. "
-                    "Save each answer as JSON, then run blind-result."}
+            "next": ("Sequence sheets show stills. Use a video file to judge movement or hear the cut. " if any("sequence" in i for i in items) else "")
+                    + "Give only the pack folder to each independent viewer, one ballot each. Use agents only if the user asked for a team. "
+                      "Keep self-checks out of the ballots. Save each viewer's answer as JSON, then run blind-result."}
 
 
 def blind_result(key, ballots):

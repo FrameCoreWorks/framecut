@@ -36,6 +36,30 @@ def project():
 
 
 class Contracts(unittest.TestCase):
+    def test_long_storyboard_keeps_all_shots_including_the_end(self):
+        clips = [{'id': f's{i}', 'start': 75*i, 'duration': 75} for i in range(180)]
+        plan = {'sequence': {'clips': clips, 'duration': 75*len(clips)}, 'deliverable': {}}
+        panels, coverage = panel_plan(plan)
+        self.assertEqual(len(panels), 540)
+        self.assertEqual(set(coverage), {c['id'] for c in clips})
+        self.assertEqual([p['frame'] for p in panels], [t for c in clips for t in coverage[c['id']]['frames']])
+        self.assertIn('ending', panels[-1]['reasons'])
+
+    def test_storyboard_labels_only_the_captions_burned_into_this_delivery(self):
+        p = project()
+        seq, delivery = p['sequences'][0], p['deliverables'][0]
+        seq['texts'] = [{'id': 'title', 'text': 'April', 'start': 10, 'duration': 20}]
+        cue = [{'text': 'Wait', 'start': 15, 'end': 25}]
+        plan = {'sequence': seq, 'deliverable': delivery, 'captions': {'groups': [cue]}}
+        for enabled, burned in ((False, True), (True, False), (True, True)):
+            seq['captions'] = {'enabled': enabled}
+            delivery['captions'] = burned
+            panels, _ = panel_plan(plan, [{'id': 'beat', 'frame': 17}])
+            frames = [p['frame'] for p in panels if 'caption' in p['reasons']]
+            self.assertEqual(frames, [15, 24] if enabled and burned else [])
+            self.assertEqual(next(p['super'] for p in panels if p['frame'] == 17),
+                             'April | Wait' if enabled and burned else 'April')
+
     def test_split_preserves_source_fraction_and_animation_clock(self):
         p=project();c=p['sequences'][0]['clips'][0]
         c['speed_curve']=[{'frame':0,'speed':{'num':1,'den':2}},{'frame':60,'speed':{'num':2,'den':1}}]
@@ -286,7 +310,7 @@ class Media(unittest.TestCase):
         for o in result['outputs']: self.assertEqual(o['sha256'], file_hash(o['path']))
 
     def test_decoder_preserves_count_and_selected_pixels_on_supported_ffmpeg(self):
-        from fc_picture import decode_command
+        from fc_picture import clip_frame, decode_command, transform
         from PIL import Image
         asset = self.p['assets']['a']
         for fps, extra in ((Fraction(30), {}), (Fraction(30000, 1001), {}), (Fraction(30), {'freeze': True}),
@@ -310,6 +334,25 @@ class Media(unittest.TestCase):
                 self.assertEqual(still.returncode, 0, still.stderr.decode())
                 with Image.open(path) as image:
                     self.assertEqual(image.convert('RGBA').tobytes(), selected.stdout)
+                    expected = transform(image, event, self.p['deliverables'][0], 7)
+                actual = clip_frame(self.root, asset, event, self.p['deliverables'][0], fps, 7, 30)
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
+    def test_titled_still_matches_the_lossless_png_handoff(self):
+        from fc_board import composed_frame
+        from fc_captions import ass_filter
+        from PIL import Image
+        self.p['sequences'][0]['texts'] = [{'id': 'title', 'text': 'Czytam', 'start': 10, 'duration': 24}]
+        plan = compile_project(self.p, self.root, 'wide')
+        bare = composed_frame(self.p, self.root, {**plan, 'ass': ''}, 15)
+        bare.save(self.root / 'bare.png')
+        (self.root / 'captions.ass').write_text(plan['ass'], encoding='utf-8')
+        ffmpeg(['-i', 'bare.png', '-vf', f'settb=AVTB,setpts=0.5/TB,{ass_filter(self.root)},format=rgb24',
+                '-frames:v', '1', '-threads', '1', 'control.png'], cwd=self.root)
+        with Image.open(self.root / 'control.png') as control:
+            self.assertNotEqual(bare.tobytes(), control.tobytes())
+            self.assertEqual(composed_frame(self.p, self.root, plan, 15).tobytes(), control.tobytes())
 
     def test_keyframes_variant_effect_preview_matches_decoded_video(self):
         from PIL import Image,ImageChops,ImageStat
@@ -379,6 +422,122 @@ class Media(unittest.TestCase):
         self.assertTrue(any(p['id']=='beat' for p in receipt['panels']))
         self.assertTrue(any(x.endswith('.pdf') for x in result['sheets']))
         self.assertEqual(list((self.root/'board').rglob('*.mp4')),[])
+
+    def test_large_storyboard_has_numbered_parts_and_one_complete_receipt(self):
+        from unittest.mock import patch
+        with patch('fc_board.SINGLE_BOARD', 4), patch('fc_board.PART_PANELS', 3):
+            result = storyboard(self.p, self.root, 'wide', 'out/book', [{'id': 'a', 'frame': 5}, {'id': 'b', 'frame': 24}])
+        folder = self.root/'out/book'
+        receipt = read_json(folder/'receipt.json')
+        parts = [read_json(folder/f'board-{i:03d}.json') for i in [1, 2]]
+        self.assertEqual([len(b['panels']) for b in parts], [3, 2])
+        self.assertIn('Part 2 of 2', parts[1]['subtitle'])
+        self.assertEqual([p for b in parts for p in b['panels']], receipt['panels'])
+        self.assertEqual(receipt['panels'], read_json(folder/'board.json')['panels'])
+        self.assertEqual(result['sheets'], [f'out/book/sheets/board-{i:03d}{suffix}' for i in [1, 2] for suffix in ('-p1.png', '.pdf')])
+        for sheet in result['sheets']:
+            self.assertEqual(file_hash(self.root/sheet), receipt['files'][str((self.root/sheet).relative_to(folder))])
+
+    def test_a_held_source_decodes_once_but_each_panel_has_its_own_zoom(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from fc_board import composed_frame
+        from fc_media import run
+        clip = self.p['sequences'][0]['clips'][0]
+        clip.update(freeze=True, keyframes={'zoom': [{'frame': 0, 'value': 1}, {'frame': 44, 'value': 1.3}]})
+        with patch('fc_media.run', wraps=run) as calls:
+            storyboard(self.p, self.root, 'wide', 'zoom')
+            self.assertEqual(sum('rawvideo' in call.args[0] for call in calls.call_args_list), 1)
+        panels = read_json(self.root/'zoom/board.json')['panels']
+        self.assertEqual(len({p['sha256'] for p in panels}), 3)
+        plan = compile_project(self.p, self.root, 'wide')
+        for panel in panels:
+            with Image.open(self.root/'zoom'/panel['image']) as picture:
+                self.assertEqual(picture.tobytes(), composed_frame(self.p, self.root, plan, panel['frame']).tobytes())
+        # A different source time needs a different picture even when all other settings match.
+        cache = {}
+        a = composed_frame(self.p, self.root, plan, 0, still_cache=cache)
+        plan['sequence']['clips'][0]['source_in'] = self.p['assets']['a']['probe']['clock']['den']
+        b = composed_frame(self.p, self.root, plan, 0, still_cache=cache)
+        self.assertNotEqual(a.tobytes(), b.tobytes())
+        self.assertEqual(len(cache), 1)
+
+    def test_board_revision_reuses_only_unchanged_pictures_and_rebuilds_notes(self):
+        from unittest.mock import patch
+        from fc_board import composed_frame
+        seq = self.p['sequences'][0]
+        seq['clips'][0]['duration'] = 25
+        seq['clips'].append({'id': 'other', 'asset': 'a', 'start': 25, 'duration': 20, 'source_in': 24000})
+        storyboard(self.p, self.root, 'wide', 'old', [{'id': 'beat', 'frame': 8, 'action': 'Can she see it?'}])
+        self.p['revision'] += 1
+        self.p['deliverables'][0]['framing'] = {'other': {'crop': [.25, .25, .5, .5]}}
+        notes = [{'id': 'beat', 'frame': 8, 'action': 'She sees it.'}]
+        with patch('fc_board.composed_frame', wraps=composed_frame) as draw:
+            changed = storyboard(self.p, self.root, 'wide', 'new', notes, reuse='old')
+            self.assertEqual(changed['reused_panels'], 4)
+            self.assertEqual([call.args[3] for call in draw.call_args_list], [25, 34, 44])
+        storyboard(self.p, self.root, 'wide', 'fresh', notes)
+        for name in ['board.json', 'sheets/board-p1.png']:
+            self.assertEqual((self.root/'new'/name).read_bytes(), (self.root/'fresh'/name).read_bytes())
+        self.assertIn('She sees it.', (self.root/'new/board.json').read_text())
+        self.assertIn('Can she see it?', (self.root/'old/board.json').read_text())
+        self.assertFalse(os.path.samefile(self.root/'new/frames/beat.png', self.root/'old/frames/beat.png'))
+
+    def test_reused_board_does_not_trust_damaged_files_or_aliases(self):
+        storyboard(self.p, self.root, 'wide', 'old')
+        receipt = read_json(self.root/'old/receipt.json')
+        paths = [self.root/'old'/p['image'] for p in receipt['panels']]
+        paths[0].write_bytes(b'damaged')
+        paths[1].unlink()
+        changed = storyboard(self.p, self.root, 'wide', 'new', reuse='old')
+        self.assertEqual(changed['reused_panels'], 1)
+        self.assertEqual(read_json(self.root/'new/receipt.json')['panels'], receipt['panels'])
+        self.assertEqual(paths[0].read_bytes(), b'damaged')
+        paths[1].symlink_to(self.root/'new'/receipt['panels'][1]['image'])
+        with self.assertRaisesRegex(FrameCutError, 'escapes'):
+            storyboard(self.p, self.root, 'wide', 'attempt', reuse='old')
+        paths[1].unlink()
+        paths[1].symlink_to(paths[2])
+        with self.assertRaisesRegex(FrameCutError, 'Symlink'):
+            storyboard(self.p, self.root, 'wide', 'attempt', reuse='old')
+        self.assertFalse((self.root/'attempt').exists())
+        (self.root/'source.mp4').write_bytes(b'replaced')
+        with self.assertRaises(FrameCutError) as error:
+            storyboard(self.p, self.root, 'wide', 'attempt', reuse='new')
+        self.assertEqual(error.exception.code, 'stale_source')
+
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
+    def test_board_keys_cover_layers_fonts_clocks_and_tools(self):
+        from unittest.mock import patch
+        from fc_board import picture_keys
+        seq = self.p['sequences'][0]
+        seq.update(captions={'enabled': False, 'font': 'Inter'}, texts=[{'id': 'title', 'start': 1, 'duration': 20, 'text': 'Early'}])
+        seq['overlays'] = [{'id': 'ov', 'asset': 'a', 'start': 0, 'duration': 5, 'rect': [.1, .1, .4, .4], 'source_in': 0}]
+        plan = compile_project(self.p, self.root, 'wide')
+
+        def keys_for(q):
+            return picture_keys(self.p, q, [{'frame': 3}, {'frame': 27}])
+
+        with patch('fc_media.analysis_tools', return_value='first'):
+            old = keys_for(plan)
+            self.assertEqual(set(old), {3, 27})
+            changed = copy.deepcopy(plan)
+            changed['sequence']['overlays'][0]['rect'][0] = .3
+            new = keys_for(changed)
+            self.assertNotEqual(old[3], new[3])
+            self.assertEqual(old[27], new[27])
+            changed['sequence']['captions']['font'] = 'External'
+            self.assertEqual(keys_for(changed), {})
+            changed['sequence']['captions']['font'] = 'Inter'
+            changed['sequence']['texts'][0]['text'] = '漢字'
+            self.assertEqual(keys_for(changed), {})
+            for change in (dict(ass=plan['ass'].replace('Early', 'Late')), dict(sequence={**plan['sequence'], 'fps': {'num': 25, 'den': 1}})):
+                self.assertNotEqual(keys_for({**plan, **change}), old)
+            self.p['assets']['a']['sha256'] = 'b'*64
+            self.assertNotEqual(keys_for(plan), old)
+            self.p['assets']['a']['sha256'] = file_hash(self.root/'source.mp4')
+        with patch('fc_media.analysis_tools', return_value='other'):
+            self.assertNotEqual(keys_for(plan), old)
 
     def test_job_cancel_resume_and_completed_state_survive_processes(self):
         from fc_jobs import start,cancel,status,resume

@@ -1,6 +1,6 @@
 """Original exact source maps and shared animation evaluation for FrameCut."""
 from fractions import Fraction
-from fc_core import integer, keys, number, ratio, require, round_boundary
+from fc_core import event_start, integer, keys, number, ratio, require, round_boundary
 
 PARAMETERS = {'x': (-2, 2, 0), 'y': (-2, 2, 0), 'scale': (.05, 8, 1),
               'rotation': (-3600, 3600, 0), 'opacity': (0, 1, 1),
@@ -130,7 +130,54 @@ def trim_time(event, begin, end, asset, fps):
     return result
 
 
-def retime_expression(event, fps, source_start=0):
+def covers_picture(event):
+    """A small graphic or a layer with transparency can leave the picture underneath visible."""
+    return event.get('alpha') != 'straight' and event.get('rect') == [0, 0, 1, 1]
+
+
+def visible_spans(seq, include_insets=False):
+    """Start, exclusive end and original picture event in play order, including returns from an insert."""
+    spans = [(c['start'], c['start'] + c['duration'], c) for c in seq['clips']]
+    for layer in seq.get('overlays', []):
+        if not covers_picture(layer):
+            if include_insets:
+                start = event_start(layer, seq)
+                spans.append((start, start + layer['duration'], {**layer, 'start': start}))
+            continue
+        start = event_start(layer, seq)
+        end = start + layer['duration']
+        kept = []
+        for a, b, clip in spans:
+            if b <= start or a >= end:
+                kept.append((a, b, clip))
+                continue
+            if a < start:
+                kept.append((a, start, clip))
+            if b > end:
+                kept.append((end, b, clip))
+        insert = {k: v for k, v in layer.items() if k not in ('anchor', 'transition', 'transition_style')}
+        spans = kept + [(start, end, {**insert, 'start': start, 'mute': True})]
+    return sorted(spans, key=lambda s: s[0])
+
+
+def visible_clips(project, seq, include_insets=False):
+    """Visible stretches in timeline order for review. A full insert hides the sources below it, never their sound."""
+    fps = ratio(seq['fps'])
+    result = []
+    for a, b, clip in visible_spans(seq, include_insets):
+        offset = a - clip['start']
+        if not offset and b - a == clip['duration']:
+            result.append(clip)
+            continue
+        part = trim_time(clip, offset, b - clip['start'], project['assets'][clip['asset']], fps)
+        part['start'] = a
+        if clip.get('transition'):
+            part['transition'] = max(0, min(b - a, clip['transition'] - offset))
+        result.append(part)
+    return result
+
+
+def retime_expression(event, fps, source_start=0, round_ticks=False):
     """FFmpeg setpts inverse of the same piecewise-linear speed integral."""
     def dec(x):
         return format(float(x), '.16g')
@@ -147,4 +194,5 @@ def retime_expression(event, fps, source_start=0):
         expression = f'if(lt(T-STARTT,{dec(stop)}),{value},{expression})'
     expression = expression.replace('T-STARTT', f'(T-{dec(source_start)})')
     expression = f'if(lt(T,{dec(source_start)}),(T-{dec(source_start)})/{dec(ratio(points[0]["speed"]))},{expression})'
-    return f"setpts='{expression}/TB'"
+    # Keep exact half-frame ties at double speed when using a subdivided clock.
+    return f"setpts='round({expression}/TB)'" if round_ticks else f"setpts='{expression}/TB'"

@@ -1,5 +1,6 @@
 """The moments of an edit that sound can answer, and the time that belongs to words: what a composer gets at picture lock."""
 from fc_core import event_start, ratio, require, span_seconds
+from fc_time import covers_picture, visible_clips
 
 MOVED = 0.06      # a change of scale or place smaller than this is a drift, not a moment
 JOIN = 0.35       # seconds between words that still count as one stretch of speech
@@ -7,7 +8,7 @@ BREATH = 1.0      # a pause in speech this long can carry a melody or an effect
 
 
 def _spoken(project, seq, fps):
-    """Seconds in which someone speaks: from the words where a transcript exists, else the whole dialogue event."""
+    """Reserve heard words or timed phrases. An unknown position could fall anywhere in the event."""
     spans, guessed = [], []
     for event in [*seq["clips"], *seq.get("audio", [])]:
         asset = project["assets"].get(event.get("asset"))
@@ -15,19 +16,16 @@ def _spoken(project, seq, fps):
             continue
         at = float(event_start(event, seq) / fps)
         length = float(event["duration"] / fps)
-        words = project["analyses"].get(event["asset"], {}).get("words")
-        if words is None:
-            guessed.append(event["id"])
-            spans.append((at, at + length))
-            continue
-        if event.get("speed_curve"):
+        analysis = project["analyses"].get(event["asset"], {})
+        units = analysis.get("words") or analysis.get("segments")
+        if event.get("speed_curve") or not units or any(u.get("start") is None or u.get("end") is None for u in units):
             guessed.append(event["id"])
             spans.append((at, at + length))
             continue
         start, taken = map(float, span_seconds(asset, event, fps))
         slower = length / taken if taken else 1
         spans += [(at + (max(w["start"], start) - start) * slower, at + (min(w["end"], start + taken) - start) * slower)
-                  for w in words if w.get("start") is not None and w["end"] > start and w["start"] < start + taken]
+                  for w in units if w["end"] > start and w["start"] < start + taken]
     joined = []
     for a, b in sorted(spans):
         if joined and a <= joined[-1][1] + JOIN:
@@ -44,8 +42,9 @@ def _pushes(event, at, fps):
         points = event.get("keyframes", {}).get(name, [])
         for a, b in zip(points, points[1:]):
             size = abs(b["value"] - a["value"]) / (45 if name == "rotation" else 1)
-            if size >= MOVED and 0 < (b["frame"] - a["frame"]) / float(fps) <= 0.5:
-                out.append((at + (a["frame"] - event.get("keyframe_offset", 0)) / float(fps), f"{event['id']}: {name} moves"))
+            local = a["frame"] - event.get("keyframe_offset", 0)
+            if 0 <= local < event["duration"] and size >= MOVED and 0 < (b["frame"] - a["frame"]) / float(fps) <= 0.5:
+                out.append((at + local / float(fps), f"{event['id']}: {name} moves"))
     return out[:4]
 
 
@@ -59,22 +58,26 @@ def sound_cues(project, sequence_id):
     def add(t, what, label, weight):
         if 0 <= t < total:
             moments.append({"t": round(float(t), 3), "frame": round(float(t) * float(fps)), "what": what, "label": label, "weight": weight})
-    clips = sorted(seq["clips"], key=lambda c: c["start"])
-    for i, clip in enumerate(clips):
+    overlays = {e["id"] for e in seq.get("overlays", [])}
+    previous_picture = False
+    for clip in visible_clips(project, seq, include_insets=True):
         at = clip["start"] / float(fps)
-        if i:
+        if clip["id"] in overlays:
+            add(at, "overlay", clip["id"], 1.2)
+        elif previous_picture:
             soft = clip.get("transition", 0)
             add(at + soft / 2 / float(fps), "transition" if soft else "cut", f"{clip['id']} {clip.get('transition_style', 'dissolve') if soft else 'begins'}", 1.0)
+        if clip["id"] not in overlays or covers_picture(clip):
+            previous_picture = True
         if clip.get("freeze"):
             add(at, "freeze", f"{clip['id']} stands still", 1.5)
         for t, label in _pushes(clip, at, fps):
             add(t, "move", label, 0.8)
-    for kind, what, weight in (("texts", "title", 1.5), ("overlays", "overlay", 1.2)):
-        for event in seq.get(kind, []):
-            at = event_start(event, seq) / float(fps)
-            add(at, what, (event.get("text") or event["id"]).split("\n")[0][:60], weight)
-            for t, label in _pushes(event, at, fps):
-                add(t, "move", label, 0.8)
+    for event in seq.get("texts", []):
+        at = event_start(event, seq) / float(fps)
+        add(at, "title", (event.get("text") or event["id"]).split("\n")[0][:60], 1.5)
+        for t, label in _pushes(event, at, fps):
+            add(t, "move", label, 0.8)
     moments.sort(key=lambda m: (m["t"], -m["weight"]))
     speech, guessed = _spoken(project, seq, fps)
     edges = [0.0, *(e for span in speech for e in span), total]
@@ -89,7 +92,7 @@ def sound_cues(project, sequence_id):
     strong.sort(key=lambda m: m["t"])
     warnings = []
     if guessed:
-        warnings.append("No word times for " + ", ".join(guessed[:8]) + ": the whole clip counts as speech. Transcribe it, or mute a clip nobody speaks in.")
+        warnings.append("Speech timing uncertain for " + ", ".join(guessed[:8]) + ". The whole clip counts as speech. Check the transcript and any speed changes.")
     sounds = {bus: sum(e.get("bus", "dialogue") == bus and not e.get("mute") for e in seq.get("audio", [])) for bus in ("music", "sfx")}
     return {"status": "ready", "sequence": sequence_id, "seconds": round(total, 3), "fps": {"num": fps.numerator, "den": fps.denominator}, "moments": moments, "speech": speech,
             "free_of_speech": free, "strongest": [[m["t"], m["label"]] for m in strong], "placed": sounds, "warnings": warnings,

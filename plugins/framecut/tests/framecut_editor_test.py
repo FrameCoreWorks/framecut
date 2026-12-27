@@ -92,6 +92,114 @@ class Contracts(unittest.TestCase):
         self.assertEqual(plan['cuts'], [])
         self.assertEqual(plan['skipped'][0]['reason'], 'overlaps_timed_word')
 
+    def test_repeated_notes_remove_each_frame_once_and_respect_pads(self):
+        def plan(*spans, **pads):
+            return plan_silence_cuts(synthetic(), 'main', [{'start': a, 'end': b} for a, b in spans], **pads)
+        self.assertEqual(plan((3, 4), (2, 3.8), (2, 3.8), (2.2, 3)), plan((2, 4)))
+        self.assertEqual(plan((2, 3), (3, 4), pre_pad=0, post_pad=0), plan((2, 4), pre_pad=0, post_pad=0))
+        separate = plan((2, 3), (3, 4))
+        self.assertEqual([c['source_seconds'] for c in separate['cuts']], [[3.2, 3.9], [2.2, 2.9]])
+        self.assertEqual(separate['duration_after'], 258)
+
+    def test_silent_take_cannot_remove_all_picture(self):
+        p = synthetic()
+        spans = [{'start': 0, 'end': 10}]
+        plan = plan_silence_cuts(p, 'main', spans)
+        self.assertEqual(plan['operations'], [])
+        self.assertEqual(plan['removed_frames'], 0)
+        self.assertEqual(plan['skipped'][0]['reason'], 'would_remove_all_picture')
+        p['sequences'][0]['clips'].append({'id': 'next', 'asset': 'a', 'start': 300, 'duration': 100, 'source_in': 11000})
+        p['sequences'][0]['duration'] = 400
+        result, _ = apply_operations(p, plan_silence_cuts(p, 'main', spans)['operations'])
+        self.assertEqual([c['id'] for c in result['sequences'][0]['clips']], ['next'])
+
+    def test_split_ids_fit_long_clip_names_even_with_a_shared_prefix(self):
+        p = synthetic()
+        name = 'episode_' + 'a' * 56
+        seq = p['sequences'][0]
+        seq['clips'][0]['id'] = name
+        reserved = name[:57] + '-keep-1'
+        seq['texts'] = [{'id': reserved, 'start': 0, 'duration': 10, 'text': 'Opening'}]
+        plan = plan_silence_cuts(p, 'main', [{'start': 2, 'end': 4}])
+        result, _ = apply_operations(p, plan['operations'])
+        self.assertEqual([c['id'] for c in result['sequences'][0]['clips']], [name, name[:57] + '-keep-2'])
+        self.assertEqual(result['sequences'][0]['texts'][0]['id'], reserved)
+
+    def test_long_pause_plan_is_one_revision_with_crops_captions_and_anchors(self):
+        p = synthetic()
+        seq = p['sequences'][0]
+        p['assets']['a']['probe']['duration'] = 400
+        seq['clips'][0]['duration'] = 12000
+        seq.update(duration=12015, captions={'enabled': True, 'sources': ['take']},
+                   texts=[{'id': 'reply', 'text': 'Afterwards', 'anchor': {'clip': 'take', 'offset': 11990}, 'duration': 10}])
+        p['deliverables'].append({'id': 'phone', 'sequence': 'main', 'width': 90, 'height': 160,
+                                  'framing': {'take': {'crop': [.25, 0, .5, 1]}}})
+        spans = [{'start': 2 * i + .5, 'end': 2 * i + 1.5} for i in range(200)]
+        plan = plan_silence_cuts(p, 'main', spans, pre_pad=0, post_pad=0)
+        self.assertEqual(len(plan['cuts']), 200)
+        self.assertEqual([op['op'] for op in plan['operations']], ['set_sequence', 'set_framing'])
+        result, _ = apply_operations(p, plan['operations'])
+        after = result['sequences'][0]
+        self.assertEqual(after['duration'], 6000)
+        self.assertEqual([c['source_in'] for c in after['clips']], [0] + [2000 * i + 1500 for i in range(200)])
+        ids = {c['id'] for c in after['clips']}
+        self.assertEqual(set(after['captions']['sources']), ids)
+        self.assertEqual(result['deliverables'][1]['framing'], {k: {'crop': [.25, 0, .5, 1]} for k in ids})
+        self.assertEqual(after['texts'][0]['anchor'], {'clip': after['clips'][-1]['id'], 'offset': 5})
+        self.assertEqual(seq['duration'], 12015)
+        self.assertEqual(seq['captions']['sources'], ['take'])
+        p['locks'] = ['take']
+        with self.assertRaisesRegex(FrameCutError, 'Protected clip'):
+            plan_silence_cuts(p, 'main', spans)
+        p['locks'] = []
+        seq['clips'][0]['effects'] = [{'id': 'blur', 'version': 1, 'mask': {'shape': 'box', 'rect': [0, 0, .2, .2]}}]
+        with self.assertRaisesRegex(FrameCutError, 'hiding mask'):
+            plan_silence_cuts(p, 'main', [{'start': 0, 'end': .4}, *spans])
+
+    def test_many_pauses_use_one_transcript_index_and_exact_edges(self):
+        from unittest.mock import patch
+        from fractions import Fraction
+        p = synthetic()
+        lines = [{'id': f'w{i}', 'text': 'a', 'start': i / 100, 'end': i / 100 + .01} for i in range(100)]
+        lines[2]['end'] = 2.2  # An early word extends to the padded edge but does not cross it.
+        p['analyses']['a'] = {'source_hash': 'a' * 64, 'words': lines}
+        quiet = [{'start': n, 'end': n + .8} for n in range(1, 10)]
+        with patch('fc_captions.Fraction', side_effect=Fraction) as times:
+            plan = plan_silence_cuts(p, 'main', quiet)
+        self.assertEqual(len(plan['cuts']), 8)
+        self.assertEqual(plan['skipped'][0]['reason'], 'overlaps_timed_word')
+        self.assertEqual(plan['cuts'][-1]['start'], 66)
+        self.assertEqual(times.call_count, 2 * len(lines))
+
+    def test_rechecking_many_shots_reads_each_pause_once_in_source_order(self):
+        from unittest.mock import patch
+        from fractions import Fraction
+        p = synthetic()
+        seq = p['sequences'][0]
+        seq['clips'] = [{'id': f's{i}', 'asset': 'a', 'start': 30 * i, 'duration': 30, 'source_in': 1000 * (9 - i)}
+                        for i in range(10)]
+        spans = [{'start': i + .1, 'end': i + .9} for i in (5, 9, 4, 0)]
+        spans += [{'start': 3, 'end': 4}, {'start': 7, 'end': 7.1}, {'start': 7.2, 'end': 7.3}]
+        with patch('fc_captions.Fraction', side_effect=Fraction) as times:
+            plan = plan_silence_cuts(p, 'main', spans)
+        self.assertEqual(times.call_count, 2 * len(spans))
+        self.assertEqual([c['clip'] for c in plan['cuts']], ['s9', 's6', 's5', 's4', 's0'])
+        self.assertEqual([c['silence'] for c in plan['skipped']], [[7, 7.1], [7.2, 7.3]])
+
+    def test_a_quiet_reply_is_protected_with_incomplete_speech_times(self):
+        p = synthetic()
+        spans = [{'start': 2, 'end': 4}, {'start': 6, 'end': 8}]
+        for key, units, reason in (
+            ('words', [{'id': 'a', 'text': 'My', 'start': 1.7, 'end': 2},
+                       {'id': 'b', 'text': 'sister', 'start': None, 'end': None},
+                       {'id': 'c', 'text': 'left.', 'start': 4, 'end': 4.5}], 'unknown_timing'),
+            ('segments', [{'id': 'a', 'text': 'My sister left.', 'start': 1.7, 'end': 4.5}], 'overlaps_timed_segment'),
+        ):
+            p['analyses']['a'] = {'source_hash': 'a' * 64, key: units}
+            plan = plan_silence_cuts(p, 'main', spans)
+            self.assertEqual([row['reason'] for row in plan['skipped']], [reason])
+            self.assertEqual([row['silence'] for row in plan['cuts']], [[6, 8]])
+
 
 def band_track(path, bpm, seconds, later=None, rate=11025):
     """Kick on one and three, noise on two and four, a new chord on every bar; `later` is the tempo of the second half."""
@@ -148,6 +256,26 @@ class Media(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_detected_pauses_belong_to_the_selected_recording_and_microphone(self):
+        from fc_media import inspect_media
+        ffmpeg(['-i', str(self.source), '-map', '0:v', '-map', '0:a', '-map', '0:a', '-c', 'copy', str(self.root / 'both.mp4')])
+        asset = ingest(self.root, 'both.mp4', 'a', audio_index=2)
+        self.p['assets']['a'] = asset
+        self.p['sequences'] = [{'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 150,
+                                'clips': [{'asset': 'a', 'id': 'guest', 'source_in': 0, 'start': 0, 'duration': 150}]}]
+        data = inspect_media(self.root, asset, self.root / 'analysis', thumbnails=1)
+        self.assertEqual(data['audio_index'], 2)
+        data['silences'] = [{'start': 1, 'end': 3}]
+        manual = plan_silence_cuts(self.p, 'main', data['silences'])
+        self.assertEqual(plan_silence_cuts(self.p, 'main', data), manual)
+        with self.assertRaisesRegex(FrameCutError, 'recording'):
+            plan_silence_cuts(self.p, 'main', {**data, 'source_hash': 'f' * 64})
+        with self.assertRaisesRegex(FrameCutError, 'microphone'):
+            plan_silence_cuts(self.p, 'main', {**data, 'audio_index': 1})
+        del data['audio_index']
+        with self.assertRaisesRegex(FrameCutError, 'microphone'):
+            plan_silence_cuts(self.p, 'main', data)
 
     def styled(self, style):
         self.p['sequences'] = [{'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 45, 'clips': [
@@ -342,6 +470,29 @@ class Backtime(unittest.TestCase):
 
 class DenseFrames(unittest.TestCase):
     """Dense QA frames (owner OK 2026-12-03): a 0.5 s grid plus every frame within 0.5 s of each join."""
+
+    def test_frames_surround_visible_insert_edges_and_ignore_a_hidden_join(self):
+        seq = {'fps': {'num': 25, 'den': 1}, 'duration': 300, 'clips': [
+            {'id': 'one', 'start': 0, 'duration': 150}, {'id': 'two', 'start': 150, 'duration': 150}],
+            'overlays': [
+                {'id': 'cover', 'anchor': {'clip': 'one', 'offset': 114}, 'duration': 73, 'rect': [0, 0, 1, 1]},
+                {'id': 'detail', 'start': 132, 'duration': 1, 'rect': [0, 0, 1, 1]},
+                {'id': 'inset', 'start': 240, 'duration': 20, 'rect': [0, 0, .5, .5]},
+                {'id': 'title', 'start': 35, 'duration': 30, 'rect': [0, 0, 1, 1], 'alpha': 'straight'}]}
+        plan = frame_plan(seq)
+        cuts = [(m['frame'], m['clip']) for w in plan['windows'] for m in w['marks'] if m['kind'] == 'cut']
+        self.assertEqual(cuts, [(114, 'cover'), (132, 'detail'), (133, 'cover'), (187, 'two')])
+        for at, _ in cuts:
+            self.assertTrue(set(range(at - 12, at + 13)) <= set(plan['frames']))
+            self.assertIn(at, frame_plan(seq, step=8)['frames'])
+
+    def test_a_transition_cut_short_by_an_insert_ends_at_its_last_visible_frame(self):
+        seq = {'fps': {'num': 25, 'den': 1}, 'duration': 200, 'clips': [
+            {'id': 'one', 'start': 0, 'duration': 110}, {'id': 'two', 'start': 90, 'duration': 110, 'transition': 20}],
+            'overlays': [{'id': 'cover', 'start': 98, 'duration': 20, 'rect': [0, 0, 1, 1]}]}
+        marks = [m for w in frame_plan(seq)['windows'] for m in w['marks']]
+        self.assertEqual([(m['kind'], m['frame'], m['last']) for m in marks[1:-1]],
+                         [('transition', 90, 97), ('cut', 98, 98), ('cut', 118, 118)])
 
     def test_plan_covers_grid_and_every_frame_around_joins(self):
         seq = {'id': 'main', 'fps': {'num': 30, 'den': 1}, 'duration': 150, 'clips': [
