@@ -57,6 +57,26 @@ class Heard(unittest.TestCase):
         self.assertEqual([f["at_seconds"] for f in found], [1.8, 1.8])
         self.assertEqual(unjudged, [])
 
+    def test_a_long_measurement_keeps_the_same_levels_off_the_process_log(self):
+        from fc_media import run
+        from fc_shots import sound_levels
+        path = self.root / "talk.wav"
+        direct = sound_levels(path, 0, 6, run, 0)
+        folders = []
+
+        def bounded(argv, timeout, cwd):
+            folders.append(Path(cwd))
+            out, errors = run(argv, timeout, cwd)
+            self.assertEqual(out, "")
+            return out, errors
+
+        # The source ends after six seconds even when asked for a six-hour window.
+        long = sound_levels(path, 0, 21600, bounded, 0)
+        self.assertEqual(len(direct), 300)
+        self.assertEqual(list(long), direct)
+        self.assertEqual(len(folders), 1)
+        self.assertFalse(folders[0].exists())
+
     def test_voice_at_cuts_uses_the_picture_clock_and_the_applied_voice(self):
         from fc_core import file_hash
         # At 1.2 on the picture the delayed microphone is 0.6 into a sustained sound. At 0.2 it is silent.

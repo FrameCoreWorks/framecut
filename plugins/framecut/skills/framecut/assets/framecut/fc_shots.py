@@ -494,14 +494,28 @@ STEP = .02
 
 def sound_levels(source, stream, seconds, run, origin=None, onto_clock=()):
     """RMS level in dBFS for every 20 ms."""
+    import tempfile
     from fc_audio import audio_window
     clock = "asetpts=PTS-STARTPTS,aresample=16000" if origin is None else ",".join(audio_window(origin, seconds, 16000))
     clock = ",".join([*onto_clock, clock])
-    out, _ = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-copyts", "-i", str(source), "-t", str(seconds), "-map", f"0:{stream}",
-                  "-af", f"{clock},aformat=channel_layouts=mono,asetnsamples=n=320,"
-                  "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-",
-                  "-f", "null", "-"], max(60, int(seconds * 2)))
-    return [max(-100.0, float(v)) if v != "-inf" else -100.0 for v in re.findall(r"RMS_level=(-?[\d.]+|-inf|nan)", out.replace("=nan", "=-inf"))]
+    filters = (f"{clock},aformat=channel_layouts=mono,asetnsamples=n=320,"
+               "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,"
+               "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=")
+
+    def measure(target, cwd=None):
+        out, _ = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-copyts", "-i", str(Path(source).absolute()),
+                      "-t", str(seconds), "-map", f"0:{stream}", "-af", filters + target, "-f", "null", "-"], max(60, int(seconds * 2)), cwd=cwd)
+        return out
+
+    values = re.compile(r"RMS_level=(-?[\d.]+|-inf|nan)")
+    if seconds <= 3600:
+        return [max(-100.0, float(v)) for v in values.findall(measure("-"))]
+    # The timestamped log of a long interview can exceed the process output limit.
+    # Read it line by line. A relative name keeps temporary paths out of FFmpeg filter syntax.
+    with tempfile.TemporaryDirectory(prefix="framecut-levels-") as folder:
+        measure("levels.txt", folder)
+        with (Path(folder) / "levels.txt").open(encoding="ascii") as rows:
+            return array("d", (max(-100.0, float(m[1])) for line in rows if (m := values.search(line))))
 
 
 def pauses(levels, length, shortest=.35):
