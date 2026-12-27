@@ -185,13 +185,18 @@ class Cache:
         path.unlink(missing_ok=True)
         path.with_suffix(".json").unlink(missing_ok=True)
 
-    def stage(self, label, settings, suffix, build):
+    def stage(self, label, settings, suffix, build, *, details=None):
+        """Restore any measurements made by build together with the media they describe."""
         from fc_jobs import checkpoint
         checkpoint("cache:"+label)
         key, path, receipt = self.files(label, settings, suffix)
         if path.is_file() and receipt.is_file() and not path.is_symlink() and not receipt.is_symlink():
             meta = read_json(receipt)
-            if meta.get("sha256") == file_hash(path):
+            saved = meta.get("details")
+            measured = details is None or (isinstance(saved, dict) and meta.get("details_hash") == fingerprint([key, meta.get("sha256"), saved]))
+            if measured and meta.get("key") == key and meta.get("sha256") == file_hash(path):
+                if details is not None:
+                    details.update(saved)
                 self.hits.append(label)
                 return path
         require(not path.is_symlink() and not receipt.is_symlink(), "Cache symlink rejected")
@@ -203,6 +208,8 @@ class Cache:
             require(output.is_file() and output.stat().st_size > 0, "Stage produced no media", "render_failed")
             info = probe(output)
             meta = {"sha256": file_hash(output), "bytes": output.stat().st_size, "probe": info, "stage": label, "key": key}
+            if details is not None:
+                meta.update(details=details, details_hash=fingerprint([key, meta["sha256"], details]))
             os.replace(output, path)
             atomic_json(receipt, meta, overwrite=True)
         self.built.append(label)
@@ -616,7 +623,7 @@ SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the pla
 LARGE_WAV = ("-rf64", "auto")    # a plain WAV ends at 4 GB: about three hours of a part in floating point
 
 
-def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
+def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=None):
     """The mix at its delivery loudness, or one `bus` of it at the same gain, before any limiter: the parts of a master."""
     from fc_audio import audio_window, gain_expression, varispeed
     fps = ratio(seq["fps"])
@@ -718,12 +725,12 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0):
             os.replace(intermediate, out)
         else:
             loudness.update(master(intermediate, out, target, samples, cache.timeout))
-    loudness = {}
-    path = cache.stage("stem" if bus else "mix", settings, ".wav", build)
-    sidecar = path.with_suffix(".loudnorm.json")
-    if loudness:
-        atomic_json(sidecar, loudness, overwrite=True)
-    return path
+    # The stems need the gain even on a cache hit. A separate file could be
+    # lost between a preview and the master, silently resetting it to 0 dB.
+    if loudness is None:
+        loudness = {}
+    return cache.stage("stem" if bus else "mix", settings, ".wav", build,
+                       details=loudness if not bus and d.get("lufs") is not None else None)
 
 
 def verify_video(path, seq, d, timeout=300):
@@ -1051,9 +1058,8 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         ready = pictures(root, project, seq, work_d, cache)
         picture = base_picture(root, project, seq, work_d, cache, ready)
         mark = timed("picture", mark)
-        audio = soundtrack(root, project, seq, d, cache)
-        mix_info = audio.with_suffix(".loudnorm.json")
-        mastered = read_json(mix_info) if mix_info.is_file() else {}
+        mastered = {}
+        audio = soundtrack(root, project, seq, d, cache, loudness=mastered)
         stems = {bus: soundtrack(root, project, seq, d, cache, bus, mastered.get("gain_db", 0.0)) for bus in STEMS} if mode == "master" else {}
         # The ProRes outputs need the uncompressed mix. Otherwise the measured
         # track can go straight into the MP4, even after a picture-only revision.
