@@ -371,7 +371,33 @@ def shape(probe):
     return 1 / ratio if round(abs(probe.get("rotation", 0))) % 180 == 90 else ratio
 
 
-def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None):
+def batch_stills(source, probe, samples, ffmpeg):
+    """One decode for a small, nearby set of pictures. Keep separate seeks for long or expensive reads."""
+    if not (3 <= len(samples) <= 16 and probe.get("start_pts") == 0 and probe.get("format_start") in ("0", "0.000000")
+            and sum(s.get("codec_type") == "video" for s in probe.get("streams", [])) == 1):
+        return False
+    end = max(float(t) for t, _, _ in samples)
+    if end > 30 or end * frame_rate(probe) * probe["width"] * probe["height"] > 20_000_000 * len(samples):
+        return False
+    graph = [f"[0:{probe['video_index']}]split={len(samples)}" + "".join(f"[p{i}]" for i in range(len(samples)))]
+    outputs = []
+    for i, (time, filters, path) in enumerate(samples):
+        graph.append(f"[p{i}]trim=start={time},trim=end_frame=1,{filters}[o{i}]")
+        outputs += ["-map", f"[o{i}]", "-frames:v", "1", str(path)]
+    try:
+        ffmpeg(["-i", str(source), "-filter_complex", ";".join(graph), *outputs], 60)
+        if all(path.is_file() for _, _, path in samples):
+            return True
+    except FrameCutError as exc:
+        if exc.code != "render_failed":
+            raise
+    # An older FFmpeg or a missing last picture may need individual seeks.
+    for _, _, path in samples:
+        path.unlink(missing_ok=True)
+    return False
+
+
+def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None, batch=True):
     """Labelled sheets of one source; every cell names its shot and source time. Adds `sharpness` to each card."""
     cells, omitted = [], 0
     for shot, wanted in zip(shots, pictures_per_shot(shots)):
@@ -381,7 +407,7 @@ def contact_sheets(source, probe, shots, times, folder, ffmpeg, onto=None):
         first = bisect_left(times, shot["start"] - 5e-4)
         for i in sorted({first + min(shot["frames"] - 1, int((k + .5) * shot["frames"] / wanted)) for k in range(wanted)}):
             cells.append({"source": source, "probe": probe, "onto": onto, "shot": shot["shot"], "source_seconds": round(times[i], 3)})
-    sheets, detail = draw_sheets(cells, folder, "sheet", ffmpeg)
+    sheets, detail = draw_sheets(cells, folder, "sheet", ffmpeg, batch)
     for shot in shots:
         if shot["shot"] in detail:
             shot["sharpness"] = round(median(detail[shot["shot"]]), 1)
@@ -413,7 +439,7 @@ def found_sheet(project, root, shots, target):
         os.replace(Path(tmp) / sheets[0]["file"], target)
 
 
-def draw_sheets(cells, folder, prefix, ffmpeg):
+def draw_sheets(cells, folder, prefix, ffmpeg, single_source=False):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
     if not cells:
         return [], {}
@@ -426,18 +452,27 @@ def draw_sheets(cells, folder, prefix, ffmpeg):
     except TypeError:                   # Pillow before 10.1 has only the small bitmap font
         font = ImageFont.load_default()
     sheets, detail = [], {}
+    def sample(cell, n):
+        own = shape(cell["probe"])
+        fit = (width, max(2, round(width * own))) if own <= height / width else (max(2, round(height / own)), height)
+        filters = ",".join(cell["onto"](fit)) if cell["onto"] else f"scale={fit[0]}:{fit[1]}"
+        return f"{max(0, cell['source_seconds'] - .002):.4f}", filters, Path(folder) / f".cell-{n}.png"
+
     for page in range(0, len(cells), columns * rows):
         part = cells[page:page + columns * rows]
         used = min(columns, len(part))
         sheet = Image.new("RGB", (gap + used * (width + gap), gap + math.ceil(len(part) / columns) * (height + bar + gap)), (24, 24, 26))
         draw = ImageDraw.Draw(sheet)
+        samples = [sample(cell, n) for n, cell in enumerate(part)]
+        ready = single_source and batch_stills(part[0]["source"], part[0]["probe"], samples, ffmpeg)
         for n, cell in enumerate(part):
-            still, own = Path(folder) / ".cell.png", shape(cell["probe"])
-            fit = (width, max(2, round(width * own))) if own <= height / width else (max(2, round(height / own)), height)
-            ffmpeg(["-y", "-ss", f"{max(0, cell['source_seconds'] - .002):.4f}", "-i", str(cell["source"]), "-map", f"0:{cell['probe']['video_index']}",
-                    "-frames:v", "1", "-vf", ",".join(cell["onto"](fit)) if cell["onto"] else f"scale={fit[0]}:{fit[1]}", str(still)], 60)
+            seek, filters, still = samples[n]
+            if not ready:
+                ffmpeg(["-ss", seek, "-i", str(cell["source"]), "-map", f"0:{cell['probe']['video_index']}",
+                        "-frames:v", "1", "-vf", filters, str(still)], 60)
             with Image.open(still) as opened:
                 picture = opened.convert("RGB")
+            fit = picture.size
             still.unlink()
             edges = picture.convert("L").filter(ImageFilter.Kernel((3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), 1, 128))
             detail.setdefault(cell["shot"], []).append(ImageStat.Stat(edges.crop((1, 1, max(2, fit[0] - 1), max(2, fit[1] - 1)))).stddev[0])

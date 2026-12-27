@@ -288,7 +288,8 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
         if asset["kind"] == "video" and fc_shots.available():
             listed, times = fc_shots.shot_list(source, asset["probe"], length, folder, run)
             result.update(listed, scenes=[c["end"] for c in listed["changes"]])
-            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg, onto)
+            result["sheets"], omitted = fc_shots.contact_sheets(source, asset["probe"], result["shots"], times, folder, ffmpeg, onto,
+                                                               batch=not result["picture_errors"] and not camera_of(asset))
             if omitted:
                 result["limitations"].append(f"The contact sheets leave out the last {omitted} shots; analyze a shorter stretch to see them.")
         elif asset["kind"] == "video":
@@ -300,12 +301,17 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
         if result.get("picture_errors"):
             result["limitations"].insert(0, "Picture decode errors. Inspect before and after each estimated interval, including the next keyframe. "
                                          "A detected cut or effect there may be damage. Cover bad pictures with a cutaway and check the sound separately.")
+        samples = []
+        filters = ",".join([*onto((640, -2)), "format=rgb24"])
         for i in range(1 if asset["kind"] == "image" else thumbnails):
             # The last picture of a short clip can end before the nominal grid point, so stay inside the clip.
             t = 0 if asset["kind"] == "image" else min(max(0, (i + 0.5) * length / thumbnails), max(0, length - 0.15))
-            name = f"frame-{i:03d}.jpg"
-            ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", ",".join([*onto((640, -2)), "format=rgb24"]), str(folder / name)], 45)
-            result["thumbnails"].append({"file": name, "source_seconds": t, "sha256": file_hash(folder / name)})
+            samples.append((t, filters, folder / f"frame-{i:03d}.jpg"))
+        ready = not result.get("picture_errors") and not camera_of(asset) and fc_shots.batch_stills(source, asset["probe"], samples, ffmpeg)
+        for t, filters, path in samples:
+            if not ready:
+                ffmpeg(["-ss", str(t), "-i", str(source), "-frames:v", "1", "-vf", filters, str(path)], 45)
+            result["thumbnails"].append({"file": path.name, "source_seconds": t, "sha256": file_hash(path)})
         # The picture times the file itself carries, up to the analyzed end: read from its packets, so nothing is decoded again.
         listed = run(["ffprobe", "-v", "error", "-read_intervals", f"%+{length}", "-select_streams", "v:0",
                       "-show_entries", "packet=pts,flags", "-of", "csv=p=0", str(source)], max(60, int(length * 2)))[0]

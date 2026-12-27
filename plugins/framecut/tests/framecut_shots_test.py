@@ -164,6 +164,26 @@ class Analysis(unittest.TestCase):
         self.assertEqual(frames.times, [f / 25 for f in range(15)])
         self.assertEqual(counts, [15])
 
+    def test_nearby_thumbnails_and_sheet_cells_match_individual_seeks(self):
+        from unittest.mock import patch
+        import fc_shots
+        import fc_media
+        for ext, flags in [('avi', ['-c:v', 'mpeg4', '-bf', '0']),
+                           ('mp4', ['-vf', "select='not(eq(mod(n,7),3))'", '-fps_mode', 'vfr', '-c:v', 'libx264'])]:
+            source = self.root / f'clip.{ext}'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30000/1001:d=3.2',
+                            *flags, str(source)], check=True)
+            asset = ingest(self.root, source.name, 'one')
+            with patch.object(fc_shots, 'batch_stills', return_value=False):
+                separate = inspect_media(self.root, asset, self.root / f'old-{ext}')
+            with patch.object(fc_media, 'ffmpeg', wraps=fc_media.ffmpeg) as commands:
+                together = inspect_media(self.root, asset, self.root / f'new-{ext}')
+            self.assertEqual(together, separate)
+            self.assertEqual(commands.call_count, 2)
+            self.assertTrue(all('-filter_complex' in call.args[0] for call in commands.call_args_list))
+            far = [(t, 'scale=300:168', self.root / f'{t}.png') for t in (1, 80, 300)]
+            self.assertFalse(fc_shots.batch_stills(source, asset['probe'], far, self.fail))
+
     def test_only_complete_unchanged_analyses_and_overviews_are_reused(self):
         from unittest.mock import patch
         from framecut import analyze_all
