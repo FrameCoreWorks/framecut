@@ -35,6 +35,9 @@ class Song:
         self.beats = [_exact(b) for b in grid["beats"]]
         self.lines = [_exact(b["start"]) for b in grid["bars"]] + [_exact(grid["bars"][-1]["end"])]
         self.numbers = [b["bar"] for b in grid["bars"]] + [grid["bars"][-1]["bar"] + 1]
+        # The last bar line ends the last beat even when the map has a partial bar.
+        last = bisect.bisect_left(self.beats, self.lines[-1] - Fraction(1, 100))
+        self.ends = self.beats[:last] + self.lines[-1:]
 
     def second(self, ref, name):
         """Song seconds of a reference: a number, {"bar": 9} or {"bar": 9, "beat": 3}."""
@@ -49,9 +52,10 @@ class Song:
         if beat == 1:
             return self.lines[place]
         require(place < len(self.lines) - 1, f"{name}: bar {bar} is the last bar line and has no beats")
-        inside = [b for b in self.beats if self.lines[place] - Fraction(1, 100) <= b < self.lines[place + 1] - Fraction(1, 100)]
-        require(beat <= len(inside), f"{name}: bar {bar} has {len(inside)} beats")
-        return inside[beat - 1]
+        first = bisect.bisect_left(self.beats, self.lines[place] - Fraction(1, 100))
+        stop = bisect.bisect_left(self.beats, self.lines[place + 1] - Fraction(1, 100))
+        require(beat <= stop - first, f"{name}: bar {bar} has {stop - first} beats")
+        return self.beats[first + beat - 1]
 
     def frame(self, second):
         return self.at + round_boundary((second - self.start) * self.fps) - self.lead
@@ -66,10 +70,11 @@ class Song:
             require(self.frame(second) > position, f"{name}: the film is already past {item['until']} of the song when this shot begins")
             return self.frame(second)
         count = integer(item[given[0]], f"{name} {given[0]}", 1)
-        marks = self.lines if given[0] == "bars" else [b for b in self.beats if b < self.lines[-1] - Fraction(1, 100)] + self.lines[-1:]
-        ahead = [f for f in map(self.frame, marks) if f > position]
-        require(count <= len(ahead), f"{name}: only {len(ahead)} {given[0]} are left in the song's map after this point")
-        return ahead[count - 1]
+        marks = self.lines if given[0] == "bars" else self.ends
+        # Compare after rounding. More than one pulse can land on the current frame.
+        first = bisect.bisect_right(marks, position, key=self.frame)
+        require(first + count <= len(marks), f"{name}: only {len(marks) - first} {given[0]} are left in the song's map after this point")
+        return self.frame(marks[first + count - 1])
 
     def place(self, frame):
         """Where in the song a cut falls; `off_frames` is negative when the picture is early."""
@@ -82,7 +87,9 @@ class Song:
         inside = near if on_beat else second
         line = bisect.bisect_right(self.lines, inside + Fraction(1, 100)) - 1
         if 0 <= line < len(self.lines):
-            row.update(bar=self.numbers[line], beat=sum(self.lines[line] - Fraction(1, 100) <= b <= inside + Fraction(1, 100) for b in self.beats) or 1)
+            first = bisect.bisect_left(self.beats, self.lines[line] - Fraction(1, 100))
+            stop = bisect.bisect_right(self.beats, inside + Fraction(1, 100))
+            row.update(bar=self.numbers[line], beat=stop - first or 1)
         for s in self.grid.get("sections", []):
             if _exact(s["start"]) - Fraction(1, 100) <= inside < _exact(s["end"]) - Fraction(1, 100):
                 row["section"] = s["letter"]

@@ -4,13 +4,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parents[1] / "skills/framecut/assets/framecut"
 sys.path.insert(0, str(ENGINE))
 from fc_assembly import plan_assembly  # noqa: E402
 from fc_core import FrameCutError, apply_operations  # noqa: E402
-from fc_music import check_music  # noqa: E402
+from fc_music import Song, check_music  # noqa: E402
 
 SONG = "a" * 64
 
@@ -68,6 +69,21 @@ class SoundMap(Base):
 
 
 class Cutting(Base):
+    def test_count_matches_rounded_endpoints_even_with_a_lead_and_short_final_bar(self):
+        g = grid(bpm=180, bars=30, first=.01)
+        g["bars"][-1]["end"] = g["beats"][-1] + .005
+        for rate in (Fraction(2), Fraction(30000, 1001)):
+            song = Song(g, rate, start=Fraction(5, 3), lead=2)
+            marks = [b for b in song.beats if b < song.lines[-1] - Fraction(1, 100)] + song.lines[-1:]
+            for kind, times in (("bars", song.lines), ("beats", marks)):
+                frames = list(map(song.frame, times))
+                for at in (0, 1, 7, frames[-2]):
+                    left = [f for f in frames if f > at]
+                    for n in {1, len(left)} if left else ():
+                        self.assertEqual(song.end_of({kind: n}, at, "test"), left[n - 1])
+                    with self.assertRaises(FrameCutError):
+                        song.end_of({kind: len(left) + 1}, at, "test")
+
     def test_every_bar_cut_is_rounded_from_the_song_and_never_drifts(self):
         g = grid()
         r = self.plan(*[{"asset": "cam", "in": 1, "bars": 1} for _ in range(30)], music={"from_bar": 1}, g=g)
