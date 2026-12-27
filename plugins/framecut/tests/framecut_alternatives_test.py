@@ -75,6 +75,21 @@ class Compare(unittest.TestCase):
         r = self.pair([{**c, "duration": 40} for c in A])
         self.assertEqual((r["verdict"], r["same_opening"], r["same_ending"], r["shared_footage"]), ("same_film", True, True, 1.0))
 
+    def test_the_same_take_does_not_mean_the_same_opening_or_ending(self):
+        a = {"source_in": 3, "duration": 252}
+        b = {"source_in": 145, "duration": 258}
+        r = compare_edits(films(one=[a], two=[b]), ["one", "two"])["pairs"][0]
+        self.assertGreater(r["shared_footage"], .4)
+        self.assertEqual((r["same_opening"], r["same_ending"]), (False, False))
+
+    def test_edge_comparison_follows_playback_speed_and_keeps_a_still_the_same(self):
+        fast = {"duration": 100, "speed": {"num": 3, "den": 1}}
+        other = {**fast, "source_in": 50}
+        still = {"duration": 200, "freeze": True}
+        r = compare_edits(films(one=[fast, still], two=[other, {**still, "duration": 5}]), ["one", "two"])["pairs"][0]
+        self.assertTrue(r["same_opening"])
+        self.assertTrue(r["same_ending"])
+
     def test_the_same_shots_in_another_order_are_another_version(self):
         r = self.pair(A[::-1])
         self.assertEqual((r["verdict"], r["shared_order"], r["same_opening"]), ("another_order", 0.0, False))

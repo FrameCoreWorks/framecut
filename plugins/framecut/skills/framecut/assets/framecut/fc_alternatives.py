@@ -13,7 +13,7 @@ from itertools import combinations
 from pathlib import Path
 
 from fc_core import atomic_json, confined, event_start, identifier, keys, ratio, require, span_seconds
-from fc_time import visible_clips
+from fc_time import source_offset, visible_clips
 
 SAME = .6           # share of the shorter film made of the same source seconds
 ORDER = .6          # share of shared shots that keep their order
@@ -22,7 +22,8 @@ CELLS = 24          # pictures on one candidate's sheet
 
 def _shots(project, seq):
     fps, found = ratio(seq["fps"]), []
-    for clip in visible_clips(project, seq):
+    clips = visible_clips(project, seq)
+    for i, clip in enumerate(clips):
         asset = project["assets"][clip["asset"]]
         start, length = map(float, span_seconds(asset, clip, fps))
         source = asset["sha256"]
@@ -31,7 +32,15 @@ def _shots(project, seq):
             if asset["kind"] != "image":
                 source += f"@{start}"
             start, length = 0, float(clip["duration"] / fps)
-        found.append({"source": source, "from": start, "to": start + length})
+        shot = {"source": source, "from": start, "to": start + length}
+        # A long first or last shot can include a completely different passage at its other end.
+        if asset["kind"] == "video" and not clip.get("freeze") and clip["duration"] > fps:
+            if i == 0:
+                shot["opening"] = {"source": source, "from": start, "to": start + float(source_offset(clip, fps, fps))}
+            if i == len(clips) - 1:
+                tail = source_offset(clip, clip["duration"] - fps, fps)
+                shot["ending"] = {"source": source, "from": start + float(tail), "to": start + length}
+        found.append(shot)
     return found
 
 
@@ -90,7 +99,8 @@ def compare_edits(project, names):
         for two in names[i + 1:]:
             a, b = cuts[one], cuts[two]
             share, order = _shared_footage(a, b), _shared_order(a, b)
-            opening, ending = _same_shot(a[0], b[0]), _same_shot(a[-1], b[-1])
+            opening = _same_shot(a[0].get("opening", a[0]), b[0].get("opening", b[0]))
+            ending = _same_shot(a[-1].get("ending", a[-1]), b[-1].get("ending", b[-1]))
             verdict = "different_film" if share < SAME else "another_order" if order is not None and order < ORDER else "same_film"
             pairs.append({"sequences": [one, two], "verdict": verdict, "shared_footage": round(share, 2), "shared_order": order, "same_opening": opening, "same_ending": ending,
                           "same_music": bool(music[one] & music[two])})
