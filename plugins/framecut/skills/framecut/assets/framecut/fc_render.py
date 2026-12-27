@@ -443,7 +443,7 @@ def speech_intervals(project, seq):
                 if e.get("bus", "dialogue") == "dialogue" and not e.get("mute") and not e.get("freeze")]
     # The subtitle selection is independent of the mix. Reuse the source and anchor mapping for both lanes.
     projection = project_captions(project, {**seq, "captions": {"sources": {e["id"] for e in dialogue}}})
-    uncertain = {w["clip"] for w in projection["warnings"] if w["code"] in ("unknown_timing", "partial_segment", "subframe_word")}
+    uncertain = {w["clip"] for w in projection["warnings"] if w["code"] in ("unknown_timing", "partial_segment", "subframe_word", "word_one_frame")}
     for word in projection["words"]:
         spans.setdefault(word["clip"], []).append((word["start"] / fps, word["end"] / fps))
     result = {}

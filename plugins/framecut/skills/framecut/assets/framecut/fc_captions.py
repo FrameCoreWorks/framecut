@@ -59,6 +59,28 @@ class WordTimes:
         return [(self.units[i], self.spans[i]) for i in sorted([*self.untimed, *self.order[low:high]])]
 
 
+def one_frame(words, index, begin, end):
+    """Reserve one overlapping display frame. Move a touching edge by at most one frame and never erase a neighbour."""
+    word = words[index]
+    before = words[index - 1] if index else None
+    after = words[index + 1] if index + 1 < len(words) else None
+    boundary = word["start"]
+    for overlap, frame in sorted(((boundary - begin, boundary - 1), (end - boundary, boundary)), reverse=True):
+        if overlap <= 0:
+            continue
+        if before and (before["source_end"] > word["source_start"] or before["start"] >= frame or before["end"] > frame + 1):
+            continue
+        if after and (after["source_start"] < word["source_end"] or after["end"] <= frame + 1 or after["start"] < frame):
+            continue
+        if before:
+            before["end"] = min(before["end"], frame)
+        if after:
+            after["start"] = max(after["start"], frame + 1)
+        word.update(start=frame, end=frame + 1)
+        return True
+    return False
+
+
 def project_captions(project, seq):
     fps = ratio(seq["fps"])
     style = seq.get("captions", {})
@@ -80,7 +102,7 @@ def project_captions(project, seq):
         epsilon = Fraction(project["assets"][clip["asset"]]["probe"]["time_base"]) / 2
         timeline_start = event_start(clip, seq)
         end = source_in + length
-        speed = ratio(clip.get("speed", {"num": 1, "den": 1}))
+        placed, short = [], {}
         if clip["asset"] not in times:
             times[clip["asset"]] = WordTimes(units)
         for word, span in times[clip["asset"]].near(source_in, end):
@@ -88,7 +110,7 @@ def project_captions(project, seq):
                 warnings.append({"code": "unknown_timing", "word": word["id"], "clip": clip["id"]})
                 continue
             a, b = span
-            if b <= source_in + epsilon or a >= end - epsilon:
+            if b <= source_in or a >= end or (a < source_in and b <= source_in + epsilon) or (b > end and a >= end - epsilon):
                 continue
             clipped = a < source_in - epsilon or b > end + epsilon
             if clipped:
@@ -96,17 +118,25 @@ def project_captions(project, seq):
                 # A sentence cannot be attributed to a smaller source interval; request an aligned correction.
                 if kind == "segment":
                     continue
-            start = timeline_start + round_boundary(timeline_offset(clip, max(a, source_in) - source_in, fps))
-            finish = timeline_start + round_boundary(timeline_offset(clip, min(b, end) - source_in, fps))
+            begin = timeline_offset(clip, max(a, source_in) - source_in, fps)
+            stop = timeline_offset(clip, min(b, end) - source_in, fps)
+            start = timeline_start + round_boundary(begin)
+            finish = timeline_start + round_boundary(stop)
             if finish <= start:
-                warnings.append({"code": "subframe_word", "word": word["id"], "clip": clip["id"]})
-                continue
+                if kind != "word" or a < source_in or b > end or stop <= begin or style.get("mode") == "kinetic":
+                    warnings.append({"code": "subframe_word", "word": word["id"], "clip": clip["id"]})
+                    continue
+                short[len(placed)] = (timeline_start + begin, timeline_start + stop)
             correction_key = f"{clip['asset']}:{word['id']}"
-            result.append({"id": f"{clip['id']}:{word['id']}", "source_id": word["id"], "asset": clip["asset"], "clip": clip["id"],
+            placed.append({"id": f"{clip['id']}:{word['id']}", "source_id": word["id"], "asset": clip["asset"], "clip": clip["id"],
                            "start": start, "end": finish, "source_start": word["start"], "source_end": word["end"],
                            "text": style.get("corrections", {}).get(correction_key, word["text"]), "kind": kind,
                            "verbatim": word["verbatim"] if "verbatim" in word else word["text"], "timing": analysis.get("timing", "unknown"),
                            **({"speaker": word["speaker"]} if word.get("speaker") else {})})
+        for i, (begin, stop) in short.items():
+            code = "word_one_frame" if one_frame(placed, i, begin, stop) else "subframe_word"
+            warnings.append({"code": code, "word": placed[i]["source_id"], "clip": clip["id"]})
+        result.extend(w for w in placed if w["end"] > w["start"])
     result.sort(key=lambda w: (w["start"], w["end"], w["id"]))
     if style.get("mode") == "kinetic" and any(w["kind"] != "word" for w in result):
         warnings.append({"code": "kinetic_requires_word_timing", "message": "Keep sentence mode or supply checked word timing; no fabricated word alignment."})

@@ -243,6 +243,35 @@ class Contract(unittest.TestCase):
         result=project_captions(p,seq)
         self.assertEqual(result['words'],[]); self.assertEqual(result['warnings'][0]['code'],'unknown_timing')
 
+    def test_sentence_captions_keep_short_whole_words_and_measured_source_times(self):
+        p = self.p
+        p['assets']['a'] = {'probe': {'time_base': '1/1000', 'start_pts': 0}}
+        seq = p['sequences'][0]
+        seq.update(fps={'num': 25, 'den': 1}, clips=[{'id': 'c', 'asset': 'a', 'start': 10, 'duration': 30, 'source_in': 0}])
+        times = [('Keep', .5, .53), ('it', .53, .8), ('a', .8, .81), ('secret', .81, 1.19), ('now', 1.19, 1.2)]
+        p['analyses']['a'] = {'words': [{'id': str(i), 'text': text, 'start': a, 'end': b}
+                                        for i, (text, a, b) in enumerate(times)]}
+        projection = project_captions(p, seq)
+        words = projection['words']
+        self.assertEqual([(w['text'], w['source_start'], w['source_end']) for w in words], times)
+        self.assertEqual([(w['start'], w['end']) for w in words], [(22, 23), (23, 30), (30, 31), (31, 39), (39, 40)])
+        self.assertEqual([w['code'] for w in projection['warnings']], ['word_one_frame'] * 3)
+        self.assertIn('Keep it a secret now', sidecars(projection)['srt'])
+        seq['captions'] = {'enabled': True, 'mode': 'kinetic'}
+        self.assertEqual([w['code'] for w in project_captions(p, seq)['warnings']], ['subframe_word'] * 3)
+
+    def test_a_frame_cannot_be_taken_from_another_single_frame_word(self):
+        p = self.p
+        p['assets']['a'] = {'probe': {'time_base': '1/25', 'start_pts': 0}}
+        seq = p['sequences'][0]
+        seq.update(fps={'num': 25, 'den': 1}, clips=[{'id': 'c', 'asset': 'a', 'start': 0, 'duration': 4, 'source_in': 0}])
+        p['analyses']['a'] = {'words': [{'id': 'w', 'text': 'a', 'start': 0, 'end': .01},
+                                        {'id': 'x', 'text': 'bee', 'start': .01, 'end': .04},
+                                        {'id': 'y', 'text': 'flew.', 'start': .15, 'end': .3}]}
+        projection = project_captions(p, seq)
+        self.assertIn({'code': 'subframe_word', 'word': 'w', 'clip': 'c'}, projection['warnings'])
+        self.assertEqual([w['text'] for w in projection['words']], ['bee'])
+
     def test_child_timeout_is_bounded(self):
         with self.assertRaises(FrameCutError) as e: run([sys.executable,'-c','import time; time.sleep(5)'], .05)
         self.assertEqual(e.exception.code,'resource_limit')
