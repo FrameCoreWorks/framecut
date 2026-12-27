@@ -14,6 +14,7 @@ from fractions import Fraction
 from os import PathLike
 
 from fc_core import apply_operations, integer, number, ratio, require
+from fc_music import fit_fade, previous_music
 from fc_time import fraction_data
 from music_map import RATE, _floats, envelopes, note_changes
 
@@ -271,8 +272,7 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         if n:
             event["fade"] = float(Fraction(lap) / fps)
         elif leave is not None:
-            # Only its end is lowered: a fade of its own would also soften the first note of the film.
-            event["keyframes"] = {"gain_db": [{"frame": stop - begin - lap, "value": 0}, {"frame": stop - begin, "value": -40}]}
+            event["keyframes"] = fit_fade(stop - begin, lap)
         events.append(event)
         if leave is not None:
             told[n]["frame"] = stop
@@ -286,8 +286,10 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         tail["duration"] -= math.ceil(over / float(speed) * fps)
         if "speed_curve" in tail:
             tail["speed_curve"][-1]["frame"] = tail["duration"]
-    old = [e for e in seq.get("audio", []) if e["id"] != event_id and not (re.fullmatch(re.escape(event_id) + r"-\d+", e["id"]) and e["asset"] == asset_id)]
+    old, replaced = previous_music(seq, event_id)
+    names = {e["id"] for e in events}
     for other in old:
+        require(other["id"] not in names, f"{other['id']} belongs to another sound. Choose a different --id for this fit.", "edit_conflict")
         if other.get("bus") == "music" and other.get("start", 0) < end_frame and other.get("start", 0) + other["duration"] > start_frame:
             warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
     clean = None
@@ -304,6 +306,7 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     operation = {"op": "set_audio", "sequence": sequence_id, "value": [*copy.deepcopy(old), *events]}
     apply_operations(project, [operation])
     return {"status": "fit_plan", "sequence": sequence_id, "asset": asset_id, "song_seconds": round(ending, 3), "wanted_seconds": round(wanted, 3), "joins": told,
+            **({"replaced": replaced} if replaced else {}),
             **({"clean_lengths_seconds": sorted(clean)} if clean else {}), "speed_percent": round(float(speed) * 100, 3), "ends_early_seconds": round(max(0.0, early), 3), "events": [e["id"] for e in events], "warnings": warnings, "operations": [operation],
             "limitations": ["The joins are chosen by measured likeness of chords and levels, not by ear: listen to each one, above all under singing."]}
 

@@ -471,7 +471,7 @@ def main(argv=None):
             q.add_argument("--land-at", type=float, help="Moment of the track (seconds) to land on --end-frame, such as the final hit; default its audible end")
             q.add_argument("--beats", help="Beat grid JSON from `beats` for this asset: the entry moves to a beat")
             q.add_argument("--fade-in-frames", type=int, help="Gain ramp on the cut entry (default: 3 frames on a beat, 0.5 s otherwise)")
-            q.add_argument("--id", default="music", help="Audio event ID (an existing event with this ID is replaced)")
+            q.add_argument("--id", default="music", help="Replace the audio event with this ID and its fitted music joins")
             q.add_argument("--gain-db", type=float, default=0.0)
             q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
         if name == "fit-music":
@@ -482,7 +482,7 @@ def main(argv=None):
             q.add_argument("--end-frame", type=int, help="Frame the song's own ending lands on (default: the sequence end)")
             q.add_argument("--stretch", type=float, default=2.0, metavar="PERCENT", help="Most the speed may change, 0 to 4 percent; the pitch moves with it (default 2)")
             q.add_argument("--max-joins", type=int, default=6)
-            q.add_argument("--id", default="music", help="Audio event ID; the pieces are ID, ID-2, ID-3 and replace those already there")
+            q.add_argument("--id", default="music", help="Replace the audio event with this ID and its fitted music joins. The pieces are ID, ID-2, ID-3...")
             q.add_argument("--gain-db", type=float, default=0.0)
             q.add_argument("--threshold-db", type=float, default=-50.0, help="Level that counts as sound when finding the ending")
             q.add_argument("--joins-out", help="New project-relative WAV: every join with four seconds around it, to check by ear")
@@ -864,7 +864,7 @@ def main(argv=None):
                     plan["joins_file"] = {"path": args.joins_out, "joins_at_seconds": places}
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
-                result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file") if k in plan}
+                result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file", "replaced") if k in plan}
             elif cmd == "backtime-music":
                 from fc_editor import music_end, plan_music_backtime
                 from fc_music import same_track
@@ -881,6 +881,8 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "entry_frame", "landing_frame", "head_cut_seconds", "entry_beat_seconds", "fade_in_frames", "warnings")}
+                if "replaced" in plan:
+                    result["replaced"] = plan["replaced"]
                 result.update(plan=args.out, ops=args.ops_out, next=dry_run_command(path, project["revision"], args.ops_out, "backtime music"),
                               review="Listen to the entry and the ending.")
             elif cmd == "qa-frames":

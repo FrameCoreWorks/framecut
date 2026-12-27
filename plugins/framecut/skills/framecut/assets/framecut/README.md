@@ -538,11 +538,13 @@ Known facts replace detection: `--bpm`, `--beats-per-bar`, `--downbeat-at` (seco
 
 ```bash
 python3 framecut.py fit-music job/project.json --sequence main --asset music --beats analysis/music-beats.json --out plans/music.json --ops-out plans/music-ops.json --joins-out plans/music-joins.wav
-python3 framecut.py backtime-music job/project.json --sequence main --asset music --beats analysis/music-beats.json --out plans/music.json --ops-out plans/music-ops.json
+python3 framecut.py backtime-music job/project.json --sequence main --asset music --beats analysis/music-beats.json --out plans/ending.json --ops-out plans/ending-ops.json
 python3 framecut.py qa-frames job/project.json --bundle renders/r7 --out qa/r7
 ```
 
 `fit-music` keeps the opening and ending and fits the song from `--start-frame` to `--end-frame` (default the whole sequence). It can skip bars or repeat them, comparing chords and levels for four beats on each side. A small speed adjustment can cover the rest. `--stretch` accepts 0 to 4 percent and defaults to 2. Pitch changes with speed. Check `ends_early_seconds` and, on a partial map, which bars were actually available.
+
+Review `replaced` before applying either plan. Both replace the audio event named by `--id` (default `music`) and follow its numbered pieces while the original crossfades and recording match. Check for detached pieces after hand edits. Use a fresh `--id` to keep the existing cue.
 
 Play the `--joins-out` WAV with four seconds on either side of each join. The report names the time, bars skipped (negative for repeats), how `unlike` the excerpts are and a verdict of `clean`, `listen` or `likely heard`. If the roughly 1/30 s blend crosses a timed word, the planner looks for a nearby gap on **both** sides, keeping the beat alignment. `shift_frames` records a move. At a `vocal_join` warning the proposed edit still crosses the listed words. Listen for a broken syllable or changed lyric before applying. Consider keeping that phrase and moving the picture ending. `clean_lengths_seconds` suggests other lengths by musical similarity alone. The events `music`, `music-2` and so on replace those of an earlier run. Without a steady beat use `backtime-music`.
 

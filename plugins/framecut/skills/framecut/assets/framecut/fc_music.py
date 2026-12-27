@@ -209,6 +209,33 @@ def open_music(project, music, grid, fps):
     return song, item, warnings
 
 
+def fit_fade(duration, lap):
+    """Lower only the end of the first piece, leaving the opening attack intact."""
+    return {"gain_db": [{"frame": duration - lap, "value": 0}, {"frame": duration, "value": -40}]}
+
+
+def previous_music(seq, event_id):
+    """Replace the named event and its chain of fitted blends. Numbered IDs alone can be unrelated sounds."""
+    remaining = {e["id"]: e for e in seq.get("audio", [])}
+    head = remaining.pop(event_id, None)
+    if not head:
+        return list(remaining.values()), []
+    replaced = [event_id]
+    fps = ratio(seq["fps"])
+    lap = max(1, round(fps / 30))
+    if head.get("bus") == "music" and head.get("keyframes") == fit_fade(head["duration"], lap):
+        previous = head
+        while "start" in previous:
+            part = remaining.get(f"{event_id}-{len(replaced) + 1}")
+            if (not part or part["asset"] != head["asset"] or part.get("bus") != "music"
+                    or part.get("start") != previous["start"] + previous["duration"] - lap
+                    or part.get("fade") != float(lap / fps)):
+                break
+            replaced.append(part["id"])
+            previous = remaining.pop(part["id"])
+    return list(remaining.values()), replaced
+
+
 def _drifts(offsets, period, pace=1):
     """Frames of steady slip over the film, or None. Offsets are unwrapped, because a cut that slips far lands near the next beat."""
     if len(offsets) < 6:

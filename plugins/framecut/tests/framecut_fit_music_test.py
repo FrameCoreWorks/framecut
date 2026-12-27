@@ -211,6 +211,48 @@ class FitMusic(unittest.TestCase):
         self.assertEqual([e['id'] for e in plan['operations'][0]['value']], ['music'])
         self.assertEqual(plan['warnings'], [])
 
+    def test_changing_the_recording_or_the_kind_of_ending_replaces_the_whole_fit(self):
+        from fc_editor import plan_music_backtime
+        first = self.plan(26, event_id='song-A')
+        self.assertGreater(len(first['events']), 1)
+        p, _ = apply_operations(self.project, first['operations'])
+        p['assets']['alternate'] = dict(p['assets']['song'])
+        p['sequences'][0]['audio'].append({'id': 'song-A-88', 'asset': 'song', 'start': 1200, 'duration': 90, 'bus': 'music'})
+        refit = plan_fit(p, 'main', 'alternate', self.root / 'song.wav', self.ending, self.grid, end_frame=780, event_id='song-A')
+        ending = plan_music_backtime(p, 'main', 'song', self.ending, end_frame=780, event_id='song-A')
+        for plan, names in [(refit, refit['events']), (ending, ['song-A'])]:
+            self.assertEqual([e['id'] for e in plan['operations'][0]['value']], ['song-A-88', *names])
+            self.assertEqual(plan['replaced'], first['events'])
+        self.assertEqual([e['id'] for e in p['sequences'][0]['audio']], [*first['events'], 'song-A-88'])
+
+    def test_do_not_erase_a_numbered_sound_or_guess_which_cue_to_replace(self):
+        sting = {'id': 'music-2', 'asset': 'song', 'start': 900, 'duration': 90, 'bus': 'sfx'}
+        p, _ = apply_operations(self.project, [{'op': 'set_audio', 'sequence': 'main', 'value': [sting]}])
+        self.assertEqual(self.plan(self.ending, p)['operations'][0]['value'][0], sting)
+        with self.assertRaisesRegex(FrameCutError, 'music-2.*--id'):
+            self.plan(26, p)
+        self.assertEqual(self.plan(26, p, event_id='overture')['operations'][0]['value'][0], sting)
+
+    def test_a_numbered_music_cue_separate_from_the_blend_is_not_part_of_the_fit(self):
+        from fc_editor import plan_music_backtime
+        p, _ = apply_operations(self.project, self.plan(26)['operations'])
+        events = p['sequences'][0]['audio']
+        events[1]['start'] += 60
+        for plan in (self.plan(self.ending, p), plan_music_backtime(p, 'main', 'song', self.ending)):
+            self.assertEqual(plan['operations'][0]['value'][:-1], events[1:])
+
+    def test_recognise_only_a_continuous_chain_of_fitted_crossfades(self):
+        from fc_music import previous_music
+        first = dict(id='bed', asset='song', start=0, duration=480, bus='music',
+                     keyframes={'gain_db': [{'frame': 478, 'value': 0}, {'frame': 480, 'value': -40}]})
+        second = dict(id='bed-2', asset='song', start=478, duration=200, bus='music', fade=1001 / 30000)
+        third = {**second, 'id': 'bed-3', 'start': 676}
+        seq = {'fps': {'num': 60000, 'den': 1001}, 'audio': [third, first, second]}
+        self.assertEqual(previous_music(seq, 'bed'), ([], ['bed', 'bed-2', 'bed-3']))
+        for change in ({'bus': 'sfx'}, {'asset': 'other'}, {'fade': .25}, {'id': 'bed-7'}):
+            seq['audio'] = [first, {**second, **change}, third]
+            self.assertEqual(previous_music(seq, 'bed'), (seq['audio'][1:], ['bed']))
+
     def test_late_join_reel_matches_the_full_mix_on_a_fractional_clock(self):
         import copy
         from unittest.mock import patch

@@ -376,13 +376,15 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
         event["gain_db"] = gain_db
     if fade_in_frames:
         event["keyframes"] = {"gain_db": [{"frame": 0, "value": -40, "easing": "smooth"}, {"frame": fade_in_frames, "value": 0}]}
-    audio = [e for e in seq.get("audio", []) if e["id"] != event_id]
+    from fc_music import previous_music
+    audio, replaced = previous_music(seq, event_id)
     for other in audio:
         if other.get("bus") == "music" and other.get("start", 0) < event_end and other.get("start", 0) + other["duration"] > start:
             warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
     operation = {"op": "set_audio", "sequence": sequence_id, "value": [*audio, event]}
     apply_operations(project, [operation])  # validates the event against the asset (handles, PTS, bus)
     return {"status": "backtime_plan", "sequence": sequence_id, "asset": asset_id, "event": event,
+            **({"replaced": replaced} if replaced else {}),
             "entry_frame": start, "landing_frame": end_frame, "track_landing_seconds": float(land), "track_ending_seconds": float(ending),
             "head_cut_seconds": float(max(head, Fraction(0))), "entry_beat_seconds": float(snapped) if snapped is not None else None,
             "fade_in_frames": fade_in_frames, "warnings": warnings, "operations": [operation],
