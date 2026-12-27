@@ -57,6 +57,23 @@ class Heard(unittest.TestCase):
         self.assertEqual([f["at_seconds"] for f in found], [1.8, 1.8])
         self.assertEqual(unjudged, [])
 
+    def test_voice_at_cuts_uses_the_picture_clock_and_the_applied_voice(self):
+        from fc_core import file_hash
+        # At 1.2 on the picture the delayed microphone is 0.6 into a sustained sound. At 0.2 it is silent.
+        late = self.root / 'late.mov'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(self.root / 'talk.mov'), '-itsoffset', '0.6',
+                        '-i', str(self.root / 'talk.wav'), '-map', '0:v', '-map', '1:a', '-c', 'copy', str(late)], check=True)
+        p = self.project((.2, 1.2))
+        asset = p['assets']['talk'] = {'path': late.name, 'probe': probe(late)}
+        self.assertEqual([f['at_seconds'] for f in fc_heard.voice_at_cuts(p, self.root, 'main')[0]], [1.0])
+        clean = self.root / 'talk.wav'
+        asset['voice'] = {'path': clean.name, 'sha256': file_hash(clean)}
+        self.assertEqual([f['at_seconds'] for f in fc_heard.voice_at_cuts(p, self.root, 'main')[0]], [1.0])
+        shifted = self.root / 'shift.wav'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(clean), '-af', 'adelay=800', str(shifted)], check=True)
+        asset['voice'] = {'path': shifted.name, 'sha256': file_hash(shifted)}
+        self.assertEqual(fc_heard.voice_at_cuts(p, self.root, 'main'), ([], []))
+
     def test_a_split_that_plays_on_is_not_a_cut(self):
         found, _ = fc_heard.voice_at_cuts(self.project((0, .4), (.4, 1.2)), self.root, "main")
         self.assertEqual(found, [])

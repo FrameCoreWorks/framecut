@@ -397,14 +397,20 @@ def fit_recogniser_words(source, asset, data, *, decoded=False):
     return data
 
 
-def speech_wav(source, asset, wav, timeout):
-    """Give recognition and alignment the same samples, with zero at the first picture."""
+def speech_wav(root, asset, wav, timeout):
+    """Give recognition and alignment the sound selected for the edit, with zero at the first picture."""
     from fc_audio import audio_window
+    from fc_voice import sound_of
+    source = confined(root, asset["path"], True)
+    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
+    sound, index, filters = sound_of(root, asset)
+    if asset.get("voice"):
+        require(file_hash(sound) == asset["voice"]["sha256"], "The cleaned voice changed", "stale_source")
     p = asset["probe"]
-    clock = []
     if "duration" in p:
-        clock = ["-af", ",".join(audio_window(source_clock(asset)[1], Fraction(str(p["duration"])), 16000))]
-    ffmpeg(["-copyts", "-i", str(source), "-map", f"0:{p['audio_index']}", "-vn", *clock,
+        filters += audio_window(source_clock(asset)[1], Fraction(str(p["duration"])), 16000)
+    clock = ["-af", ",".join(filters)] if filters else []
+    ffmpeg(["-copyts", "-i", str(sound), "-map", f"0:{index}", "-vn", *clock,
             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
 
 
@@ -414,11 +420,9 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
     model = Path(model).resolve()
     require(model.is_file(), "ASR model unavailable; no model is downloaded automatically", "model_unavailable")
     language_warning = model_language_check(model, language)
-    source = confined(root, asset["path"], True)
-    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     with tempfile.TemporaryDirectory(prefix="framecut-asr-") as tmp:
         wav = Path(tmp) / "audio.wav"
-        speech_wav(source, asset, wav, timeout)
+        speech_wav(root, asset, wav, timeout)
         # Fixed worker, not a user-authored Python expression. Explicit runtime can be an isolated environment.
         mode = "words-only" if words_only else "words" if word_times else "segments"
         out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, mode], timeout)
@@ -426,8 +430,11 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
         data = fit_recogniser_words(wav, asset, data, decoded=True)
     data.update(model_hash=file_hash(model), source_hash=asset["sha256"])
     result = transcript_import(asset, data)
+    if asset.get("voice"):
+        result["voice_hash"] = asset["voice"]["sha256"]
     if language_warning:
         result["warnings"].append(language_warning)
+    if language_warning or asset.get("voice"):
         result["fingerprint"] = fingerprint({k: v for k, v in result.items() if k != "fingerprint"})
     return result
 
@@ -453,11 +460,9 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
     weights = _weights(model) if model.is_dir() else None
     require(weights and (model / "config.json").is_file(), "Alignment model folder unavailable (config.json and model weights); "
             "no model is downloaded automatically", "model_unavailable")
-    source = confined(root, asset["path"], True)
-    require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
     with tempfile.TemporaryDirectory(prefix="framecut-align-") as tmp:
         wav, rough, out = Path(tmp) / "audio.wav", Path(tmp) / "words.json", Path(tmp) / "aligned.json"
-        speech_wav(source, asset, wav, timeout)
+        speech_wav(root, asset, wav, timeout)
         rough.write_text(json.dumps([{"text": words[i]["text"], "start": words[i]["start"], "end": words[i]["end"]} for i in timed],
                                     ensure_ascii=False), encoding="utf-8")
         run([str(Path(python).absolute()), str(Path(__file__).resolve().parent / "ctc_align.py"), str(wav), str(rough),
@@ -475,6 +480,7 @@ def align_words(root, asset, analysis, python, model, min_score=0.3, timeout=180
             updated[i].update(start=w["start"], end=w["end"])
             kept.append(updated[i]["id"])
     return {"words": updated, "report": {"engine": "ctc-align", "model": model.name, "model_hash": file_hash(weights),
+                                         **({"voice_hash": asset["voice"]["sha256"]} if asset.get("voice") else {}),
                                          "words": len(timed), "aligned": len(timed) - len(kept), "kept_recogniser_times": kept}}
 
 def recognise(model, wav, mode):

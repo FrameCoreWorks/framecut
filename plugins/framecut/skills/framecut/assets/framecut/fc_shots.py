@@ -492,10 +492,11 @@ def draw_sheets(cells, folder, prefix, ffmpeg, single_source=False):
 STEP = .02
 
 
-def sound_levels(source, stream, seconds, run, origin=None):
+def sound_levels(source, stream, seconds, run, origin=None, onto_clock=()):
     """RMS level in dBFS for every 20 ms."""
     from fc_audio import audio_window
     clock = "asetpts=PTS-STARTPTS,aresample=16000" if origin is None else ",".join(audio_window(origin, seconds, 16000))
+    clock = ",".join([*onto_clock, clock])
     out, _ = run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-copyts", "-i", str(source), "-t", str(seconds), "-map", f"0:{stream}",
                   "-af", f"{clock},aformat=channel_layouts=mono,asetnsamples=n=320,"
                   "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-",

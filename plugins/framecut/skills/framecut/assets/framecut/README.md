@@ -380,6 +380,8 @@ The gain can move up or down by `--level` dB before the final loudness adjustmen
 
 The result is a mono sound file on the recording's own clock. `set_voice` (`{"op":"set_voice","id":"camera","value":{"path":"...","sha256":"..."}}`) lays it under every clip and audio event of that recording, also ones cut later; the recording, its transcript and all cuts stay as they are, and `"value":null` takes it off. Existing `gain_db` values were set for the old level: read the mix again.
 
+If competing sound hides words, compare the sample and apply the chosen voice **before** `transcribe --word-times` or `align-words`. Both commands use the applied voice on the picture clock and record its `voice_hash`. The level check in `check-speech` uses it too. Transcribing again replaces the transcript, so keep a checked script or manual corrections.
+
 `before` and `after` give the voice, the room between the words and how far the lines lie apart; `taken_from_speech_db` above 3 warns that more than noise went. `--sample` holds ten seconds before and the same ten after at one loudness: let a person listen before it is applied. Needs onnxruntime and numpy (without them `missing_capability`); `--strength 0` needs numpy only. About a minute for fifteen minutes of sound on four cores, up to three hours a file. The result can differ in the last bits between machines.
 
 ### Takes side by side

@@ -134,6 +134,28 @@ class Command(unittest.TestCase):
         self.assertEqual([(w['start'], w['end']) for w in result['words']], [(1.0, 1.6), (1.6, 1.62)])
         self.assertEqual(result['report']['kept_recogniser_times'], ['w2'])
 
+    def test_alignment_follows_the_same_selected_voice_as_transcription(self):
+        def fake_run(command, timeout):
+            Path(command[command.index('--out') + 1]).write_text(json.dumps({
+                'segments': [{'words': [{'start': .7, 'end': .9, 'score': .9, 'aligned': True}]}]}))
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('config.json', 'model.safetensors', 'a.mov', 'clean.wav'):
+                (root / name).write_text(name)
+            voice = {'path': 'clean.wav', 'sha256': fc_media.file_hash(root / 'clean.wav')}
+            asset = {'path': 'a.mov', 'sha256': fc_media.file_hash(root / 'a.mov'), 'voice': voice,
+                     'probe': {'duration': 3, 'time_base': '1/25', 'start_pts': 0, 'audio_index': 2,
+                               'streams': [{'index': 2, 'start_time': '.6'}]}}
+            analysis = {'words': [{'id': 'w1', 'text': 'here', 'start': .7, 'end': .8}]}
+            with mock.patch.object(fc_media, 'ffmpeg') as decode, mock.patch.object(fc_media, 'run', fake_run):
+                result = align_words(folder, asset, analysis, sys.executable, folder)
+            command = decode.call_args.args[0]
+            self.assertEqual(Path(command[command.index('-i') + 1]), (root / 'clean.wav').resolve())
+            self.assertEqual(command[command.index('-map') + 1], '0:0')
+            self.assertIn('asetpts=PTS+(0.600000)/TB', command[command.index('-af') + 1])
+            self.assertEqual(result['report']['voice_hash'], voice['sha256'])
+
 
 if __name__ == '__main__':
     unittest.main()

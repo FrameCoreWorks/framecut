@@ -365,6 +365,19 @@ class Media(unittest.TestCase):
                 with self.assertRaises(FrameCutError):
                     ingest(self.root, name, 'invalid', audio_index=0)  # picture stream
 
+                # A cleaner side on the selected recorder's clock starts half a second into that stream.
+                voice = self.root / f'voice{index}.wav'
+                ffmpeg(['-f', 'lavfi', '-i', 'sine=r=48000:d=1.5', '-af', 'adelay=500', str(voice)])
+                asset['voice'] = {'path': voice.name, 'sha256': file_hash(voice)}
+                with patch('fc_media.run', worker):
+                    clean = transcribe(self.root, asset, sys.executable, model, 'pl', word_times=True)
+                self.assertAlmostEqual(clean['words'][0]['start'], 1.6, places=2)
+                self.assertEqual(clean['voice_hash'], file_hash(voice))
+                self.assertEqual(clean['source_hash'], asset['sha256'])
+                voice.write_bytes(b'changed')
+                with self.assertRaisesRegex(FrameCutError, 'voice changed'):
+                    transcribe(self.root, asset, sys.executable, model, 'pl', word_times=True)
+
     def test_a_gap_before_a_word_survives_import_and_playback(self):
         from fc_media import fit_recogniser_words
         from fc_render import Cache, soundtrack
