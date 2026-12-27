@@ -236,7 +236,8 @@ def analyze_all(root, project, out, max_seconds, thumbnails):
         if asset["kind"] == "image":
             continue
         key = inspection_key(asset, max_seconds, thumbnails, tools)
-        data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails, reuse_key=key)
+        data = inspect_media(root, asset, confined_output(root, f"{out}/{name}"), max_seconds, thumbnails,
+                             reuse_key=key, cache_project=project.get("id"))
         summary = analysis_summary(data, f"{out}/{name}")
         assets[name] = {k: summary[k] for k in ("out", "analyzed_seconds", "partial", "shots", "changes", "silences", "picture_errors")}
         if summary["picture_errors"]:
@@ -290,6 +291,8 @@ def main(argv=None):
             q.add_argument("--timeout", type=int, default=1800)
         if name in ("transcribe", "check-heard"):
             q.add_argument("--no-cache", action="store_true", help="Recognise afresh without reading or saving a local speech draft in the project cache")
+        if name == "check-speech":
+            q.add_argument("--no-cache", action="store_true", help="Measure sound levels again without reading or saving a local measurement")
         if name == "transcribe":
             q.add_argument("--python", required=True); q.add_argument("--model", required=True); q.add_argument("--language", default="auto")
             q.add_argument("--word-times", action="store_true", help="Request approximate ASR token word times; review them before kinetic delivery")
@@ -523,7 +526,8 @@ def main(argv=None):
                     result = analyze_all(root, project, args.out, args.max_seconds, args.thumbnails)
                 else:
                     require(args.asset in project["assets"], f"Unknown asset: {args.asset}")
-                    result = analysis_summary(inspect_media(root, project["assets"][args.asset], confined_output(root, args.out), args.max_seconds, args.thumbnails), args.out)
+                    result = analysis_summary(inspect_media(root, project["assets"][args.asset], confined_output(root, args.out), args.max_seconds, args.thumbnails,
+                                                            cache_project=project["id"]), args.out)
             elif cmd in ("import-transcript", "transcribe"):
                 asset = project["assets"][args.asset]
                 if cmd == "import-transcript":
@@ -774,7 +778,7 @@ def main(argv=None):
                 from fc_speech import check_speech
                 result = check_speech(project, args.sequence)
                 from fc_heard import voice_at_cuts
-                voice, unjudged = voice_at_cuts(project, root, args.sequence)
+                voice, unjudged = voice_at_cuts(project, root, args.sequence, cache_project=None if args.no_cache else project["id"])
                 result["findings"] = sorted([*result["findings"], *voice], key=lambda f: f["at_seconds"])
                 result["voice_not_judged"] = unjudged       # music or noise under the voice: the level says nothing there
                 if voice:

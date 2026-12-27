@@ -11,7 +11,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from array import array
+from base64 import b64decode, b64encode
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 
 from fc_core import (FrameCutError, VERSION, plugin_version, atomic_json, confined, file_hash, fingerprint,
@@ -211,8 +214,47 @@ def capabilities():
     return result
 
 
+@lru_cache(maxsize=1)
+def _level_tools():
+    import fc_audio
+    return fingerprint([sys.version, sys.byteorder, run(["ffmpeg", "-version"], 10)[0],
+                        file_hash(fc_shots.__file__), file_hash(fc_audio.__file__), file_hash(__file__)])
+
+
+def recording_levels(root, asset, seconds, cache_project=None, *, voice=False):
+    """20 ms measurements of a verified recording. Only complete long takes can prime a later cut check."""
+    from fc_voice import sound_of
+    source, stream, onto_clock = sound_of(root, asset) if voice else (confined(root, asset["path"], True), asset["probe"]["audio_index"], [])
+    origin = source_clock(asset)[1]
+    if not cache_project or seconds != asset["probe"]["duration"] or not 120 <= seconds <= 21600:
+        return fc_shots.sound_levels(source, stream, seconds, run, origin, onto_clock)
+    digest = (asset.get("voice") if voice else None) or asset
+    key = fingerprint([_level_tools(), digest["sha256"], stream, str(origin), onto_clock, seconds])
+    path = confined(root, f".framecut/{identifier(cache_project)}/cache/levels/{key}.json")
+    if path.is_file():
+        try:
+            saved = read_json(path)
+            data = saved.get("levels") if isinstance(saved, dict) else None
+            if isinstance(data, str) and saved.get("proof") == fingerprint([key, data]):
+                return array("d", b64decode(data, validate=True))
+        except (OSError, FrameCutError, ValueError):
+            pass  # Rebuild an incomplete local measurement.
+    before = source.stat()
+    levels = fc_shots.sound_levels(source, stream, seconds, run, origin, onto_clock)
+    after = source.stat()
+    require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns), "Audio changed during measurement", "stale_source")
+    # Six hours at 50 doubles per second fit below the JSON limit without rounding.
+    data = b64encode(array("d", levels)).decode("ascii")
+    try:
+        atomic_json(path, {"proof": fingerprint([key, data]), "levels": data}, overwrite=True)
+    except (OSError, FrameCutError):
+        pass  # Read-only project cache. Use the measurement once.
+    return levels
+
+
 def analysis_tools():
     """One tool identity per batch, including FFmpeg build options and the local measurement code."""
+    import fc_audio
     import fc_camera
     import fc_core
     pillow = None
@@ -220,7 +262,7 @@ def analysis_tools():
         import PIL
         pillow = PIL.__version__
     return fingerprint([sys.version, pillow, *(run([tool, "-version"], 10)[0] for tool in ("ffmpeg", "ffprobe")),
-                        *(file_hash(path) for path in (__file__, fc_shots.__file__, fc_camera.__file__, fc_core.__file__))])
+                        *(file_hash(path) for path in (__file__, fc_shots.__file__, fc_audio.__file__, fc_camera.__file__, fc_core.__file__))])
 
 
 def inspection_key(asset, max_seconds, thumbnails, tools):
@@ -238,7 +280,7 @@ def inspection_proof(folder, key, data):
     return {"files": files, "proof": fingerprint([key, files])}
 
 
-def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8, reuse_key=None):
+def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8, reuse_key=None, *, cache_project=None):
     """Shot list with measured cards, labelled contact sheets, pauses and thumbnails; never a semantic judgment."""
     source = confined(root, asset["path"], True)
     require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
@@ -259,7 +301,7 @@ def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8, reuse_ke
     # Built beside the target and renamed at the end, so a failure leaves nothing that blocks a retry.
     folder = Path(tempfile.mkdtemp(prefix=".framecut-analysis-", dir=final.parent))
     try:
-        result = _inspect(root, source, asset, folder, max_seconds, thumbnails)
+        result = _inspect(root, source, asset, folder, max_seconds, thumbnails, cache_project)
         key = reuse_key or inspection_key(asset, max_seconds, thumbnails, analysis_tools())
         atomic_json(folder / ".reuse.json", inspection_proof(folder, key, result))
         os.rename(folder, final)
@@ -269,7 +311,7 @@ def inspect_media(root, asset, out_dir, max_seconds=1800, thumbnails=8, reuse_ke
     return result
 
 
-def _inspect(root, source, asset, folder, max_seconds, thumbnails):
+def _inspect(root, source, asset, folder, max_seconds, thumbnails, cache_project):
     from fc_camera import camera_filters, camera_of
     onto = lambda size: camera_filters(root, asset, size)
     length = min(asset["probe"]["duration"], max_seconds)
@@ -323,7 +365,7 @@ def _inspect(root, source, asset, folder, max_seconds, thumbnails):
     if asset["probe"].get("has_audio"):
         if sum(s.get("codec_type") == "audio" for s in asset["probe"].get("streams", [])) > 1:
             result["audio_index"] = asset["probe"]["audio_index"]
-        levels = fc_shots.sound_levels(source, asset["probe"]["audio_index"], length, run, source_clock(asset)[1])
+        levels = recording_levels(root, asset, length, cache_project)
         result["silences"], result["silence_gate"] = fc_shots.pauses(levels, length)
         for shot in result.get("shots", []):
             shot["level_db"] = fc_shots.level_between(levels, shot["start"], shot["end"])

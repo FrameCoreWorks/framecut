@@ -292,6 +292,8 @@ Three frames of every base shot, as delivered, give its brightness, the colour o
 
 `check-speech` also measures the recording itself at every cut: `voice_cut_in_mid_sound` names an edge where the voice is still loud on both sides, which word times (estimates) can miss. Recordings without a clear quiet level, such as speech over music, are listed in `voice_not_judged`.
 
+Use `check-speech --no-cache` to measure afresh. For complete recordings from two minutes to six hours, `analyze` and `check-speech` can reuse 20 ms levels in `.framecut/PROJECT_ID/cache/levels/`. Each check still reads the current cuts. A different track, clock or applied voice needs its own measurement. Partial analyses cannot supply levels for a whole recording.
+
 ```bash
 python3 framecut.py check-heard project.json --bundle renders/r5 --python /absolute/isolated/bin/python --model /absolute/ggml-base.bin --out heard.json
 ```
