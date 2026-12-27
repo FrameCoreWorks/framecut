@@ -42,6 +42,26 @@ MUSIC = {"audio": [{"id": "m", "asset": "song", "start": 0, "duration": 385, "bu
 
 
 class Numbers(unittest.TestCase):
+    def test_a_cutaway_changes_two_pictures_and_keeps_the_live_voice(self):
+        c = {'id': 'detail', 'asset': 'spare', 'source_in': 0, 'start': 25, 'duration': 40, 'rect': [0, 0, 1, 1]}
+        p = project({'duration': 100}, overlays=[c])
+        p['assets']['spare']['sha256'] = 'b'*64
+        r = check_edit(p, 'main')
+        self.assertEqual((r['shot_seconds'], r['cuts_with_sound_running_across']), ([1, 1.6, 1.4], 2))
+        self.assertEqual(r['findings'], [])
+        p['sequences'][0]['clips'][0]['mute'] = True
+        self.assertIn('no_sound', codes(check_edit(p, 'main')))
+        c['alpha'] = 'straight'
+        self.assertEqual(check_edit(p, 'main')['shots'], 1)
+
+    def test_a_hidden_join_and_repetition_are_not_seen(self):
+        p = project({'duration': 50}, {'duration': 50}, overlays=[
+            {'id': 'insert', 'asset': 'spare', 'source_in': 0, 'start': 15, 'duration': 70, 'rect': [0, 0, 1, 1]}])
+        p['assets']['spare']['sha256'] = 'b'*64
+        r = check_edit(p, 'main')
+        self.assertEqual(r['shot_seconds'], [.6, 2.8, .6])
+        self.assertNotIn('repeated_footage', codes(r))
+
     def test_a_varied_cut_has_no_findings(self):
         r = check_edit(project(*GOOD, **MUSIC), "main")
         self.assertEqual((r["status"], r["findings"]), ("no_findings", []))
@@ -164,6 +184,24 @@ class Pictures(unittest.TestCase):
         self.assertTrue((self.root / "joins.jpg").stat().st_size > 2000 and r["sheets"] == ["joins.jpg"])
         self.assertGreater(full["joins"][0]["motion_after_at"][0], .6)            # the moving square is on the right
         self.assertNotIn("jump_cut", codes(full))
+
+    def test_a_return_to_the_interview_uses_the_original_frame_after_the_insert(self):
+        from unittest.mock import patch
+        from fc_picture import clip_frame
+        p = json.loads((self.root/'project.json').read_text())
+        tick = p['assets']['cam']['probe']['clock']['den']
+        p['sequences'] = [{'id': 'main', 'fps': {'num': 25, 'den': 1}, 'duration': 150,
+                           'clips': [{'id': 'talk', 'asset': 'cam', 'duration': 150, 'start': 0}],
+                           'overlays': [{'id': 'scene', 'asset': 'cam', 'source_in': 9*tick, 'duration': 50,
+                                         'anchor': {'clip': 'talk', 'offset': 60}, 'rect': [0, 0, 1, 1]}]}]
+        with patch('fc_picture.clip_frame', wraps=clip_frame) as get:
+            r = check_edit(p, 'main', root=self.root, sheet=self.root/'insert.jpg')
+        self.assertEqual([(j['from'], j['to'], j['seconds']) for j in r['joins']], [('talk', 'scene', 2.4), ('scene', 'talk', 4.4)])
+        seen = [(c.args[2]['id'], c.args[5]) for c in get.call_args_list]
+        for edge in [('talk', 59), ('scene', 0), ('scene', 49), ('talk', 110)]:
+            self.assertIn(edge, seen)
+        self.assertNotIn('looks_the_same', codes(r))
+        self.assertEqual(r['sheets'], ['insert.jpg'])
 
     def test_a_jump_inside_one_framing(self):
         _, full = self.check("jump", (4.2, 30, {}), (6.8, 28, {}), (9, 50, {}))

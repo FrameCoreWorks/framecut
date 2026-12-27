@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from statistics import median
 
 from fc_core import FrameCutError, confined, event_start, pace, ratio, require, span_seconds
+from fc_time import covers_picture, visible_clips
 
 SHORT_FILM = 90                 # seconds; up to here the film is measured as a short
 # Seconds without a change of picture, text or camera, and seconds before the first change. Working limits, not norms.
@@ -55,7 +56,7 @@ def _uncovered(spans, total):
 
 def measure(project, seq, kind, quiet=()):
     fps, total = ratio(seq["fps"]), seq["duration"]
-    clips = sorted(seq["clips"], key=lambda c: c["start"])
+    clips = visible_clips(project, seq)
     assets = project["assets"]
     require(clips, "The sequence has no shots")
     limit = LIMITS[kind]
@@ -99,11 +100,10 @@ def measure(project, seq, kind, quiet=()):
             report("long_hold", f"{shot['clips'][0]['id']} stands for {_seconds(b - a, fps)} s with nothing new ({_seconds(a, fps)}-{_seconds(b, fps)} s): shorten it, cut away, or let it stand on purpose", [shot["clips"][0]["id"]])
 
     seen = []
-    for lane in ("clips", "overlays"):
-        for e in seq.get(lane, []):
-            if assets[e["asset"]]["kind"] == "video" and not e.get("freeze"):
-                start, length = map(float, span_seconds(assets[e["asset"]], e, fps))
-                seen.append((e, assets[e["asset"]]["sha256"], start, start + length))
+    for e in [*clips, *(o for o in seq.get("overlays", []) if not covers_picture(o))]:
+        if assets[e["asset"]]["kind"] == "video" and not e.get("freeze"):
+            start, length = map(float, span_seconds(assets[e["asset"]], e, fps))
+            seen.append((e, assets[e["asset"]]["sha256"], start, start + length))
     for i, (a, source, start, end) in enumerate(seen):
         for b, other, again, stop in seen[i + 1:]:
             shared = min(end, stop) - max(start, again)
@@ -117,7 +117,7 @@ def measure(project, seq, kind, quiet=()):
                 report("even_rhythm", f"{i - run} shots in a row last about {_seconds(lengths[run], fps)} s; vary them by what each shot needs, unless the sameness is the idea", [shots[k]["clips"][0]["id"] for k in range(run, i)])
             run = i
 
-    live = [c for c in clips if assets[c["asset"]]["probe"].get("has_audio") and assets[c["asset"]]["kind"] == "video" and not c.get("mute") and not c.get("freeze") and c["id"] not in quiet]
+    live = [c for c in seq["clips"] if assets[c["asset"]]["probe"].get("has_audio") and assets[c["asset"]]["kind"] == "video" and not c.get("mute") and not c.get("freeze") and c["id"] not in quiet]
     laid_sound = [(event_start(e, seq), event_start(e, seq) + e["duration"]) for e in seq.get("audio", []) if not e.get("mute")]
     sounding = [(c["start"], c["start"] + c["duration"]) for c in live] + laid_sound
     silent = [(a, b) for a, b in _uncovered(sounding, total) if (b - a) / fps > limit["silence"]]
@@ -126,7 +126,7 @@ def measure(project, seq, kind, quiet=()):
     elif silent:
         report("silent_stretch", "Nothing sounds at " + ", ".join(f"{float(a / fps):.2f}-{float(b / fps):.2f} s" for a, b in silent[:8]) + ": carry room tone, music or an effect through, unless the silence is the idea")
     joins = [s["at"] for s in shots[1:]]
-    carried = [j for j in joins if any(a < j < b for a, b in laid_sound)]
+    carried = [j for j in joins if any(a < j < b for a, b in sounding)]
     if len(joins) >= 4 and live and not carried:
         report("sound_stops_at_every_cut", f"The sound changes exactly on all {len(joins)} cuts: let a sound start before its picture or run on after it, and lay one sound under the whole scene")
 
@@ -221,13 +221,20 @@ def look_at_joins(project, root, seq, shots):
     delivery = {**delivery, "width": max(2, round(delivery["width"] * small)), "height": max(2, round(delivery["height"] * small))}
     step = max(1, round(float(fps) * .12))
     wanted, pairs = {}, []
+    originals = {e["id"]: e for e in [*seq["clips"], *seq.get("overlays", [])]}
     for shot, after in zip(shots, [*shots[1:], None]):
         head, tail = shot["clips"][0], shot["clips"][-1]
         first = min(head.get("transition", 0), head["duration"] - 1)
         last = max(0, tail["duration"] - 1 - (after["clips"][0].get("transition", 0) if after else 0))
         ends = {"in": (head, first), "in_next": (head, min(head["duration"] - 1, first + step)), "out_before": (tail, max(0, last - step)), "out": (tail, last)}
-        pairs.append({k: (c["id"], f) for k, (c, f) in ends.items()})
-        wanted.update({(c["id"], f): c for c, f in ends.values()})
+        # A shot can return after a cutaway. Decode on its original clock, including framing, grain and masks.
+        pair = {}
+        for side, (clip, f) in ends.items():
+            original = originals[clip["id"]]
+            key = clip["id"], clip["start"] + f - event_start(original, seq)
+            pair[side] = key
+            wanted[key] = original
+        pairs.append(pair)
     with ThreadPoolExecutor(4) as pool:
         views = dict(zip(wanted, pool.map(lambda item: View(clip_frame(root, assets[item[1]["asset"]], item[1], delivery, fps, item[0][1], 120).convert("RGB")), wanted.items())))
     shown = [{k: views[v] for k, v in pair.items()} for pair in pairs]
@@ -250,6 +257,8 @@ def look_at_joins(project, root, seq, shots):
                              "message": f"{out['id']} to {into['id']} at {_seconds(after['at'], fps)} s keeps almost the same framing, so the picture jumps: change the size clearly (plan-punch-in does it for a face), cut away in between, or make the jumps a style used throughout"})
     for i, a in enumerate(shown):
         for k in range(i + 2, len(shown)):
+            if shots[i]["clips"][0]["id"] == shots[k]["clips"][0]["id"]:
+                continue  # Two stretches of the same shot with a cutaway between them.
             if min(a[x].unlike(shown[k][y]) for x in ("in", "out") for y in ("in", "out")) < ALIKE:
                 one, two = shots[i]["clips"][0]["id"], shots[k]["clips"][0]["id"]
                 findings.append({"code": "looks_the_same", "clips": [one, two], "message": f"{one} and {two} look like the same picture to a viewer: keep the better one, or let the return mean something"})
@@ -269,7 +278,7 @@ def closed_eyes(project, root, seq, shots, python=None, timeout=600):
         head, tail = shot["clips"][0], shot["clips"][-1]
         after = shots[n + 1]["clips"][0] if n + 1 < len(shots) else {}
         for edge, clip, frame, soft in (("first", head, 0, head.get("transition")), ("last", tail, tail["duration"] - 1, after.get("transition"))):
-            if not soft and project["assets"][clip["asset"]]["kind"] == "video" and not clip.get("freeze") and not clip.get("speed_curve") and not _covered(seq, clip["start"] + frame):
+            if not soft and project["assets"][clip["asset"]]["kind"] == "video" and not clip.get("freeze") and not clip.get("speed_curve") and (covers_picture(clip) or not _covered(seq, clip["start"] + frame)):
                 edges.append((edge, clip))
 
     def frames(edge, clip, count):
