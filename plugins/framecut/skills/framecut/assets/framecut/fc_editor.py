@@ -14,6 +14,21 @@ def _frame_of(clip, rel_start, seconds, fps):
     return clip["start"] + (Fraction(str(seconds)) - rel_start) / speed * fps
 
 
+def _merge_cuts(cuts):
+    """Combine duplicate or touching removals only after giving each pause its speech pads."""
+    merged = []
+    for cut in sorted(cuts, key=lambda c: c["start"]):
+        if not merged or merged[-1]["clip"] != cut["clip"] or merged[-1]["end"] < cut["start"]:
+            merged.append(cut)
+            continue
+        last = merged[-1]
+        last["end"] = max(last["end"], cut["end"])
+        last["frames"] = last["end"] - last["start"]
+        last["source_seconds"][1] = max(last["source_seconds"][1], cut["source_seconds"][1])
+        last["silence"] = [min(last["silence"][0], cut["silence"][0]), max(last["silence"][1], cut["silence"][1])]
+    return merged[::-1]
+
+
 def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=None, post_pad=None, min_cut=None):
     """Turn detected silences (source seconds from the asset's start) into split/remove operations with speech pads.
 
@@ -87,7 +102,10 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
                 continue
             cuts.append({"clip": clip["id"], "start": start, "end": end, "frames": end - start,
                          "source_seconds": [float(source[0]), float(source[1])], "silence": [float(s), float(e)]})
-    cuts.sort(key=lambda c: c["start"], reverse=True)
+    cuts = _merge_cuts(cuts)
+    if cuts and sum(c["frames"] for c in cuts) == sum(c["duration"] for c in clips):
+        skipped.extend({"clip": c["clip"], "silence": c["silence"], "reason": "would_remove_all_picture"} for c in cuts)
+        cuts = []
     operations, counter = [], 0
 
     def fresh(base):

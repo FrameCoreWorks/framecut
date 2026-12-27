@@ -783,7 +783,9 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "removed_frames", "removed_seconds", "skipped") if k in plan}
-                result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out, next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then review the joins")
+                result.update(cuts=len(plan["cuts"]), plan=args.out, ops=args.ops_out,
+                              next=f"apply --ops {root / args.ops_out} --base-revision {project['revision']} --dry-run, then review the joins"
+                              if plan["operations"] else "Nothing to apply. Check the skipped pauses and keep the current cut.")
             elif cmd == "plan-assembly":
                 from fc_assembly import plan_assembly
                 spec = read_json(args.spec)

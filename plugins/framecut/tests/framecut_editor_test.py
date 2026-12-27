@@ -92,6 +92,27 @@ class Contracts(unittest.TestCase):
         self.assertEqual(plan['cuts'], [])
         self.assertEqual(plan['skipped'][0]['reason'], 'overlaps_timed_word')
 
+    def test_repeated_notes_remove_each_frame_once_and_respect_pads(self):
+        def plan(*spans, **pads):
+            return plan_silence_cuts(synthetic(), 'main', [{'start': a, 'end': b} for a, b in spans], **pads)
+        self.assertEqual(plan((3, 4), (2, 3.8), (2, 3.8), (2.2, 3)), plan((2, 4)))
+        self.assertEqual(plan((2, 3), (3, 4), pre_pad=0, post_pad=0), plan((2, 4), pre_pad=0, post_pad=0))
+        separate = plan((2, 3), (3, 4))
+        self.assertEqual([c['source_seconds'] for c in separate['cuts']], [[3.2, 3.9], [2.2, 2.9]])
+        self.assertEqual(separate['duration_after'], 258)
+
+    def test_silent_take_cannot_remove_all_picture(self):
+        p = synthetic()
+        spans = [{'start': 0, 'end': 10}]
+        plan = plan_silence_cuts(p, 'main', spans)
+        self.assertEqual(plan['operations'], [])
+        self.assertEqual(plan['removed_frames'], 0)
+        self.assertEqual(plan['skipped'][0]['reason'], 'would_remove_all_picture')
+        p['sequences'][0]['clips'].append({'id': 'next', 'asset': 'a', 'start': 300, 'duration': 100, 'source_in': 11000})
+        p['sequences'][0]['duration'] = 400
+        result, _ = apply_operations(p, plan_silence_cuts(p, 'main', spans)['operations'])
+        self.assertEqual([c['id'] for c in result['sequences'][0]['clips']], ['next'])
+
     def test_many_pauses_use_one_transcript_index_and_exact_edges(self):
         from unittest.mock import patch
         from fractions import Fraction
