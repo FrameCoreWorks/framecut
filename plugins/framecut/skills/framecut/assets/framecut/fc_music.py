@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import bisect
 import copy
+import tempfile
+from contextlib import contextmanager
 from fractions import Fraction
+from pathlib import Path
 from statistics import median
 
-from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, span_seconds
+from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, source_clock, span_seconds
 from fc_time import source_offset, timeline_offset, visible_clips
 
 SOUND_MAP = "framecore-sound-map/1"
@@ -135,6 +138,47 @@ class Song:
         return row
 
 
+def music_track(asset):
+    """Additional evidence needed when the file alone does not identify the sound on the picture clock."""
+    probe = asset["probe"]
+    audio = [s for s in probe.get("streams", []) if s.get("codec_type") == "audio"]
+    track = {}
+    if len(audio) > 1 or (audio and abs(float(audio[0].get("start_time") or 0) - float(source_clock(asset)[1])) > .00001):
+        track["audio_index"] = probe["audio_index"]
+    if asset.get("voice"):
+        track["voice_hash"] = asset["voice"]["sha256"]
+    return track
+
+
+def same_track(asset, grid):
+    if asset["sha256"] != grid.get("source_hash"):
+        return False
+    track = music_track(asset)
+    return all(grid.get(k) == track.get(k) for k in ("audio_index", "voice_hash"))
+
+
+@contextmanager
+def music_source(root, asset, seconds=900):
+    """The shared beat mapper expects a single track starting at zero. Prepare just its window when needed."""
+    from fc_audio import audio_window
+    from fc_media import ffmpeg
+    from fc_voice import sound_of
+    sound, stream, onto_clock = sound_of(root, asset)
+    if not music_track(asset):
+        yield sound
+        return
+    probe = asset["probe"]
+    length = min(probe["duration"], seconds)
+    recording = next(s for s in probe["streams"] if s["index"] == probe["audio_index"])
+    codec = "pcm_s16le" if not asset.get("voice") and recording.get("sample_fmt") == "s16" else "pcm_f32le"
+    with tempfile.TemporaryDirectory(prefix="framecut-song-") as folder:
+        target = Path(folder) / "song.wav"
+        filters = [*onto_clock, *audio_window(source_clock(asset)[1], Fraction(str(length)), 48000)]
+        ffmpeg(["-copyts", "-i", str(sound), "-map", f"0:{stream}", "-vn", "-af", ",".join(filters),
+                "-ac", "1", "-c:a", codec, "-t", str(length), str(target)])
+        yield target
+
+
 def song_map(grid):
     """The song's map, also out of an Earshot sound map (`framecore-sound-map/1`), which carries the same map in `music`."""
     if not isinstance(grid, dict) or grid.get("schema") != SOUND_MAP:
@@ -151,7 +195,8 @@ def open_music(project, music, grid, fps):
     require(music["asset"] in project["assets"], f"music: unknown asset {music['asset']}; ingest it first")
     grid = song_map(grid)
     require(isinstance(grid, dict) and grid.get("beats") is not None, "music: give the file that beats wrote for this song, or an Earshot sound map of it")
-    require(grid.get("source_hash") == project["assets"][music["asset"]]["sha256"], "music: this beats file belongs to another audio file", "stale_source")
+    require(same_track(project["assets"][music["asset"]], grid),
+            "music: this beats file belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
     require(not ("from" in music and "from_bar" in music), "music: start the song with from (seconds) or from_bar, not both")
     song = Song(grid, fps, lead=integer(music.get("lead_frames", 0), "music lead_frames", 0, 6))
     if "from_bar" in music:
@@ -189,8 +234,10 @@ def check_music(project, sequence_id, grid):
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     fps = ratio(seq["fps"])
-    playing = [e for e in seq.get("audio", []) if not e.get("mute") and project["assets"][e["asset"]]["sha256"] == grid.get("source_hash")]
-    require(playing, "The song of this beats file does not play in the sequence", "stale_source")
+    tracks = {e["asset"] for e in seq.get("audio", []) if not e.get("mute")}
+    matches = {name for name in tracks if same_track(project["assets"][name], grid)}
+    playing = [e for e in seq.get("audio", []) if not e.get("mute") and e["asset"] in matches]
+    require(playing, "The song of this beats file does not play in the sequence. Run beats on the selected track.", "stale_source")
     songs = []
     score = Song(grid, fps)
     for event in sorted(playing, key=lambda e: event_start(e, seq)):

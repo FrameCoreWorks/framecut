@@ -283,6 +283,40 @@ class Checking(Base):
 
 
 class CommandLine(unittest.TestCase):
+    def test_the_map_and_click_follow_the_selected_microphone_and_its_late_start(self):
+        from fc_core import file_hash
+        from fc_media import ffmpeg, ingest
+        from fc_music import same_track
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pulse = "0.8*sin(2*PI*60*t)*exp(-30*mod(t\\,0.5))"
+            ffmpeg(["-f", "lavfi", "-i", f"aevalsrc={pulse}:s=48000:d=10", str(root / "song.wav")])
+            ffmpeg(["-i", str(root / "song.wav"), "-af", "adelay=800", str(root / "direct.wav")])
+            ffmpeg(["-f", "lavfi", "-i", "color=gray:s=64x64:d=10.8:r=25",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=10.8", "-itsoffset", "0.8", "-i", str(root / "song.wav"),
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-c:a", "pcm_s16le", str(root / "show.mov")])
+            def fc(*args):
+                done = subprocess.run([sys.executable, str(ENGINE / "framecut.py"), args[0], str(root / "p.json"), *args[1:]],
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            fc("init", "--id", "concert")
+            fc("ingest", "--asset", "stage", "--media", "show.mov", "--audio-index", "2", "--base-revision", "1")
+            fc("ingest", "--asset", "direct", "--media", "direct.wav", "--base-revision", "2")
+            for name in ("stage", "direct"):
+                fc("beats", "--asset", name, "--click", name + "-click.wav", "--accents", "--out", name + ".json")
+            stage, direct = [json.loads((root / (name + ".json")).read_text()) for name in ("stage", "direct")]
+            self.assertEqual(stage["audio_index"], 2)
+            self.assertGreater(len(stage["beats"]), 10)
+            for key in ("beats", "accents", "bars"):
+                self.assertEqual(stage[key], direct[key])
+            self.assertEqual(file_hash(root / "stage-click.wav"), file_hash(root / "direct-click.wav"))
+            self.assertFalse(same_track(ingest(root, "show.mov", "other", audio_index=1), stage))
+            asset = ingest(root, "show.mov", "stage", audio_index=2)
+            self.assertFalse(same_track(asset, {"source_hash": asset["sha256"]}))
+            asset["voice"] = {"path": "song.wav", "sha256": file_hash(root / "song.wav")}
+            self.assertFalse(same_track(asset, stage))
+            self.assertTrue(same_track(asset, {**stage, "voice_hash": asset["voice"]["sha256"]}))
+
     def test_from_song_to_checked_cut(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

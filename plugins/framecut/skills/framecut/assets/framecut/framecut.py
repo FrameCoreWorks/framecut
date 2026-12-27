@@ -813,24 +813,24 @@ def main(argv=None):
                               next=dry_run_command(path, project["revision"], args.ops_out, "assembly"))
             elif cmd == "beats":
                 from fc_editor import beat_grid
+                from fc_music import music_source, music_track
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
-                source = confined(root, asset["path"], True)
-                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
-                grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents,
-                                 beats_per_bar=args.beats_per_bar, downbeat=args.downbeat_at)
-                grid["source_hash"] = asset["sha256"]
-                if grid["analyzed_seconds"] + .1 < asset["probe"]["duration"]:
-                    grid["warnings"].append(f"partial_map: beats cover only the first {grid['analyzed_seconds']:g} s of this recording. Check the rest by ear.")
-                if args.click:
-                    from fc_editor import write_click
-                    require(grid["beats"], "No beats to click: the song has no steady pulse; supply --bpm")
-                    bars, meter = grid["bars"], grid["meter"] or {}
-                    known = bars and meter.get("confidence") != "uncertain"
-                    every = args.accent_every or (meter["beats_per_bar"] if known else None)
-                    grid["click"] = write_click(source, confined_output(root, args.click), grid["beats"], grid["analyzed_seconds"],
-                                                every, args.downbeat if args.downbeat is not None else bars[0]["beat"] if known else 0)
-                    grid["click"]["path"] = args.click
+                with music_source(root, asset) as source:
+                    grid = beat_grid(source, Fraction(args.fps) if args.fps else None, bpm=args.bpm, accents=args.accents,
+                                     beats_per_bar=args.beats_per_bar, downbeat=args.downbeat_at)
+                    grid.update(source_hash=asset["sha256"], **music_track(asset))
+                    if grid["analyzed_seconds"] + .1 < asset["probe"]["duration"]:
+                        grid["warnings"].append(f"partial_map: beats cover only the first {grid['analyzed_seconds']:g} s of this recording. Check the rest by ear.")
+                    if args.click:
+                        from fc_editor import write_click
+                        require(grid["beats"], "No beats to click: the song has no steady pulse; supply --bpm")
+                        bars, meter = grid["bars"], grid["meter"] or {}
+                        known = bars and meter.get("confidence") != "uncertain"
+                        every = args.accent_every or (meter["beats_per_bar"] if known else None)
+                        grid["click"] = write_click(source, confined_output(root, args.click), grid["beats"], grid["analyzed_seconds"],
+                                                    every, args.downbeat if args.downbeat is not None else bars[0]["beat"] if known else 0)
+                        grid["click"]["path"] = args.click
                 atomic_json(confined_output(root, args.out), grid)
                 result = {k: grid[k] for k in ("status", "bpm", "confidence", "analyzed_seconds")}
                 result.update({k: grid[k] for k in ("bpm_precise", "warnings") if k in grid})
@@ -843,6 +843,7 @@ def main(argv=None):
                 result.update(beats=len(grid["beats"]), path=args.out, click=args.click)
             elif cmd == "fit-music":
                 from fc_editor import audible_end
+                from fc_music import same_track
                 from fc_fit import plan_fit, write_joins
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
@@ -850,7 +851,7 @@ def main(argv=None):
                 require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = read_json(confined(root, args.beats, True))
-                require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
+                require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
                 ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
                 plan = plan_fit(project, args.sequence, args.asset, source, ending, grid, args.start_frame, args.end_frame,
                                 args.stretch, args.max_joins, args.id, args.gain_db)
@@ -863,6 +864,7 @@ def main(argv=None):
                 result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file") if k in plan}
             elif cmd == "backtime-music":
                 from fc_editor import audible_end, plan_music_backtime
+                from fc_music import same_track
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
                 source = confined(root, asset["path"], True)
@@ -871,7 +873,7 @@ def main(argv=None):
                 grid = None
                 if args.beats:
                     grid = read_json(confined(root, args.beats, True))
-                    require(grid.get("source_hash") == asset["sha256"], "The beat grid belongs to another audio file", "stale_source")
+                    require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
                 ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
                 plan = plan_music_backtime(project, args.sequence, args.asset, ending, args.end_frame, args.start_frame, args.land_at, grid,
                                            args.fade_in_frames, args.id, args.gain_db)
