@@ -226,6 +226,31 @@ class Checking(Base):
     def test_the_same_length_over_and_over_is_mentioned(self):
         self.assertIn("even_rhythm", self.codes(self.check(self.bars(12))))
 
+    def test_four_beats_stay_four_beats_across_a_tempo_change(self):
+        g = grid(first=0, bars=12, sections=((1, 4), (5, 12)))
+        def second(i):
+            return min(i, 16) * .6 + max(0, i - 16) * .48
+        g["beats"] = [second(i) for i in range(48)]
+        for i, bar in enumerate(g["bars"]):
+            bar.update(start=second(i * 4), end=second((i + 1) * 4))
+        for section in g["sections"]:
+            start, stop = section["bars"]
+            section.update(start=second((start - 1) * 4), end=second(stop * 4))
+        g["tempo"] = {"kind": "steps"}
+        r = self.check([60] * 4 + [48] * 8, g=g)
+        self.assertEqual([s["beats"] for s in r["shot_beats"]], [4] * 12)
+        self.assertEqual(len(next(f["clips"] for f in r["findings"] if f["code"] == "even_rhythm")), 12)
+        # Half of the last slow beat and half of the first fast one.
+        r = self.check([385, 27, 40], g=g, fps=50, source=1.6)
+        self.assertEqual(r["shot_beats"][1]["beats"], 1)
+
+    def test_do_not_invent_a_rhythm_after_the_end_of_the_map(self):
+        g = grid(bpm=120, first=0, bars=2, sections=((1, 2),))
+        r = self.check([50] * 12, g=g)
+        self.assertEqual([s["beats"] for s in r["shot_beats"]], [4, 4] + [None] * 10)
+        self.assertNotIn("even_rhythm", self.codes(r))
+        self.assertGreater(r["cuts_outside_the_map"], 0)
+
     def test_the_song_may_start_later_in_the_film(self):
         b = self.bars(4)
         r = self.check([50 + b[0], b[1], b[2]], start=50)

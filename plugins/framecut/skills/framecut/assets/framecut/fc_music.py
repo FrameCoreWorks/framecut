@@ -91,6 +91,16 @@ class Song:
     def frame(self, second):
         return self.at + round_boundary(self.offset(second)) - self.lead
 
+    def beat_position(self, frame):
+        """Fractional beat on the played map. Allow rounding to the first and last mapped frames."""
+        second = self.source(frame)
+        i = bisect.bisect_right(self.ends, second) - 1
+        if i < 0:
+            return 0 if frame == self.frame(self.ends[0]) else None
+        if i == len(self.ends) - 1:
+            return i if frame == self.frame(self.ends[-1]) else None
+        return i + (second - self.ends[i]) / (self.ends[i + 1] - self.ends[i])
+
     def end_of(self, item, position, name):
         """The frame on which the shot that begins at `position` ends."""
         given = [f for f in END_FIELDS if f in item]
@@ -310,16 +320,19 @@ def check_music(project, sequence_id, grid):
                 report("section_without_cut", f"Part {s['letter']} (bar {s['bars'][0]}, {float(Fraction(frame) / fps):.2f} s) begins inside a shot; a change of part usually wants a new picture, or a movement on that beat")
 
     def played(a, b):
-        """Count played source time once through a crossfade between fitted pieces."""
-        seconds = Fraction(0)
+        """Count local beats, counting a crossfade between fitted pieces only once."""
+        count = Fraction(0)
         for at, end, song in songs:
             left, right = max(at, a), min(end, b)
             if left < right:
-                seconds += song.source(right) - song.source(left)
+                first, last = song.beat_position(left), song.beat_position(right)
+                if first is None or last is None:
+                    return None
+                count += last - first
                 a = right
             if a >= b:
                 break
-        return round(2 * seconds / beat) / 2 if seconds else None
+        return round(2 * count) / 2 if count else None
 
     ends = [m for _, m in moments[1:]] + [seq["duration"]]
     lengths = [played(a, b) for (_, a), b in zip(moments, ends)]
