@@ -436,6 +436,20 @@ class Backtime(unittest.TestCase):
         self.assertAlmostEqual(head + (300 - plan['entry_frame']) / 30, 18.5, places=4)
         self.assertEqual(plan['fade_in_frames'], 3)
 
+    def test_backtime_preserves_the_sound_offset_inside_a_camera_tick(self):
+        from fractions import Fraction
+        from fc_core import span_seconds
+        p = with_music()
+        asset = p['assets']['m']
+        asset['probe'].update(time_base='1/25', start_pts=35, clock={'num': 1, 'den': 25})
+        for accent in (8.023, 8.0 + 1 / 3):
+            plan = plan_music_backtime(p, 'main', 'm', ending=9.6, end_frame=240, land_at=accent)
+            e = plan['event']
+            offset = span_seconds(asset, e, Fraction(30))[0]
+            self.assertAlmostEqual(float(offset), accent - 8, places=9)
+            self.assertAlmostEqual(plan['head_cut_seconds'], float(offset), places=9)
+            validate(apply_operations(p, plan['operations'])[0])
+
     def test_entry_moves_to_a_bar_when_the_bars_are_known(self):
         p = with_music(20)
         beats = {'beats': [i * 0.5 + 0.25 for i in range(40)], 'meter': {'confidence': 'clear'}, 'bars': [{'start': i * 2 + 0.75} for i in range(9)]}

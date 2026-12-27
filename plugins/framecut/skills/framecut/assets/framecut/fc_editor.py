@@ -364,13 +364,12 @@ def plan_music_backtime(project, sequence_id, asset_id, ending, end_frame=None, 
                         "loop a phrase or start the picture later")
     duration = event_end - start
     require(duration > 0, "The selected music is shorter than one frame")
-    tb, origin = Fraction(asset["probe"]["time_base"]), Fraction(asset["probe"]["start_pts"]) * Fraction(asset["probe"]["time_base"])
-    source_in = round((max(head, Fraction(0)) + origin) / tb)
+    from fc_time import audio_start
     if fade_in_frames is None:
         fade_in_frames = 0 if whole else max(1, round(fps / 10)) if snapped is not None else round(fps / 2)
         fade_in_frames = min(fade_in_frames, duration - 1)
     fade_in_frames = integer(fade_in_frames, "fade-in frames", 0, max(0, duration - 1))
-    event = {"id": event_id, "asset": asset_id, "start": start, "duration": duration, "source_in": source_in, "bus": "music",
+    event = {"id": event_id, "asset": asset_id, "start": start, "duration": duration, **audio_start(asset, max(0, head)), "bus": "music",
              "note": f"Back-timed: track {float(land):.3f} s lands on frame {end_frame}; head cut {float(max(head, 0)):.3f} s."}
     if gain_db:
         event["gain_db"] = gain_db

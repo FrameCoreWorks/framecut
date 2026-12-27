@@ -1,6 +1,6 @@
 """Original exact source maps and shared animation evaluation for FrameCut."""
 from fractions import Fraction
-from fc_core import event_start, integer, keys, number, ratio, require, round_boundary
+from fc_core import MAX_INTEGER, event_start, integer, keys, number, ratio, require, round_boundary, source_clock
 
 PARAMETERS = {'x': (-2, 2, 0), 'y': (-2, 2, 0), 'scale': (.05, 8, 1),
               'rotation': (-3600, 3600, 0), 'opacity': (0, 1, 1),
@@ -17,6 +17,17 @@ def remainder(event):
     data = event.get('source_remainder', {'num': 0, 'den': 1})
     keys(data, ('num', 'den'), ('num', 'den'))
     return Fraction(integer(data['num'], 'source remainder numerator'), integer(data['den'], 'source remainder denominator', 1))
+
+
+def audio_start(asset, seconds):
+    """Place independent sound between picture ticks using the same remainder as a trim."""
+    tick, origin = source_clock(asset)
+    pts, rest = divmod(origin + seconds, tick)
+    # A decimal from a beat map can have more digits than the project can store.
+    rest = rest.limit_denominator(MAX_INTEGER)
+    if rest >= tick:
+        pts, rest = pts + 1, 0
+    return {'source_in': pts, **({'source_remainder': fraction_data(rest)} if rest else {})}
 
 
 def validate_animation(tracks):
