@@ -522,6 +522,18 @@ class Backtime(unittest.TestCase):
         self.assertEqual([a['id'] for a in plan['operations'][0]['value']], ['bed', 'music'])
         self.assertTrue(any(w.startswith('music_overlap: bed') for w in plan['warnings']))
 
+    def test_warn_when_a_shot_already_plays_music_even_with_an_empty_audio_lane(self):
+        p = with_music()
+        shot = p['sequences'][0]['clips'][0]
+        shot['bus'] = 'music'
+        def warnings():
+            return [w.split()[1] for w in plan_music_backtime(p, 'main', 'm', 18)['warnings'] if w.startswith('music_overlap:')]
+        self.assertEqual(warnings(), ['take'])
+        shot['mute'] = True
+        self.assertEqual(warnings(), [])
+        shot.update(mute=False, freeze=True)
+        self.assertEqual(warnings(), [])
+
 
 class DenseFrames(unittest.TestCase):
     """Dense QA frames (owner OK 2026-12-03): a 0.5 s grid plus every frame within 0.5 s of each join."""

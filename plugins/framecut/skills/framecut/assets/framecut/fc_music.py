@@ -236,6 +236,16 @@ def previous_music(seq, event_id):
     return list(remaining.values()), replaced
 
 
+def music_overlaps(project, seq, remaining, start, end):
+    """Check the proposed cue against existing music on the picture and the independent audio lane."""
+    for event in [*seq["clips"], *remaining]:
+        if event.get("bus") != "music" or event.get("mute") or event.get("freeze") or not project["assets"][event["asset"]]["probe"].get("has_audio"):
+            continue
+        at = event_start(event, seq)
+        if at < end and at + event["duration"] > start:
+            yield f"music_overlap: {event['id']} also plays music at frame {max(at, start)}. Listen there and check whether the blend is intended."
+
+
 def _drifts(offsets, period, pace=1):
     """Frames of steady slip over the film, or None. Offsets are unwrapped, because a cut that slips far lands near the next beat."""
     if len(offsets) < 6:

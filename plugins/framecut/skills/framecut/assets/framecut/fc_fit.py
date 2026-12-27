@@ -14,7 +14,7 @@ from fractions import Fraction
 from os import PathLike
 
 from fc_core import apply_operations, integer, number, ratio, require
-from fc_music import fit_fade, previous_music
+from fc_music import fit_fade, music_overlaps, previous_music
 from fc_time import fraction_data
 from music_map import RATE, _floats, envelopes, note_changes
 
@@ -290,8 +290,7 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
     names = {e["id"] for e in events}
     for other in old:
         require(other["id"] not in names, f"{other['id']} belongs to another sound. Choose a different --id for this fit.", "edit_conflict")
-        if other.get("bus") == "music" and other.get("start", 0) < end_frame and other.get("start", 0) + other["duration"] > start_frame:
-            warnings.append(f"music_overlap: {other['id']} also plays music in this span; remove or shorten it")
+    warnings.extend(music_overlaps(project, seq, old, start_frame, tail["start"] + tail["duration"]))
     clean = None
     if any(j["verdict"] == "likely heard" for j in told):
         once = [beats[i] - beats[j] for _, differs, i, j in edges if differs <= CLEAR]

@@ -253,6 +253,24 @@ class FitMusic(unittest.TestCase):
             seq['audio'] = [first, {**second, **change}, third]
             self.assertEqual(previous_music(seq, 'bed'), (seq['audio'][1:], ['bed']))
 
+    def test_both_plans_check_music_at_its_anchor_and_ignore_the_muted_take(self):
+        from fc_editor import plan_music_backtime
+        bed = {'asset': 'song', 'duration': 60, 'bus': 'music'}
+        rooms = [{**bed, 'id': 'early', 'anchor': {'clip': 'g', 'offset': 60}},
+                 {**bed, 'id': 'late', 'anchor': {'clip': 'g', 'offset': 1440}},
+                 {**bed, 'id': 'muted', 'start': 0, 'duration': 1000, 'mute': True}]
+        p, _ = apply_operations(self.project, [{'op': 'set_audio', 'sequence': 'main', 'value': rooms}])
+        for plan, name in ((self.plan(26, p), 'early'),
+                           (plan_music_backtime(p, 'main', 'song', self.ending, start_frame=120), 'late')):
+            self.assertEqual([w.split()[1] for w in plan['warnings'] if w.startswith('music_overlap:')], [name])
+
+    def test_music_that_ends_early_leaves_room_for_the_next_cue(self):
+        next_cue = {'id': 'next', 'asset': 'song', 'bus': 'music', 'start': 1500, 'duration': 120}
+        p, _ = apply_operations(self.project, [{'op': 'set_audio', 'sequence': 'main', 'value': [next_cue]}])
+        plan = self.plan(58, p, most=0)
+        self.assertGreater(plan['ends_early_seconds'], 10)
+        self.assertFalse(any('music_overlap' in w for w in plan['warnings']))
+
     def test_late_join_reel_matches_the_full_mix_on_a_fractional_clock(self):
         import copy
         from unittest.mock import patch
