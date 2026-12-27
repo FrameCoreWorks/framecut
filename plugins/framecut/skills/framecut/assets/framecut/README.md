@@ -88,6 +88,8 @@ Captions follow unmuted dialogue across picture clips and independent audio at e
 
 Set the caption target in `brief.caption_language`. Otherwise FrameCut uses `brief.language`, then the common language of the projected transcripts. Check `caption-qa.json` even on PASS. It flags an unknown reading speed, excessive speed (17 characters/s for Polish adults), changed digits or signs and a missing Polish “nie” against the same cue's verbatim text. These warnings leave copy, timing and final rendering intact.
 
+Sentence captions from aligned or recognised words can use up to half a second of free picture after speech. If a six-word limit would still flash a phrase too briefly, the default can keep two adjoining parts of that phrase together when they meet the reading limits and fit each captioned format. Set `captions.max_words` explicitly to keep a strict limit, for example to hold back the last word of a reveal. Check the break again when adding a narrower delivery.
+
 Deliverables contain id, sequence, width, height, fit, captions, optional lufs/safe_top/safe_bottom. Same sequence with two deliverables means the same edit in two aspect ratios. Different highlights are different sequences. Clip crops are defaults shared by variants; `deliverable.framing[event_id]` overrides crop/fit and selected animation tracks for that variant. Use per-deliverable `framing` for distinct static crops and animated zoom/pan/position/scale; the common edit and source clocks remain unchanged.
 
 ## Revision operations

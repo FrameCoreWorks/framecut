@@ -214,6 +214,64 @@ class ReadingTime(unittest.TestCase):
         panels, _ = panel_plan({'sequence': seq, 'captions': captions, 'deliverable': delivery})
         self.assertIn((25, 'a bee.'), [(f['frame'], f['super']) for f in panels])
 
+    def test_a_phrase_that_flashes_by_at_the_default_break_can_fit_as_one_cue(self):
+        from fc_captions import project_captions, sidecars, ass_document
+        p, seq, _ = self.project(timing='asr_word', duration=100)
+        text = 'With her white paint and her scarlet smokestack,'
+        ticks = [0, 3, 7, 9, 10, 18, 24, 42, 62]
+        words = heard(text)
+        for w, a, b in zip(words, ticks, ticks[1:]):
+            w.update(start=a / 25, end=b / 25)
+        p['analyses']['a']['words'] = words
+        wide = {'sequence': 'main', 'width': 480, 'height': 270}
+        p['deliverables'] = [wide]
+        fixed = project_captions(p, seq)
+        self.assertEqual([[w['text'] for w in g] for g in fixed['groups']], [text.split()])
+        self.assertFalse(sidecars(fixed)['qa']['warnings'])
+        self.assertFalse(ass_document(p, seq, wide, fixed)[1])
+        for options in ({'max_words': 6}, {'mode': 'kinetic'}):
+            original = project_captions(p, {**seq, 'captions': options})
+            self.assertEqual([len(g) for g in original['groups']], [4, 4])
+            self.assertEqual(fixed['words'], original['words'])
+            self.assertTrue(any('50.0 characters' in w for w in sidecars(original)['qa']['warnings']))
+        phone = {'sequence': 'main', 'width': 270, 'height': 480}
+        p['deliverables'].append(phone)
+        self.assertEqual(len(project_captions(p, seq)['groups']), 2)
+        phone['captions'] = False
+        self.assertEqual(project_captions(p, seq)['groups'], fixed['groups'])
+        p['analyses']['a']['timing'] = 'manual'
+        self.assertEqual(len(project_captions(p, seq)['groups']), 2)
+
+    def test_only_join_when_readable_and_split_by_length_alone(self):
+        from fc_captions import project_captions
+        p, seq, _ = self.project()
+        def count(words):
+            p['analyses']['a']['words'] = words
+            return len(project_captions(p, seq)['groups'])
+        # Even all together there is too little room.
+        self.assertEqual(count(heard('Then one morning I heard a bee.', start=0, step=.08, length=.08)), 2)
+        words = heard('Then one morning I heard a bee.', start=0, step=.20, length=.20)
+        self.assertEqual(count(words), 1)
+        words[5]['text'] = 'A'
+        words[4]['text'] = 'heard.'
+        self.assertEqual(count(words), 2)
+        words[4]['text'] = 'heard'
+        words[5]['speaker'] = words[6]['speaker'] = 'respondent'
+        self.assertEqual(count(words), 2)
+
+    def test_leave_a_cue_inside_the_reading_speed_tolerance_alone(self):
+        from fc_captions import project_captions, sidecars
+        p, seq, _ = self.project(duration=100)
+        p['brief']['language'] = 'pl'
+        words = heard('Na dworzec weszły jeszcze dwie osoby z małymi dziećmi')
+        ticks = [0, 6, 16, 22, 36, 44, 53, 55, 64, 77]
+        for w, a, b in zip(words, ticks, ticks[1:]):
+            w.update(start=a / 25, end=b / 25)
+        p['analyses']['a']['words'] = words
+        captions = project_captions(p, seq)
+        self.assertEqual([len(g) for g in captions['groups']], [5, 4])
+        self.assertFalse(sidecars(captions)['qa']['warnings'])
+
     def test_stop_at_picture_and_speaker_changes_or_the_end_of_the_edit(self):
         from fc_captions import cue_end
         insert = {'id': 'flower', 'anchor': {'clip': 'c', 'offset': 20}, 'rect': [0, 0, 1, 1], 'duration': 30}

@@ -19,6 +19,7 @@ from fc_core import event_start, fingerprint, ratio, require, round_boundary, sp
 
 
 TITLES = {"mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr.", "vs.", "ul.", "św.", "mgr.", "inż.", "np.", "tzw."}
+MAX_CUE_CHARS = 70
 
 
 def ends_sentence(text):
@@ -141,12 +142,12 @@ def project_captions(project, seq):
     result.sort(key=lambda w: (w["start"], w["end"], w["id"]))
     if style.get("mode") == "kinetic" and any(w["kind"] != "word" for w in result):
         warnings.append({"code": "kinetic_requires_word_timing", "message": "Keep sentence mode or supply checked word timing; no fabricated word alignment."})
-    groups, current = [], []
+    groups, current, length_breaks = [], [], set()
     owner = caption_owner()
     language = caption_language(project, result)
     seconds = float(fps)
     heard = lambda x: {"word": x["text"], "start": x["start"] / seconds, "end": x["end"] / seconds}
-    too_long = lambda group, incoming: (len(group) >= style.get("max_words", 6) or len(" ".join(x["text"] for x in group) + " " + incoming["text"]) > 70)
+    too_long = lambda group, incoming: (len(group) >= style.get("max_words", 6) or len(" ".join(x["text"] for x in group) + " " + incoming["text"]) > MAX_CUE_CHARS)
     # A pause or a filler cut out of one speaker's sentence leaves two clips but one sentence for the viewer.
     def new_cue(a, b):
         if a["kind"] == "segment" or b["kind"] == "segment" or a.get("speaker") != b.get("speaker") or ends_sentence(a["text"]):
@@ -165,12 +166,13 @@ def project_captions(project, seq):
         # Too long: end the cue at a natural break (punctuation, clause start, pause), never after a one-letter word.
         while current and too_long(current, w):
             keep = max(1, min(owner.cut_point([heard(x) for x in current], language, heard(w)), len(current)))
+            length_breaks.add(len(groups))
             groups.append(current[:keep]); current = current[keep:]
         current.append(w)
     if current:
         groups.append(current)
     if groups and style.get("mode") != "kinetic":
-        _reading_time(groups, seq, fps, language)
+        groups = _reading_time(groups, seq, fps, language, length_breaks, project.get("deliverables", []))
     return {"project_revision": project["revision"], "sequence": seq["id"], "fps": seq["fps"], "words": result,
             "groups": groups, "language": language, "warnings": warnings, "source_mapping_hash": fingerprint(result)}
 
@@ -180,28 +182,62 @@ def cue_end(group):
     return group[-1].get("display_end", group[-1]["end"])
 
 
-def _reading_time(groups, seq, fps, language):
-    """Use up to half a second of spare picture for a short automatically timed sentence cue."""
+def _caption_size(delivery, cap):
+    w, h = delivery["width"], delivery["height"]
+    floor = .045 if h > w else .04
+    size = round(h * max(cap.get("size", .055), floor))
+    return floor, size, max(8, int(w * .84 / max(1, size * .59)))
+
+
+def _reading_time(groups, seq, fps, language, length_breaks, deliveries):
+    """Use spare picture first. Undo a default length break only if the phrase then reads and fits."""
     owner = caption_owner()
     rules = owner.limits("social", language, "adult")
+    cap = seq.get("captions", {})
+    width = rules["max_chars"]
+    if cap.get("enabled"):
+        for d in deliveries:
+            if d["sequence"] == seq["id"] and d.get("captions", True):
+                width = min(width, _caption_size(d, cap)[2])
     edges = sorted({edge for start, end, _ in visible_spans(seq) for edge in (start, end)}
                    | {event_start(t, seq) for t in seq.get("texts", []) if t.get("position") == "bottom"})
-    for i, group in enumerate(groups):
-        last = group[-1]
-        if last["kind"] != "word" or last["timing"] not in ("asr_word", "aligned"):
-            continue
-        start, end = group[0]["start"], last["end"]
-        text = " ".join(w["text"] for w in group)
+
+    def hold(group, text, i):
+        start, end = group[0]["start"], group[-1]["end"]
         wanted = owner.wanted_seconds(text, rules) if rules["max_cps"] else rules["min_seconds"]
-        until = min(start + math.ceil(float(fps) * min(wanted, rules["max_seconds"])),
-                    end + round_boundary(fps / 2), seq["duration"])
+        target = start + math.ceil(float(fps) * min(wanted, rules["max_seconds"]))
+        until = min(target, end + round_boundary(fps / 2), seq["duration"])
         if i + 1 < len(groups):
             until = min(until, groups[i + 1][0]["start"] - owner.MIN_GAP_FRAMES)
         edge = bisect_left(edges, end)
         if edge < len(edges) and edges[edge] < seq["duration"]:
             until = min(until, edges[edge] - owner.MIN_GAP_FRAMES)
-        if until > end:
-            group[-1] = {**last, "display_end": until}
+        return max(end, until), target
+
+    result, i = [], 0
+    while i < len(groups):
+        group = groups[i]
+        last = group[-1]
+        if last["kind"] == "word" and last["timing"] in ("asr_word", "aligned"):
+            until, target = hold(group, " ".join(w["text"] for w in group), i)
+            if until < target and i in length_breaks and "max_words" not in cap and rules["max_cps"]:
+                following = groups[i + 1]
+                pair = group + following
+                if last["end"] == following[0]["start"] and all(w["clip"] == last["clip"] for w in pair):
+                    text = " ".join(w["text"] for w in pair)
+                    stop, need = hold(pair, text, i + 1)
+                    # At a touching boundary there was no hold. Respect the same millisecond
+                    # rounding and speed tolerance as QA before changing a readable phrase.
+                    if (need <= stop <= pair[0]["start"] + fps * rules["max_seconds"]
+                            and len(text) <= MAX_CUE_CHARS and owner.break_lines(text, language, width)
+                            and owner.check(subtitle_cues({"fps": seq["fps"], "groups": [group]}), language=language)["warnings"]):
+                        group, until = pair, stop
+                        i += 1
+            if until > group[-1]["end"]:
+                group[-1] = {**group[-1], "display_end": until}
+        result.append(group)
+        i += 1
+    return result
 
 
 def missing_glyphs(font, text):
@@ -354,9 +390,8 @@ def ass_document(project, seq, delivery, projection, *, scale=1):
     w, h = delivery["width"], delivery["height"]
     fps, cap = ratio(seq["fps"]) / scale, seq.get("captions", {})
     # Floor for phone-read video: below ~4.5% of the height (9:16) or 4% (landscape) captions are unreadable on a phone.
-    floor = .045 if h > w else .04
+    floor, size, chars = _caption_size(delivery, cap)
     asked = cap.get("size", .055)
-    size = round(h * max(asked, floor))
     font = cap.get("font", "DejaVu Sans")
     bottom = max(cap.get("bottom", .18), delivery.get("safe_bottom", .15))
     header = f"""[Script Info]
@@ -387,7 +422,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 ends.append(cue_end(group))
             text = " ".join(x["text"] for x in group)
             # Conservative width estimate is a warning; actual frame review remains required.
-            chars = max(8, int(w * .84 / max(1, size * .59)))
             wrapped = textwrap.wrap(text, width=chars, break_long_words=False, break_on_hyphens=False)
             if len(wrapped) == 2:   # The same balanced break as in the SRT, not one word left alone below.
                 wrapped = (caption_owner().break_lines(text, language, chars) or "\n".join(wrapped)).split("\n")
