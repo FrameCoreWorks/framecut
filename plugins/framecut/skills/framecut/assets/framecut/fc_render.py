@@ -733,7 +733,7 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=
                        details=loudness if not bus and d.get("lufs") is not None else None)
 
 
-def verify_video(path, seq, d, timeout=300):
+def verify_video(path, seq, d, timeout=300, *, stills=None):
     p = probe(path)
     fps = ratio(seq["fps"])
     require(p.get("width") == d["width"] and p.get("height") == d["height"], "Output dimensions differ", "qa_failed")
@@ -755,8 +755,6 @@ def verify_video(path, seq, d, timeout=300):
         previous = pts
         frames += 1
     require(frames == seq["duration"], f"Expected {seq['duration']} frames, decoded {frames}", "qa_failed")
-    _, errors = run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"], timeout)
-    require(not errors.strip(), "Output decode errors", "qa_failed")
     require(p["has_audio"], "Expected mixed audio track missing", "qa_failed")
     audio = next(s for s in p["streams"] if s["codec_type"] == "audio")
     expected = float(Fraction(seq["duration"]) / fps)
@@ -767,7 +765,16 @@ def verify_video(path, seq, d, timeout=300):
         require(abs(skew) <= tolerance, "Picture and sound start times differ", "qa_failed")
     require(abs(float(audio.get("duration", expected))-expected) <= tolerance,
             "Audio duration differs from picture", "qa_failed")
-    _, loud = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-af", "loudnorm=print_format=json", "-f", "null", "-"], timeout)
+    # One strict decode for errors, loudness and (while rendering) review pictures.
+    # select runs after decoding, so this checks the frames between stills too.
+    review = []
+    if stills:
+        from fc_qa import _select
+        review = ["-map", "0:v:0", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough", "review/%06d.jpg",
+                  "-map", "0:a:0"]
+    _, loud = ffmpeg(["-nostats", "-xerror", "-i", str(Path(path).resolve()), *review,
+                      "-af", "loudnorm=print_format=json", "-f", "null", "-"], timeout, Path(path).parent, loglevel="level+info")
+    require(not re.search(r"^(?:\[[^\n]+\] )?\[(error|fatal|panic)\]", loud, re.M), "Output decode errors", "qa_failed")
     measurements = re.findall(r"\{\s*\"input_i\".*?\}", loud, re.S)
     measurement = json.loads(measurements[-1]) if measurements else None
     if d.get("lufs") is not None and measurement and measurement["input_i"] != "-inf":
@@ -1108,7 +1115,9 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
             checkpoint("verification")
-            checks = verify_video(work / "video.mp4", seq, d, timeout)
+            (work / "review").mkdir()
+            stills = review_stills(seq)
+            checks = verify_video(work / "video.mp4", seq, d, timeout, stills=stills)
             if mode == "master":
                 (work / "stems").mkdir()
                 for bus, path in stems.items():
@@ -1132,13 +1141,6 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             atomic_json(work / "source-map.json", plan["source_map"])
             atomic_json(work / "project.json", project)
             atomic_json(work / "projection.json", {k: v for k, v in plan.items() if k != "ass"})
-            (work / "review").mkdir()
-            # One decoding pass for all stills: a pass per still decoded the film from its start each time, which on a
-            # long final cost more than the encode itself.
-            stills = review_stills(seq)
-            from fc_qa import _select
-            ffmpeg(["-i", "video.mp4", "-an", "-vf", f"select='{_select(stills)}',scale=640:-2", "-fps_mode", "passthrough",
-                    "review/%06d.jpg"], timeout, work)
             extracted = sorted((work / "review").glob("*.jpg"))
             require(len(extracted) == len(stills), f"Extracted {len(extracted)} review stills, expected {len(stills)}", "render_failed")
             for path, n in zip(extracted, stills):

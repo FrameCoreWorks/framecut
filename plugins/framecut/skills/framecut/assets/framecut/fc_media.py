@@ -100,11 +100,11 @@ def run(argv, timeout=300, cwd=None, progress=None, stall=None, *, binary=False)
     return (out if binary else out.decode("utf-8", "replace")), err
 
 
-def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS):
+def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS, *, loglevel="warning"):
     fd, progress = tempfile.mkstemp(prefix="framecut-progress-", suffix=".txt")
     os.close(fd)
     try:
-        return run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "warning", "-progress", progress, "-threads", "2",
+        return run(["ffmpeg", "-hide_banner", "-nostdin", "-v", loglevel, "-progress", progress, "-threads", "2",
                     "-filter_threads", "1", "-filter_complex_threads", "1", *args], timeout, cwd, progress, stall)
     finally:
         Path(progress).unlink(missing_ok=True)
