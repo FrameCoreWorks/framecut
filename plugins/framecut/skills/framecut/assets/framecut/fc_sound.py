@@ -9,23 +9,27 @@ BREATH = 1.0      # a pause in speech this long can carry a melody or an effect
 
 def _spoken(project, seq, fps):
     """Reserve heard words or timed phrases. An unknown position could fall anywhere in the event."""
-    spans, guessed = [], []
+    from fc_captions import WordTimes
+    spans, guessed, sources = [], [], {}
     for event in [*seq["clips"], *seq.get("audio", [])]:
         asset = project["assets"].get(event.get("asset"))
         if not asset or event.get("mute") or event.get("bus", "dialogue") != "dialogue" or not asset["probe"].get("has_audio") or event.get("freeze"):
             continue
         at = float(event_start(event, seq) / fps)
         length = float(event["duration"] / fps)
-        analysis = project["analyses"].get(event["asset"], {})
-        units = analysis.get("words") or analysis.get("segments")
-        if event.get("speed_curve") or not units or any(u.get("start") is None or u.get("end") is None for u in units):
+        name = event["asset"]
+        if name not in sources:
+            analysis = project["analyses"].get(name, {})
+            units = analysis.get("words") or analysis.get("segments")
+            sources[name] = WordTimes(units) if units and all(u.get("start") is not None and u.get("end") is not None for u in units) else None
+        if event.get("speed_curve") or sources[name] is None:
             guessed.append(event["id"])
             spans.append((at, at + length))
             continue
         start, taken = map(float, span_seconds(asset, event, fps))
         slower = length / taken if taken else 1
         spans += [(at + (max(w["start"], start) - start) * slower, at + (min(w["end"], start + taken) - start) * slower)
-                  for w in units if w["end"] > start and w["start"] < start + taken]
+                  for w, _ in sources[name].near(start, start + taken) if w["end"] > start and w["start"] < start + taken]
     joined = []
     for a, b in sorted(spans):
         if joined and a <= joined[-1][1] + JOIN:

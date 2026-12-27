@@ -70,10 +70,15 @@ def voice_at_cuts(project, root, sequence_id, *, cache_project=None):
 
 def planned_words(project, seq):
     """The project's words where the film plays them, with the join each one stands beside."""
+    from fc_captions import WordTimes
     words, events, fps = [], _events(project, seq), ratio(seq["fps"])
+    sources = {}
     for n, event in enumerate(events):
-        source = [w for w in project["analyses"][event[0]["asset"]].get("words", []) if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))]
-        inside = [w for w in source if event[1] <= (w["start"] + w["end"]) / 2 < event[2]]
+        asset = event[0]["asset"]
+        if asset not in sources:
+            sources[asset] = WordTimes([w for w in project["analyses"][asset].get("words", [])
+                                        if isinstance(w.get("start"), (int, float)) and isinstance(w.get("end"), (int, float))])
+        inside = [w for w, _ in sources[asset].near(event[1], event[2]) if event[1] <= (w["start"] + w["end"]) / 2 < event[2]]
         opens = _joined(events[n - 1] if n else None, event)
         closes = _joined(event, events[n + 1] if n + 1 < len(events) else None)
         for i, w in enumerate(inside):

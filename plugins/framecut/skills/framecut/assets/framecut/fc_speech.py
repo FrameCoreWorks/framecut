@@ -501,6 +501,7 @@ def _heard_spans(project, seq):
 
 
 def check_speech(project, sequence_id):
+    from fc_captions import WordTimes
     seq = next((s for s in project["sequences"] if s["id"] == sequence_id), None)
     require(seq is not None, "Unknown sequence")
     spans, fps = _heard_spans(project, seq)
@@ -511,7 +512,7 @@ def check_speech(project, sequence_id):
         if reading["word_times"]:
             units, _ = _units(project["analyses"][asset])
             readings[asset] = {"language": reading["language"], "sentences": reading["sentences"], "untimed": reading.get("untimed", []),
-                               "units": {u["id"]: u for u in units}, "texts": reading["texts"],
+                               "units": {u["id"]: u for u in units}, "texts": reading["texts"], "times": WordTimes(units),
                                "position": {u["id"]: i for i, u in enumerate(units)},
                                "of": {w: i for i, s in enumerate(reading["sentences"]) for w in s["words"]},
                                "spare": {f["word"] for f in reading["fillers"]} | {r["words"][0] for r in reading["repeats"]},
@@ -529,7 +530,8 @@ def check_speech(project, sequence_id):
         if r is None:
             continue
         ids = []
-        for word_id, u in r["units"].items():
+        for u, _ in r["times"].near(span["from"], span["to"]):
+            word_id = u["id"]
             middle = (u["start"] + u["end"]) / 2
             if span["from"] <= middle < span["to"]:
                 ids.append(word_id)

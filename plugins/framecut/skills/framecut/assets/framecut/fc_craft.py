@@ -38,12 +38,17 @@ def _seconds(frames, fps):
     return round(float(frames / fps), 2)
 
 
-def _talks(project, clip, fps):
-    words = project["analyses"].get(clip["asset"], {}).get("words", [])
-    if clip.get("mute") or not words:
+def _talks(project, clip, fps, sources):
+    from fc_captions import WordTimes
+    name = clip["asset"]
+    if clip.get("mute"):
         return False
-    start, length = map(float, span_seconds(project["assets"][clip["asset"]], clip, fps))
-    spoken = sum(max(0, min(w["end"], start + length) - max(w["start"], start)) for w in words if w.get("start") is not None)
+    if name not in sources:
+        sources[name] = WordTimes([w for w in project["analyses"].get(name, {}).get("words", []) if w.get("start") is not None])
+    if not sources[name].units:
+        return False
+    start, length = map(float, span_seconds(project["assets"][name], clip, fps))
+    spoken = sum(max(0, min(w["end"], start + length) - max(w["start"], start)) for w, _ in sources[name].near(start, start + length))
     return spoken > length / 2
 
 
@@ -99,11 +104,15 @@ def measure(project, seq, kind, quiet=(), check_lengths=True):
     if check_lengths and _seconds(first, fps) > limit["opening"] and total > first:
         report("slow_opening", f"The first edit or change of text or overlay is at {_seconds(first, fps)} s. Check what happens inside the opening shot before trimming it.", [clips[0]["id"]])
     intervals = zip(changes, changes[1:]) if check_lengths else ()
+    sources = {}
     for a, b in intervals:
+        if (b - a) / fps <= limit["hold"]:
+            continue
         shot = next((s for s in reversed(shots) if s["at"] <= a), shots[0])
         moving = any(len({p["value"] for p in track}) > 1 for c in shot["clips"] for k, track in c.get("keyframes", {}).items() if k != "gain_db")
-        allowed = limit["hold"] * (TALKING if any(_talks(project, c, fps) for c in shot["clips"]) else 1)
-        if (b - a) / fps > allowed and not moving and not (a == 0 and "slow_opening" in [f["code"] for f in findings]):
+        if moving or (a == 0 and any(f["code"] == "slow_opening" for f in findings)):
+            continue
+        if (b - a) / fps > limit["hold"] * TALKING or not any(_talks(project, c, fps, sources) for c in shot["clips"]):
             report("long_hold", f"{shot['clips'][0]['id']} holds for {_seconds(b - a, fps)} s ({_seconds(a, fps)}–{_seconds(b, fps)} s). Compare leaving at the end of the action with staying for the response.", [shot["clips"][0]["id"]])
 
     seen = []

@@ -198,6 +198,35 @@ class Numbers(unittest.TestCase):
         r = check_edit(project({"source_in": 0, "duration": 70}, {"source_in": 100, "duration": 150}, {"source_in": 8000, "duration": 60}, words=words), "main")
         self.assertNotIn("long_hold", codes(r))
 
+    def test_review_windows_match_a_full_scan_on_reordered_and_overlapping_speech(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from fc_captions import WordTimes
+        from fc_heard import planned_words
+        from fc_sound import _spoken
+        from fc_speech import check_speech
+        words = [{"id": f"w{i}", "text": f"word{i}.", "start": i * .5, "end": i * .5 + .45} for i in range(800)]
+        words[38]["end"] = 22.6   # a long overlapping word beginning before the 20 s cut
+        p = project(*[{"source_in": i*25, "duration": 150} for i in (220, 375, 20, 118, 22, 84)], words=words)
+        seq = p["sequences"][0]
+        seen, near = [], WordTimes.near
+
+        def count(index, a, b):
+            window = near(index, a, b)
+            seen.append(len(window))
+            return window
+
+        checks = [lambda: check_speech(p, "main"), lambda: planned_words(p, seq),
+                  lambda: _spoken(p, seq, Fraction(25)), lambda: check_edit(p, "main", "short")]
+        for check in checks:
+            seen.clear()
+            with patch.object(WordTimes, "near", count):
+                actual = check()
+            with patch.object(WordTimes, "near", lambda index, a, b: list(zip(index.units, index.spans))):
+                self.assertEqual(actual, check())
+            self.assertTrue(seen)
+            self.assertLess(sum(seen), len(words))
+
     def test_a_late_first_change_is_named_in_a_short_film_only(self):
         clips = [dict(c) for c in GOOD]
         clips[0]["duration"] = 90
