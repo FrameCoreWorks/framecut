@@ -125,6 +125,37 @@ class Contracts(unittest.TestCase):
         self.assertEqual([c['id'] for c in result['sequences'][0]['clips']], [name, name[:57] + '-keep-2'])
         self.assertEqual(result['sequences'][0]['texts'][0]['id'], reserved)
 
+    def test_long_pause_plan_is_one_revision_with_crops_captions_and_anchors(self):
+        p = synthetic()
+        seq = p['sequences'][0]
+        p['assets']['a']['probe']['duration'] = 400
+        seq['clips'][0]['duration'] = 12000
+        seq.update(duration=12015, captions={'enabled': True, 'sources': ['take']},
+                   texts=[{'id': 'reply', 'text': 'Afterwards', 'anchor': {'clip': 'take', 'offset': 11990}, 'duration': 10}])
+        p['deliverables'].append({'id': 'phone', 'sequence': 'main', 'width': 90, 'height': 160,
+                                  'framing': {'take': {'crop': [.25, 0, .5, 1]}}})
+        spans = [{'start': 2 * i + .5, 'end': 2 * i + 1.5} for i in range(200)]
+        plan = plan_silence_cuts(p, 'main', spans, pre_pad=0, post_pad=0)
+        self.assertEqual(len(plan['cuts']), 200)
+        self.assertEqual([op['op'] for op in plan['operations']], ['set_sequence', 'set_framing'])
+        result, _ = apply_operations(p, plan['operations'])
+        after = result['sequences'][0]
+        self.assertEqual(after['duration'], 6000)
+        self.assertEqual([c['source_in'] for c in after['clips']], [0] + [2000 * i + 1500 for i in range(200)])
+        ids = {c['id'] for c in after['clips']}
+        self.assertEqual(set(after['captions']['sources']), ids)
+        self.assertEqual(result['deliverables'][1]['framing'], {k: {'crop': [.25, 0, .5, 1]} for k in ids})
+        self.assertEqual(after['texts'][0]['anchor'], {'clip': after['clips'][-1]['id'], 'offset': 5})
+        self.assertEqual(seq['duration'], 12015)
+        self.assertEqual(seq['captions']['sources'], ['take'])
+        p['locks'] = ['take']
+        with self.assertRaisesRegex(FrameCutError, 'Protected clip'):
+            plan_silence_cuts(p, 'main', spans)
+        p['locks'] = []
+        seq['clips'][0]['effects'] = [{'id': 'blur', 'version': 1, 'mask': {'shape': 'box', 'rect': [0, 0, .2, .2]}}]
+        with self.assertRaisesRegex(FrameCutError, 'hiding mask'):
+            plan_silence_cuts(p, 'main', [{'start': 0, 'end': .4}, *spans])
+
     def test_many_pauses_use_one_transcript_index_and_exact_edges(self):
         from unittest.mock import patch
         from fractions import Fraction

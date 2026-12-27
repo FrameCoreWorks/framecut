@@ -25,6 +25,7 @@ def plugin_version():
         return None
 MAX_INTEGER = 2**53 - 1
 MAX_ASSETS = 1000
+MAX_OPERATIONS = 500
 
 
 class FrameCutError(Exception):
@@ -464,7 +465,7 @@ def commit_revision(path, project, base_revision, reason):
 
 def apply_operations(project, operations):
     require(operations != [], "The operations list is empty: the plan found nothing to change, so there is nothing to apply", "nothing_to_apply")
-    require(isinstance(operations, list) and len(operations) <= 500, "Expected a list of 1 to 500 operations")
+    require(isinstance(operations, list) and len(operations) <= MAX_OPERATIONS, f"Expected a list of 1 to {MAX_OPERATIONS} operations")
     result = copy.deepcopy(project)
     invalidated = set()
     for op in operations:

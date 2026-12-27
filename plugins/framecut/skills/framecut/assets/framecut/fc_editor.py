@@ -1,12 +1,11 @@
 """Editor helpers that plan work for review: a silence cut plan as native operations, and a beat grid for cutting to music.
 Neither applies anything; the host reviews the plan and runs `apply --dry-run` before saving a revision."""
 import array
-import copy
 import math
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_core import FrameCutError, apply_operations, event_start, integer, pace, ratio, require, round_boundary, span_seconds
+from fc_core import MAX_OPERATIONS, FrameCutError, apply_operations, event_start, integer, pace, ratio, require, round_boundary, span_seconds
 
 
 def _frame_of(clip, rel_start, seconds, fps):
@@ -135,13 +134,28 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
             "review": "Listen to every join: keep breaths that carry rhythm, purposeful pauses and pauses before a punchline. "
                       "Silence is detected by level, not meaning; run apply --dry-run, then a storyboard or preview of the joins."}
     if operations:
-        simulated, _ = apply_operations(project, operations)
+        # Simulate whole cuts. A split may create a temporary extra clip until its removal.
+        simulated, first = project, 0
+        while first < len(operations):
+            stop = min(first + MAX_OPERATIONS, len(operations))
+            while operations[stop - 1]["op"] != "remove_clip":
+                stop -= 1
+            simulated, _ = apply_operations(simulated, operations[first:stop])
+            first = stop
         after = next(s for s in simulated["sequences"] if s["id"] == sequence_id)
         tail = max(event_start(x, after) + x["duration"] for lane in ("clips", "audio", "overlays", "texts") for x in after.get(lane, []))
         if tail < after["duration"]:
-            shortened = copy.deepcopy(after)
-            shortened["duration"] = tail
-            operations.append({"op": "set_sequence", "sequence": sequence_id, "value": shortened})
+            after["duration"] = tail
+            operations.append({"op": "set_sequence", "sequence": sequence_id, "value": after})
+        if len(operations) > MAX_OPERATIONS:
+            # Keep the complete review list, but save the simulated timeline and crops as one revision.
+            compact = [{"op": "set_sequence", "sequence": sequence_id, "value": after}]
+            for old, new in zip(project["deliverables"], simulated["deliverables"]):
+                if old.get("framing") != new.get("framing"):
+                    compact.append({"op": "set_framing", "sequence": sequence_id,
+                                    "value": {"deliverable": new["id"], "framing": new["framing"]}})
+            apply_operations(project, compact)  # Whole-sequence edits also protect existing hiding masks.
+            plan["operations"] = compact
         plan["duration_after"] = tail
     return plan
 
