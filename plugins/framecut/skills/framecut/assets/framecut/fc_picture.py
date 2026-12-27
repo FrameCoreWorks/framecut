@@ -366,10 +366,10 @@ def clip_frame(root, asset, event, delivery, fps, frame, timeout, alpha=False):
     from fc_steady import steadied
     event = masked(root, asset, steadied(root, asset, event, fps), fps)
     Image = pillow()
-    with tempfile.TemporaryDirectory(prefix='.framecut-still-', dir=root) as tmp:
-        output = Path(tmp)/'source.png'
-        still = asset['kind'] == 'image' or event.get('freeze')
-        run(decode_command(root,asset,event,fps,frame if still else None,output,working_size(asset, event, delivery),None if still else (frame, 1)), timeout)
-        require(output.is_file(), 'Requested frame could not be decoded', 'render_failed')
-        with Image.open(output) as image:
-            return transform(image, event, delivery, frame, alpha)
+    # decode_command already ends in RGBA. One frame at the 4096 working limit fits run's 64 MiB cap.
+    still = asset['kind'] == 'image' or event.get('freeze')
+    size = working_size(asset, event, delivery)
+    command = decode_command(root, asset, event, fps, 0 if still else None, size=size, span=None if still else (frame, 1))
+    raw, _ = run(command, timeout, binary=True)
+    require(len(raw) == size[0] * size[1] * 4, 'Requested frame could not be decoded', 'render_failed')
+    return transform(Image.frombytes('RGBA', size, raw), event, delivery, frame, alpha)

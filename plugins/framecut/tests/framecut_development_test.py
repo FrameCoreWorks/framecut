@@ -301,7 +301,7 @@ class Media(unittest.TestCase):
         for o in result['outputs']: self.assertEqual(o['sha256'], file_hash(o['path']))
 
     def test_decoder_preserves_count_and_selected_pixels_on_supported_ffmpeg(self):
-        from fc_picture import decode_command
+        from fc_picture import clip_frame, decode_command, transform
         from PIL import Image
         asset = self.p['assets']['a']
         for fps, extra in ((Fraction(30), {}), (Fraction(30000, 1001), {}), (Fraction(30), {'freeze': True}),
@@ -325,6 +325,25 @@ class Media(unittest.TestCase):
                 self.assertEqual(still.returncode, 0, still.stderr.decode())
                 with Image.open(path) as image:
                     self.assertEqual(image.convert('RGBA').tobytes(), selected.stdout)
+                    expected = transform(image, event, self.p['deliverables'][0], 7)
+                actual = clip_frame(self.root, asset, event, self.p['deliverables'][0], fps, 7, 30)
+                self.assertEqual(actual.tobytes(), expected.tobytes())
+
+    @unittest.skipUnless(has_filter('ass'), NEEDS_LIBASS)
+    def test_titled_still_matches_the_lossless_png_handoff(self):
+        from fc_board import composed_frame
+        from fc_captions import ass_filter
+        from PIL import Image
+        self.p['sequences'][0]['texts'] = [{'id': 'title', 'text': 'Czytam', 'start': 10, 'duration': 24}]
+        plan = compile_project(self.p, self.root, 'wide')
+        bare = composed_frame(self.p, self.root, {**plan, 'ass': ''}, 15)
+        bare.save(self.root / 'bare.png')
+        (self.root / 'captions.ass').write_text(plan['ass'], encoding='utf-8')
+        ffmpeg(['-i', 'bare.png', '-vf', f'settb=AVTB,setpts=0.5/TB,{ass_filter(self.root)},format=rgb24',
+                '-frames:v', '1', '-threads', '1', 'control.png'], cwd=self.root)
+        with Image.open(self.root / 'control.png') as control:
+            self.assertNotEqual(bare.tobytes(), control.tobytes())
+            self.assertEqual(composed_frame(self.p, self.root, plan, 15).tobytes(), control.tobytes())
 
     def test_keyframes_variant_effect_preview_matches_decoded_video(self):
         from PIL import Image,ImageChops,ImageStat

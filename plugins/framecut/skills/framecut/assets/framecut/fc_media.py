@@ -41,7 +41,7 @@ def progress_mark(path):
     return tuple(sorted(marks.items())) or None
 
 
-def run(argv, timeout=300, cwd=None, progress=None, stall=None):
+def run(argv, timeout=300, cwd=None, progress=None, stall=None, *, binary=False):
     """No shell or remote protocol inputs; kill the whole owned process group on timeout/cancel.
 
     With `progress` (an FFmpeg -progress file) and `stall` seconds, a child whose progress stops moving is stopped as
@@ -94,10 +94,10 @@ def run(argv, timeout=300, cwd=None, progress=None, stall=None):
         require(stdout.tell() <= 64 * 1024 * 1024 and stderr.tell() <= 64 * 1024 * 1024,
                 "Process evidence exceeds 64 MiB", "resource_limit")
         stdout.seek(0); stderr.seek(0)
-        out, err = stdout.read().decode("utf-8", "replace"), stderr.read().decode("utf-8", "replace")
+        out, err = stdout.read(), stderr.read().decode("utf-8", "replace")
     if proc.returncode:
         raise FrameCutError("render_failed", f"{Path(argv[0]).name} exited {proc.returncode}: {err[-2000:]}")
-    return out, err
+    return (out if binary else out.decode("utf-8", "replace")), err
 
 
 def ffmpeg(args, timeout=300, cwd=None, stall=STALL_SECONDS):

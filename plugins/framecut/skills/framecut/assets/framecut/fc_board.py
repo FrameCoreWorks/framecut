@@ -71,13 +71,14 @@ def composed_frame(project, root, plan, frame, timeout=600):
     require(has_filter('ass'), LIBASS_MISSING, 'missing_capability')
     with tempfile.TemporaryDirectory(prefix='.framecut-type-',dir=root) as tmp:
         directory = Path(tmp)
-        canvas.convert('RGB').save(directory/'picture.png')
+        # Uncompressed RGB for this one-frame handoff. Only the published still needs PNG compression.
+        canvas.convert('RGB').save(directory/'picture.ppm')
         (directory/'captions.ass').write_text(plan['ass'],encoding='utf-8')
         # ASS sees the original timeline time, including entry/exit and keyed text.
         stamp = f'{float(Fraction(frame)/fps):.12f}'
-        ffmpeg(['-i','picture.png','-vf',f'settb=AVTB,setpts={stamp}/TB,{ass_filter(directory)},format=rgb24',
-                '-frames:v','1','-threads','1','composite.png'],timeout,directory)
-        with Image.open(directory/'composite.png') as output:
+        ffmpeg(['-i','picture.ppm','-vf',f'settb=AVTB,setpts={stamp}/TB,{ass_filter(directory)},format=rgb24',
+                '-frames:v','1','-threads','1','composite.ppm'],timeout,directory)
+        with Image.open(directory/'composite.ppm') as output:
             return output.copy()
 
 
