@@ -100,9 +100,15 @@ def moments(seq, plan):
     marks = {0, seq['duration']}
     for clip in seq['clips']:
         marks |= {clip['start'], clip['start'] + clip.get('transition', 0), clip['start'] + clip['duration']}
-    written = [(event_start(e, seq), e['duration']) for e in seq.get('overlays', []) + seq.get('texts', [])]
-    written += [(g[0]['start'], g[-1]['end'] - g[0]['start']) for g in plan['captions']['groups']]
-    for start, duration in written:
+    written = [(event_start(e, seq), e['duration']) for e in seq.get('texts', [])]
+    if seq.get('captions', {}).get('enabled') and plan['deliverable'].get('captions', True):
+        written += [(g[0]['start'], g[-1]['end'] - g[0]['start']) for g in plan['captions']['groups']]
+    backgrounds = []
+    for overlay in seq.get('overlays', []):
+        # Opaque inserts change the picture under the letters. Only straight alpha provides a mask to measure.
+        spans = written if overlay.get('alpha') == 'straight' else backgrounds
+        spans.append((event_start(overlay, seq), overlay['duration']))
+    for start, duration in written + backgrounds:
         # The quarter points catch a picture that moves under a title standing still.
         marks |= {start, start + duration // 4, start + 3 * duration // 4, start + duration}
     marks = sorted(m for m in marks if 0 <= m <= seq['duration'])

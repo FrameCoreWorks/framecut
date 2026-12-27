@@ -36,6 +36,21 @@ def on(ground, layer):
 
 
 class Measure(unittest.TestCase):
+    def test_sidecars_and_opaque_inserts_do_not_use_up_the_text_samples(self):
+        from fc_legibility import moments
+        seq = {'duration': 120, 'clips': [], 'overlays': [{'start': 0, 'duration': 30, 'alpha': 'opaque'}],
+               'captions': {'enabled': False}}
+        plan = {'captions': {'groups': [[{'start': 50, 'end': 80}]]}, 'deliverable': {}}
+        self.assertEqual(moments(seq, plan), ([], 0))
+        seq['captions']['enabled'] = True
+        self.assertTrue(moments(seq, plan)[0])
+        plan['deliverable']['captions'] = False
+        self.assertEqual(moments(seq, plan), ([], 0))
+        seq['texts'] = [{'start': 20, 'duration': 20}]
+        frames, _ = moments(seq, plan)
+        self.assertTrue(all(20 <= frame < 40 for frame in frames))
+        self.assertTrue(min(frames) < 30 <= max(frames))
+
     def test_white_on_a_pale_sky_is_lost_and_on_night_is_not(self):
         places, cells = on('#d9e2ea', card())
         self.assertEqual(len(places), 1)
