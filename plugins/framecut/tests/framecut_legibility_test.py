@@ -107,6 +107,37 @@ class Measure(unittest.TestCase):
         self.assertEqual(weak_places(base, layer.getchannel('A'), cover)[0], [])
 
 
+@unittest.skipUnless(has_filter('ass'), 'FFmpeg without libass')
+class WritingClock(unittest.TestCase):
+    def test_one_frame_titles_alternate_at_the_actual_film_rate(self):
+        from fc_captions import ass_document, writing_filter
+        seq = {'duration': 40, 'texts': [{'id': f't{i}', 'text': 'Now', 'size': .2, 'animation': 'none',
+                                         'start': i, 'duration': 1} for i in range(0, 40, 2)]}
+        delivery = {'width': 160, 'height': 90}
+        captions = {'groups': []}
+        with tempfile.TemporaryDirectory() as tmp:
+            for num, den in ((25, 1), (30, 1), (30000, 1001), (120, 1)):
+                seq['fps'] = {'num': num, 'den': den}
+                document, _ = ass_document({}, seq, delivery, captions)
+                plan = {'sequence': seq, 'captions': captions, 'deliverable': delivery, 'ass': document}
+                raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=black:s=160x90:r={num}/{den}',
+                                               '-vf', writing_filter(Path(tmp), plan), '-frames:v', '40', '-fps_mode', 'passthrough',
+                                               '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], cwd=tmp)
+                size = 160 * 90
+                visible = [max(raw[i:i + size]) > 120 for i in range(0, len(raw), size)]
+                self.assertEqual(visible, [True, False] * 20, (num, den))
+
+    def test_the_preview_and_both_controls_obey_the_exclusive_end_frame(self):
+        from fc_board import add_writing
+        from fc_captions import ass_document
+        seq = {'fps': {'num': 25, 'den': 1}, 'texts': [{'id': 't', 'text': 'Now', 'animation': 'none', 'start': 7, 'duration': 26}]}
+        plan = {'sequence': seq, 'ass': ass_document({}, seq, {'width': 160, 'height': 90}, {'groups': []})[0]}
+        with tempfile.TemporaryDirectory() as tmp:
+            for at in (7, 32, 33):
+                pictures = add_writing(Path(tmp), plan, at, 30, [Image.new('RGB', (160, 90))] * 3)
+                self.assertEqual([bool(p.getbbox()) for p in pictures], [at < 33] * 3)
+
+
 class Film(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

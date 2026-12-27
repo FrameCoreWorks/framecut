@@ -232,6 +232,22 @@ def ass_filter(work):
     return "ass=filename=captions.ass:fontsdir=fonts"
 
 
+def writing_filter(work, plan, frame=None):
+    """Show a still and its controls, or the whole film, on the same libass clock."""
+    seq = plan["sequence"]
+    fps = ratio(seq["fps"])
+    # ASS only has centiseconds. Above 100 fps stretch just the burn-in clock
+    # so even a single-frame title has distinct start and end times.
+    scale = 2 if fps > 100 else 1
+    script = plan["ass"] if scale == 1 else ass_document({}, seq, plan["deliverable"], plan["captions"], scale=scale)[0]
+    (Path(work) / "captions.ass").write_text(script, encoding="utf-8")
+    # libass truncates to milliseconds. Sample just inside the intended
+    # millisecond so a floating point error cannot show the previous cue.
+    at = "N" if frame is None else str(frame)
+    stamp = f"floor({at}*{1000 * scale * fps.denominator}/{fps.numerator})*10+1"
+    return f"settb=1/10000,setpts={stamp},{ass_filter(work)},settb={fps.denominator}/{fps.numerator},setpts=N"
+
+
 def bundled_font(name):
     """The bold (else the only) bundled face of a family, or None."""
     folder = FONTS / name.replace(" ", "").lower()
@@ -321,7 +337,10 @@ def ass_color(c):
 
 
 def ass_time(frame, fps):
-    cs = round_boundary(Fraction(frame) / fps * 100)
+    # Rounding up even one millisecond would defer the event until the next frame.
+    # Above 100 fps keep nearest time in the sidecar. Only the stretched burn-in
+    # clock can distinguish every pair of successive frames at these rates.
+    cs = frame * 100 // fps if fps <= 100 else round_boundary(Fraction(frame) / fps * 100)
     return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
 
 
@@ -330,9 +349,9 @@ def ass_text(text):
     return text.replace("\\", "＼").replace("{", "｛").replace("}", "｝").replace("\r", "").replace("\n", "\\N")
 
 
-def ass_document(project, seq, delivery, projection):
+def ass_document(project, seq, delivery, projection, *, scale=1):
     w, h = delivery["width"], delivery["height"]
-    fps, cap = ratio(seq["fps"]), seq.get("captions", {})
+    fps, cap = ratio(seq["fps"]) / scale, seq.get("captions", {})
     # Floor for phone-read video: below ~4.5% of the height (9:16) or 4% (landscape) captions are unreadable on a phone.
     floor = .045 if h > w else .04
     asked = cap.get("size", .055)
@@ -386,7 +405,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         y = h * ({"top": max(.15, delivery.get("safe_top", .08) + .06), "center": .5,
                   "bottom": 1 - delivery.get("safe_bottom", .15) - .08}[position])
         px = round(h * event.get("size", .06))
-        animation = {"none": "", "fade": "\\fad(120,120)", "pop": "\\fscx88\\fscy88\\t(0,140,\\fscx100\\fscy100)"}[event.get("animation", "fade")]
+        animation = {"none": "", "fade": f"\\fad({120*scale},{120*scale})",
+                     "pop": f"\\fscx88\\fscy88\\t(0,{140*scale},\\fscx100\\fscy100)"}[event.get("animation", "fade")]
         tag = "{" + f"\\an5\\pos({w//2},{round(y)})\\fs{px}\\c{ass_color(event.get('color','#FFFFFF'))}&" + animation + "}"
         if event.get("keyframes"):
             for frame in range(event["duration"]):

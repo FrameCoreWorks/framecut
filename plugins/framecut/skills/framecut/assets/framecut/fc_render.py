@@ -17,7 +17,7 @@ from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, 
                      identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
 from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
 from fc_effects import moves
-from fc_captions import ass_document, ass_filter, caption_font, caption_font_warnings, project_captions, sidecars
+from fc_captions import ass_document, caption_font, caption_font_warnings, project_captions, sidecars, writing_filter
 
 
 def decimal(value):
@@ -1055,7 +1055,6 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".framecut-render-", dir=output.parent) as tmp:
             work = Path(tmp)
-            (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
             rate = sound_rate(audio, work, timeout) if d.get("lufs") is not None else "192k"
             args = ["-i", str(picture), "-i", str(audio)]
             from fc_picture import TAGGED, TO_RGB
@@ -1063,7 +1062,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             last = "v0"
             fps = ratio(seq["fps"])
             last = lay(layers, 2, args, graph, last, seq, d)
-            text_pass = f"{ass_filter(work)}," if burn_text else ""
+            text_pass = f"{writing_filter(work, plan)}," if burn_text else ""
             films = {}
             if mode == "master":
                 films = {"master.mov": text_pass, **({"master-textless.mov": ""} if burn_text else {})}
@@ -1079,6 +1078,7 @@ def render(project, root, deliverable_id, out_relative, mode="preview", timeout=
             ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", "[final]", "-map", "1:a:0", "-frames:v", str(seq["duration"]),
                     "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast" if mode == "preview" else "medium", "-crf", "20" if mode == "preview" else "18",
                     "-c:a", "aac", "-b:a", rate, "-ar", "48000", "-movflags", "+faststart", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "video.mp4", *prores], timeout, work)
+            (work / "captions.ass").write_text(plan["ass"], encoding="utf-8")
             mark = timed("overlays_and_encode", mark)
             from fc_jobs import checkpoint
             checkpoint("verification")

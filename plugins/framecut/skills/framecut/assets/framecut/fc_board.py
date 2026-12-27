@@ -6,7 +6,7 @@ import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path
-from fc_captions import ass_filter, cue_end
+from fc_captions import cue_end, writing_filter
 from fc_core import FrameCutError, atomic_json, confined, event_start, file_hash, fingerprint, identifier, integer, keys, ratio, read_json, require, validate
 from fc_jobs import checkpoint
 from fc_media import LIBASS_MISSING, ass_events, has_filter
@@ -98,9 +98,7 @@ def add_writing(root, plan, frame, timeout, pictures):
         directory = Path(tmp)
         for n, picture in enumerate(pictures, 1):
             picture.save(directory/f'picture-{n}.ppm')
-        (directory/'captions.ass').write_text(plan['ass'],encoding='utf-8')
-        stamp = f'{float(Fraction(frame)/ratio(plan["sequence"]["fps"])):.12f}'
-        ffmpeg(['-i','picture-%d.ppm','-vf',f'settb=AVTB,setpts={stamp}/TB,{ass_filter(directory)},format=rgb24',
+        ffmpeg(['-i','picture-%d.ppm','-vf',f'{writing_filter(directory, plan, frame)},format=rgb24',
                 '-fps_mode','passthrough','-frames:v',str(len(pictures)),'-threads','1','composite-%d.ppm'],timeout,directory)
         result = []
         for n in range(1, len(pictures) + 1):
