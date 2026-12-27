@@ -414,7 +414,7 @@ def speech_wav(root, asset, wav, timeout):
             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], timeout)
 
 
-def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False, *, words_only=False):
+def transcribe(root, asset, python, model, language="auto", timeout=600, word_times=False, *, words_only=False, cache_project=None):
     require(asset["probe"].get("has_audio"), "Source has no speech/audio stream")
     require(re.fullmatch(r"[a-z]{2,3}|auto", language), "Invalid language code")
     model = Path(model).resolve()
@@ -425,7 +425,8 @@ def transcribe(root, asset, python, model, language="auto", timeout=600, word_ti
         speech_wav(root, asset, wav, timeout)
         # Fixed worker, not a user-authored Python expression. Explicit runtime can be an isolated environment.
         mode = "words-only" if words_only else "words" if word_times else "segments"
-        out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, mode], timeout)
+        cache = [str(confined(root, f".framecut/{identifier(cache_project)}/cache/asr"))] if cache_project else []
+        out, _ = run([str(Path(python).absolute()), str(Path(__file__).resolve()), "asr-worker", str(wav), str(model), language, mode, *cache], timeout)
         data = json.loads(out.strip().splitlines()[-1])
         data = fit_recogniser_words(wav, asset, data, decoded=True)
     data.update(model_hash=file_hash(model), source_hash=asset["sha256"])
@@ -495,16 +496,59 @@ def recognise(model, wav, mode):
     return segments, words
 
 
+def recognition_key(wav, model, language, mode):
+    """Identify the recogniser in the selected Python environment. Skip reuse for unidentifiable builds."""
+    import platform
+    from importlib.metadata import distribution
+    try:
+        import _pywhispercpp
+        import numpy
+        import pywhispercpp.model
+        package = distribution("pywhispercpp")
+        files = {str(p): Path(p.locate()).resolve() for p in package.files or ()
+                 if not p.is_absolute() and ".." not in p.parts and (p.suffix in (".py", ".pyd", ".dll", ".dylib") or ".so" in p.suffixes)}
+        if not {Path(m.__file__).resolve() for m in (pywhispercpp.model, _pywhispercpp)} <= set(files.values()):
+            return None
+        runtime = [sys.version, sys.platform, platform.machine(), numpy.__version__, package.version,
+                   {name: file_hash(path) for name, path in files.items()}]
+    except (ImportError, OSError):
+        return None
+    return fingerprint([runtime, file_hash(__file__), file_hash(wav), file_hash(model), language, mode])
+
+
+def draft(wav, weights, language, mode, cache=None):
+    """Reuse raw recognition only. Fit to this source and compare with this edit on every call."""
+    from pywhispercpp.model import Model
+    key = recognition_key(wav, weights, language, mode) if cache else None
+    if key:
+        path = confined(cache, key + ".json")
+        if path.is_file():
+            try:
+                saved = read_json(path)
+                if isinstance(saved, dict) and isinstance(saved.get("draft"), dict) and saved.get("proof") == fingerprint([key, saved["draft"]]):
+                    return saved["draft"]
+            except (FrameCutError, OSError, ValueError):
+                pass  # A partial cache is disposable.
+    model = Model(weights, context_params={"use_gpu": False}, language=language, n_threads=2,
+                  print_progress=False, print_realtime=False, print_timestamps=False)
+    segments, words = recognise(model, wav, mode)
+    data = {"engine": "pywhispercpp", "timing": "asr_word" if words else "segment", "language": language, "words": words,
+            "segments": [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()} for s in segments],
+            "limitations": ["Draft ASR: review words/names/meaning. Token word timestamps are estimates, not forced alignment or diarization; inspect boundaries before kinetic delivery."]}
+    if key:
+        if key != recognition_key(wav, weights, language, mode):
+            raise SystemExit("The recording, model or recogniser changed during transcription. Run it again.")
+        try:
+            atomic_json(path, {"proof": fingerprint([key, data]), "draft": data}, overwrite=True)
+        except (FrameCutError, OSError):
+            pass  # A read-only cache or a very long draft must not prevent transcription.
+    return data
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 6 or sys.argv[1] != "asr-worker":
+    if len(sys.argv) not in (6, 7) or sys.argv[1] != "asr-worker":
         raise SystemExit("Use framecut.py; this module only exposes a fixed ASR worker.")
     try:
-        from pywhispercpp.model import Model
-        model = Model(sys.argv[3], context_params={"use_gpu": False}, language=sys.argv[4], n_threads=2,
-                      print_progress=False, print_realtime=False, print_timestamps=False)
-        segments, words = recognise(model, sys.argv[2], sys.argv[5])
-        print(json.dumps({"engine": "pywhispercpp", "timing": "asr_word" if words else "segment", "language": sys.argv[4], "words": words,
-                          "segments": [{"start": s.t0 / 100, "end": s.t1 / 100, "text": s.text.strip()} for s in segments],
-                          "limitations": ["Draft ASR: review words/names/meaning. Token word timestamps are estimates, not forced alignment or diarization; inspect boundaries before kinetic delivery."]}, ensure_ascii=False))
+        print(json.dumps(draft(*sys.argv[2:]), ensure_ascii=False))
     except ImportError:
         raise SystemExit("PyWhisperCpp is absent in the selected Python runtime; use the existing runtime inventory.")

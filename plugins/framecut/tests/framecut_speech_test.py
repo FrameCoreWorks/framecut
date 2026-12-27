@@ -460,6 +460,48 @@ class Model:
 
 
 class Transcribing(unittest.TestCase):
+    def test_draft_reuse_follows_the_decoded_sound_model_runtime_language_and_mode(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache, wav, weights = root / 'cache', root / 'decoded.wav', root / 'm.bin'
+            # Stand-ins for the worker's Python wrapper, extension and bundled library.
+            lib = root / 'lib'
+            info = lib / 'pywhispercpp-1.dist-info'
+            info.mkdir(parents=True)
+            (info / 'METADATA').write_text('Name: pywhispercpp\nVersion: 1\n')
+            (info / 'RECORD').write_text('pywhispercpp/model.py,,\n_pywhispercpp.py,,\nlibwhisper.so.1,,\n')
+            (lib / 'pywhispercpp').mkdir()
+            (lib / 'pywhispercpp/__init__.py').touch()
+            (lib / '_pywhispercpp.py').touch()
+            (lib / 'numpy.py').write_text('__version__ = "test"')
+            native = lib / 'libwhisper.so.1'
+            native.write_bytes(b'1')
+            (lib / 'pywhispercpp/model.py').write_text(FAKE.replace('**k): pass', '**k): open("calls", "a").write("x")'))
+            wav.write_bytes(b'first')
+            weights.write_bytes(b'one')
+
+            def run(language='en', mode='words', reuse=True):
+                args = [sys.executable, str(ENGINE / 'fc_media.py'), 'asr-worker', str(wav), str(weights), language, mode]
+                out = subprocess.check_output([*args, *([str(cache)] if reuse else [])], cwd=root, env=dict(os.environ, PYTHONPATH=str(lib)))
+                return json.loads(out)
+
+            first = run()
+            self.assertEqual(first, run())
+            self.assertEqual((root / 'calls').read_text(), 'x')
+            saved, = cache.glob('*.json')
+            saved.write_text(saved.read_text().replace('Hello.', 'Other.'))
+            self.assertEqual(first, run())
+            self.assertEqual(run('pl')['language'], 'pl')
+            self.assertFalse(run(mode='words-only')['segments'])
+            self.assertFalse(run(mode='segments')['words'])
+            for file, new in ((wav, b'other'), (weights, b'two'), (native, b'2')):
+                file.write_bytes(new)
+                self.assertEqual(run(), first)
+            self.assertEqual((root / 'calls').read_text(), 'x' * 8)
+            self.assertEqual(run(reuse=False), first)
+            self.assertEqual((root / 'calls').read_text(), 'x' * 9)
+
     def test_word_times_are_fitted_to_the_sound_and_to_the_file(self):
         import os
         from fc_media import ingest, transcribe

@@ -149,7 +149,7 @@ def compare_words(planned, heard, language, *, changes=None):
     return [m for m in missing if m[0]["beside"]], [m for m in missing if not m[0]["beside"]], len(planned)
 
 
-def check_heard(project, root, bundle, python, model, language=None, timeout=1800):
+def check_heard(project, root, bundle, python, model, language=None, timeout=1800, *, cache=True):
     folder = confined(root, bundle)
     receipt = read_json(folder / "receipt.json")
     require(receipt["project_hash"] == fingerprint(project), "Delivery belongs to a different project revision", "stale_revision")
@@ -162,7 +162,8 @@ def check_heard(project, root, bundle, python, model, language=None, timeout=180
     video = f"{bundle}/video.mp4"
     path = confined(root, video, True)
     asset = {"path": video, "probe": probe(path), "sha256": file_hash(path)}
-    heard = transcribe(root, asset, python, model, language, timeout, words_only=True)["words"]
+    heard = transcribe(root, asset, python, model, language, timeout, words_only=True,
+                       cache_project=project.get("id") if cache else None)["words"]
     changes = []
     beside, elsewhere, total = compare_words(planned, heard, language, changes=changes)
     joins = {}

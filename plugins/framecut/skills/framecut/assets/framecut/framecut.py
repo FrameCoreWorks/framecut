@@ -278,6 +278,8 @@ def main(argv=None):
             q.add_argument("--align-model", required=True, help="Local wav2vec2 CTC model folder for the speech language")
             q.add_argument("--min-score", type=float, default=0.3, help="Below this alignment score a word keeps its earlier time")
             q.add_argument("--timeout", type=int, default=1800)
+        if name in ("transcribe", "check-heard"):
+            q.add_argument("--no-cache", action="store_true", help="Recognise afresh without reading or saving a local speech draft in the project cache")
         if name == "transcribe":
             q.add_argument("--python", required=True); q.add_argument("--model", required=True); q.add_argument("--language", default="auto")
             q.add_argument("--word-times", action="store_true", help="Request approximate ASR token word times; review them before kinetic delivery")
@@ -520,7 +522,9 @@ def main(argv=None):
                     require(isinstance(data, dict), "Transcript must be an object")
                     if data.get("timing") == "asr_word":
                         data = fit_recogniser_words(confined(root, asset["path"], True), asset, data)
-                analysis = (transcript_import(asset, data) if cmd == "import-transcript" else transcribe(root, asset, args.python, args.model, args.language, word_times=args.word_times))
+                analysis = (transcript_import(asset, data) if cmd == "import-transcript" else
+                            transcribe(root, asset, args.python, args.model, args.language, word_times=args.word_times,
+                                       cache_project=None if args.no_cache else project["id"]))
                 project["analyses"][args.asset] = analysis
                 result = commit_revision(path, project, args.base_revision, cmd)
             elif cmd == "align-words":
@@ -769,7 +773,7 @@ def main(argv=None):
                 result = {**result, "path": args.out}
             elif cmd == "check-heard":
                 from fc_heard import check_heard
-                result = check_heard(project, root, args.bundle, args.python, args.model, args.language)
+                result = check_heard(project, root, args.bundle, args.python, args.model, args.language, cache=not args.no_cache)
                 atomic_json(confined_output(root, args.out), result)
                 result = {**result, "path": args.out}
             elif cmd == "plan-cuts":
