@@ -17,7 +17,7 @@ from fc_media import ffmpeg, ingest  # noqa: E402
 from framecut import export_edit, project_init  # noqa: E402
 from fc_core import FrameCutError, apply_operations  # noqa: E402
 from fc_editor import audible_end  # noqa: E402
-from fc_fit import plan_fit  # noqa: E402
+from fc_fit import joins, plan_fit  # noqa: E402
 from framecut_music_map_test import RATE, hits  # noqa: E402
 from music_map import music_map  # noqa: E402
 
@@ -100,6 +100,17 @@ class FitMusic(unittest.TestCase):
         for join in self.plan(26)['joins']:
             self.assertEqual(join['bars'] % 4, 0, join)
             self.assertEqual(join['verdict'], 'clean')
+
+    def test_tied_join_scores_keep_the_same_order_and_avoid_the_lyric_in_both_directions(self):
+        beats = [k / 2 for k in range(34)]
+        rows = [(None, [0.] * 6)] * len(beats)
+        for longer, first in ((False, [(13, 17), (17, 21), (21, 25), (8, 12)]),
+                              (True, [(17, 13), (21, 17), (25, 21), (12, 8)])):
+            edges = joins(rows, beats, 4, 1, [(4.45, 4.55)], longer)
+            self.assertEqual([e[2:] for e in edges[:4]], first)
+            self.assertEqual([abs(j - i) for _, _, i, j in edges], [n for n in range(4, 17, 2) for _ in range(2 if n == 16 else 4)])
+            self.assertTrue(all((j < i) == longer for _, _, i, j in edges))
+            self.assertTrue(all(cost >= .35 for cost, _, i, j in edges if 9 in (i, j)))
 
     def test_a_longer_song_repeats_bars_and_still_ends_itself(self):
         plan = self.plan(58)

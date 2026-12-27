@@ -51,39 +51,37 @@ def unlike(a, b):
 
 def joins(rows, beats, meter, first, words, longer):
     """[(cost, unlikeness, leave at beat, enter at beat)], the best few for every number of beats left out or repeated."""
-    n, found, seen = len(rows), {}, {}
+    n, found = len(rows), []
     half = meter // 2 if meter and meter % 2 == 0 else None
-    def between(i, j):
-        key = (i, j) if i < j else (j, i)
-        if key not in seen:
-            seen[key] = unlike(rows[i], rows[j])
-        return seen[key]
-    def spoken(k):
-        return any(a + .03 < beats[k] < b - .03 for a, b in words)
-    busy = [spoken(k) for k in range(n)]
-    for i in range(SHORTEST, n - SHORTEST):
-        for j in range(SHORTEST, n - SHORTEST):
-            step = j - i
-            if (step >= 0) == longer or abs(step) < (meter or 4):
+    busy = [any(a + .03 < beat < b - .03 for a, b in words) for beat in beats[:n]]
+    weights = [1.0 if k in (-1, 0) else .7 for k in range(-AROUND, AROUND)]
+    scale = sum(weights)
+    # Neighbouring joins that skip the same length share seven of eight beat comparisons.
+    # Finish one length at a time so even a concert needs only one row of scores in memory.
+    for distance in range(meter or 4, n - 2 * SHORTEST):
+        step = -distance if longer else distance
+        extra = 0.0
+        if meter and step % meter:
+            if step % meter != half:
                 continue
-            extra = 0.0
-            if meter and step % meter:
-                if step % meter != half:
-                    continue
-                extra += .12
-            if meter and step % (4 * meter):
-                extra += .03
-            if meter and (i - first) % meter:
-                extra += .03
-            extra += .25 * (busy[i] + busy[j])
-            pairs = [(k, 1.0 if k in (-1, 0) else .7) for k in range(-AROUND, AROUND)]
-            differs = sum(w * between(i + k, j + k) for k, w in pairs) / sum(w for _, w in pairs)
-            row = found.setdefault(step, [])
-            row.append((differs + extra + JOIN, differs, i, j))
-            if len(row) > 24:
-                row.sort()
-                del row[6:]
-    return [r for rows_ in found.values() for r in sorted(rows_)[:4]]
+            extra += .12
+        if meter and step % (4 * meter):
+            extra += .03
+        start = SHORTEST + max(0, -step)
+        end = n - SHORTEST - max(0, step)
+        scores = [unlike(rows[k], rows[k + step]) for k in range(start - AROUND, end + AROUND - 1)]
+        best = []
+        for pos, i in enumerate(range(start, end)):
+            j = i + step
+            penalty = extra + (.03 if meter and (i - first) % meter else 0)
+            penalty += .25 * (busy[i] + busy[j])
+            differs = sum(w * v for w, v in zip(weights, scores[pos:pos + len(weights)])) / scale
+            best.append((differs + penalty + JOIN, differs, i, j))
+            if len(best) > 24:
+                best.sort()
+                del best[6:]
+        found.extend(sorted(best)[:4])
+    return found
 
 
 def chain(edges, beats, total, wanted, stretch, most):
