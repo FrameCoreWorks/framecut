@@ -333,10 +333,12 @@ def look_at_joins(project, root, seq, shots):
 
 
 BURST = 12                      # frames in which a blink is over, at 30 a second and slower
+EYE_BATCH = 48                 # each picture also makes two 640 square inputs for the face detector
 
 
 def closed_eyes(project, root, seq, shots, python=None, timeout=600):
     """Shots that begin or end on closed eyes, with how many frames further in they are open again."""
+    from itertools import islice
     from fc_expression import OPEN, look_closer
     from fc_faces import find_faces, source_pictures
     from fc_punch import _covered
@@ -360,13 +362,24 @@ def closed_eyes(project, root, seq, shots, python=None, timeout=600):
         found = find_faces(pictures, python, timeout)
         return [row[0] if row else {"shut": None} for row in look_closer(pictures, [f[:1] for f in found], python, timeout)]
 
+    def inspect(pool, wanted, count):
+        # A long cut can have 480 ends. Release the 960 px pictures before opening the next group.
+        per_group = max(1, EYE_BATCH // count)
+        for start in range(0, len(wanted), per_group):
+            group = wanted[start:start + per_group]
+            pictures = list(pool.map(lambda e: frames(*e, count), group))
+            readings = iter(eyes([p for row in pictures for p in row]))
+            sizes = list(map(len, pictures))
+            del pictures
+            for edge, size in zip(group, sizes):
+                yield edge, list(islice(readings, size))
+
     with ThreadPoolExecutor(3) as pool:
-        looked = [(e, p[0]) for e, p in zip(edges, pool.map(lambda e: frames(*e, 1), edges)) if p]
+        closed = [e for e, row in inspect(pool, edges, 1) if row and row[0]["shut"]]
+        closer = list(inspect(pool, closed, round(BURST * pace(fps)) + 1))
     findings = []
-    for (edge, clip), seen in zip([e for e, _ in looked], eyes([p for _, p in looked])):
-        if not seen["shut"]:
-            continue
-        later = next((n for n, seen in enumerate(eyes(frames(edge, clip, round(BURST * pace(fps)) + 1))) if seen["shut"] is False and seen["lids"] < OPEN), None)
+    for (edge, clip), row in closer:
+        later = next((n for n, seen in enumerate(row) if seen["shut"] is False and seen["lids"] < OPEN), None)
         way = f"{'start' if edge == 'first' else 'end'} it {later} frame{'s' if later > 1 else ''} {'later' if edge == 'first' else 'earlier'}, if no word is lost" if later else "choose another moment, or lay a picture over it"
         findings.append({"code": "eyes_closed_at_cut", "clips": [clip["id"]], "edge": edge, "open_after_frames": later,
                          "message": f"{clip['id']} {'begins' if edge == 'first' else 'ends'} on closed or lowered eyes: {way}"})

@@ -143,6 +143,34 @@ class Intent(unittest.TestCase):
 
 
 class Numbers(unittest.TestCase):
+    def test_blink_groups_keep_an_empty_edge_and_short_searches_in_place(self):
+        from unittest.mock import patch
+        from fc_craft import EYE_BATCH, closed_eyes
+        p = project(*[{"duration": 4, "source_in": 10*n} for n in range(29)])
+        seq = p["sequences"][0]
+        shots = [{"clips": [c]} for c in seq["clips"]]
+        groups = []
+
+        def pictures(root, asset, start, length, *args):
+            first = round(start * 25)
+            if first == 20:
+                return []
+            return [(i / 25, first + i) for i in range(round(length * 25))]
+
+        def detect(images, *args):
+            groups.append(len(images))
+            return [[{}] for _ in images]
+
+        def read(images, *args):
+            return [[{"shut": i in (0, 10, 13, 273) or i >= 280, "lids": 0}] for i in images]
+
+        with patch("fc_faces.source_pictures", pictures), patch("fc_faces.find_faces", detect), patch("fc_expression.look_closer", read):
+            found = closed_eyes(p, None, seq, shots)
+        self.assertLessEqual(max(groups), EYE_BATCH)
+        self.assertEqual([(f["clips"][0], f["edge"], f["open_after_frames"]) for f in found],
+                         [("c1", "first", 1), ("c2", "first", 1), ("c2", "last", 1),
+                          ("c28", "last", 1), ("c29", "first", None), ("c29", "last", None)])
+
     def test_a_cutaway_changes_two_pictures_and_keeps_the_live_voice(self):
         c = {'id': 'detail', 'asset': 'spare', 'source_in': 0, 'start': 25, 'duration': 40, 'rect': [0, 0, 1, 1]}
         p = project({'duration': 100}, overlays=[c])
