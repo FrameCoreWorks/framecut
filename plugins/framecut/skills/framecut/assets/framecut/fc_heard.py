@@ -18,7 +18,7 @@ NEAR_LOUD = 10.0        # decibels under this recording's loud voice; a cut insi
 FLAT = 15.0             # a recording whose loud and quiet parts are closer than this (music, noise) cannot be judged by level
 BESIDE = 2              # words on each side of a join that are compared closely
 LOST_RUN = 4            # this many planned words in a row that nobody heard
-SAME = .6               # how alike two spellings must be to count as the same word
+SAME = .6               # close enough to compare by ear rather than report a loss
 
 
 def _events(project, seq):
@@ -110,12 +110,20 @@ def _key(text, language):
 
 
 def compare_words(planned, heard, language, *, changes=None):
-    """Missing words beside a join and elsewhere. Optionally separate meaning changes, including insertions."""
+    """Missing words beside a join and elsewhere. Optionally flag close substitutions and changes of meaning."""
     planned = [w for w in planned if _bare(w["text"]) and not _is(FILLERS, language, w["text"])]
     heard = [w for w in heard if _bare(w["text"])]
     want = [_key(w["text"], language) for w in planned]
     got = [_key(w["text"], language) for w in heard]
     missing = []
+
+    def wording(context, instead):
+        at = context[0]["at"]
+        words = [w["text"] for w in context]
+        changes.append({"code": "check_wording", "at_seconds": round(at, 2),
+                        "events": list(dict.fromkeys(w["event"] for w in context)), "words": words, "heard": instead,
+                        "message": f'Listen at {at:.2f} s. The plan says “{" ".join(words)}”. The recogniser heard “{instead}”. Check the wording against the original.'})
+
     for tag, a, b, c, d in SequenceMatcher(None, want, got, autojunk=False).get_opcodes():
         if tag == "equal":
             continue
@@ -138,6 +146,8 @@ def compare_words(planned, heard, language, *, changes=None):
         first = "".join(key for key, _ in want[a:b])
         second = "".join(key for key, _ in got[c:d])
         if not critical and second and abs(len(first) - len(second)) <= 2 and _same(first, second):
+            if changes is not None and first != second:
+                wording(planned[a:b], instead)
             continue
         place = c
         for i in range(a, b):
@@ -145,6 +155,8 @@ def compare_words(planned, heard, language, *, changes=None):
             if match is None:
                 missing.append((planned[i], instead, i))
             else:
+                if changes is not None and want[i] != got[match]:
+                    wording([planned[i]], heard[match]["text"])
                 place = match + 1
     return [m for m in missing if m[0]["beside"]], [m for m in missing if not m[0]["beside"]], len(planned)
 

@@ -205,6 +205,20 @@ class Compare(unittest.TestCase):
         beside, away, _ = fc_heard.compare_words(self.plan("a notebook here", {1}), heard("a note book here"), "en")
         self.assertEqual((beside, away), ([], []))
 
+    def test_close_substitutions_need_a_listen_without_claiming_a_loss(self):
+        issues = []
+        beside, away, _ = fc_heard.compare_words(self.plan("Keep the soil wet.", {0}), heard("Deep the soil went."), "en", changes=issues)
+        self.assertEqual((beside, away), ([], []))
+        self.assertEqual([(i["code"], i["at_seconds"], i["words"], i["heard"]) for i in issues],
+                         [("check_wording", 0, ["Keep"], "Deep"), ("check_wording", 3, ["wet."], "went.")])
+        issues.clear()
+        fc_heard.compare_words(self.plan("Keep"), heard("Deep below"), "en", changes=issues)
+        self.assertEqual([i["heard"] for i in issues], ["Deep"])
+        issues.clear()
+        fc_heard.compare_words(self.plan("a notebook here"), heard("a note book here"), "en", changes=issues)
+        fc_heard.compare_words(self.plan("bez burzy, na chmurze"), heard("bez bórzy na hmuże"), "pl", changes=issues)
+        self.assertEqual(issues, [])
+
     def test_a_filler_that_nobody_writes_down_is_not_a_loss(self):
         beside, away, _ = fc_heard.compare_words(self.plan("um we roast", {0}), heard("we roast"), "en")
         self.assertEqual((beside, away), ([], []))
