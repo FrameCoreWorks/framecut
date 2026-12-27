@@ -144,7 +144,11 @@ class FitMusic(unittest.TestCase):
         self.assertAlmostEqual(self.pieces(plan)[-1][3], self.ending, delta=.06)
 
     def test_no_second_analysis_when_no_join_can_win(self):
-        from unittest.mock import patch
+        from unittest.mock import MagicMock, patch
+        window = MagicMock()
+        uncut = plan_fit(self.project, 'main', 'song', window, self.ending, self.grid, 0, round(self.ending * 30))
+        self.assertEqual(uncut['joins'], [])
+        window.__enter__.assert_not_called()
         with patch('fc_fit.portraits', side_effect=AssertionError('unnecessary decode')):
             for factor in (1.019, .981):
                 self.assertEqual(self.plan(self.ending / factor)['joins'], [])

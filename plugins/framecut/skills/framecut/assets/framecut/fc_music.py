@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 from statistics import median
 
-from fc_core import event_start, integer, keys, number, pace, ratio, require, round_boundary, source_clock, span_seconds
+from fc_core import confined, event_start, integer, keys, number, pace, ratio, require, round_boundary, source_clock, span_seconds
 from fc_time import source_offset, timeline_offset, visible_clips
 
 SOUND_MAP = "framecore-sound-map/1"
@@ -160,12 +160,10 @@ def same_track(asset, grid):
 @contextmanager
 def music_source(root, asset, seconds=900):
     """The shared beat mapper expects a single track starting at zero. Prepare just its window when needed."""
-    from fc_audio import audio_window
+    from fc_audio import audio_input
     from fc_media import ffmpeg
-    from fc_voice import sound_of
-    sound, stream, onto_clock = sound_of(root, asset)
     if not music_track(asset):
-        yield sound
+        yield confined(root, asset["path"], True)
         return
     probe = asset["probe"]
     length = min(probe["duration"], seconds)
@@ -173,8 +171,8 @@ def music_source(root, asset, seconds=900):
     codec = "pcm_s16le" if not asset.get("voice") and recording.get("sample_fmt") == "s16" else "pcm_f32le"
     with tempfile.TemporaryDirectory(prefix="framecut-song-") as folder:
         target = Path(folder) / "song.wav"
-        filters = [*onto_clock, *audio_window(source_clock(asset)[1], Fraction(str(length)), 48000)]
-        ffmpeg(["-copyts", "-i", str(sound), "-map", f"0:{stream}", "-vn", "-af", ",".join(filters),
+        opened, stream, filters = audio_input(root, asset, 0, Fraction(str(length)), 48000)
+        ffmpeg([*opened, "-map", f"0:{stream}", "-vn", "-af", ",".join(filters),
                 "-ac", "1", "-c:a", codec, "-t", str(length), str(target)])
         yield target
 

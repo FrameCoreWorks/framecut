@@ -163,12 +163,16 @@ def plan_silence_cuts(project, sequence_id, silences, asset_id=None, pre_pad=Non
 
 
 def _decode(path, rate, max_seconds, timeout, audio_filter=None, *, start=0):
+    extra = ["-af", audio_filter] if audio_filter else []
+    seek = ["-ss", f"{start:.9f}"] if start else []
+    return _mono([*seek, "-i", str(path), *extra], rate, max_seconds, timeout)
+
+
+def _mono(inputs, rate, max_seconds, timeout):
     from fc_media import ffmpeg
     with tempfile.TemporaryDirectory(prefix=".framecut-beats-") as tmp:
         pcm = Path(tmp) / "mono.pcm"
-        extra = ["-af", audio_filter] if audio_filter else []
-        seek = ["-ss", f"{start:.9f}"] if start else []
-        ffmpeg([*seek, "-i", str(path), "-t", str(max_seconds), "-vn", *extra, "-ac", "1", "-ar", str(rate), "-f", "s16le", str(pcm)], timeout)
+        ffmpeg([*inputs, "-t", str(max_seconds), "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", str(pcm)], timeout)
         samples = array.array("h")
         samples.frombytes(pcm.read_bytes())
     return samples
@@ -264,17 +268,38 @@ def write_click(path, out, grid, seconds=None, accent_every=None, downbeat=0, ti
 
 def audible_end(path, threshold_db=-50, max_seconds=1200, timeout=300, *, duration=None):
     """Find the final sound above threshold in 10 ms blocks. Bound each decode, not the track."""
-    rate, block = 11025, 110
     if duration is None:
         from fc_media import probe
         duration = probe(path)["duration"]
+    return _last_sound(duration, threshold_db, max_seconds,
+                       lambda start, length, rate: _decode(path, rate, length, timeout, start=start))
+
+
+def music_end(root, asset, threshold_db, max_seconds=1200, timeout=300):
+    """Use the same stream, delay and optional voice as the track on the timeline."""
+    from fc_audio import audio_input
+    from fc_core import confined
+    from fc_music import music_track
+    duration = asset["probe"]["duration"]
+    if not music_track(asset):
+        return audible_end(confined(root, asset["path"], True), threshold_db, max_seconds, timeout, duration=duration)
+
+    def read(start, length, rate):
+        opened, stream, filters = audio_input(root, asset, Fraction(str(start)), Fraction(str(length)), rate)
+        return _mono([*opened, "-map", f"0:{stream}", "-af", ",".join(filters)], rate, length, timeout)
+
+    return _last_sound(duration, threshold_db, max_seconds, read)
+
+
+def _last_sound(duration, threshold_db, max_seconds, read):
+    rate, block = 11025, 110
     require(max_seconds > 0, "Music analysis window must be positive")
     limit = (32768 * 10 ** (threshold_db / 20)) ** 2
     stop = duration
     window = min(60, max_seconds) if duration > max_seconds else max_seconds
     while stop > 0:
         start = max(0, stop - window)
-        samples = _decode(path, rate, stop - start, timeout, start=start)
+        samples = read(start, stop - start, rate)
         for first in reversed(range(0, len(samples), block)):
             chunk = samples[first:first + block]
             if sum(v * v for v in chunk) / len(chunk) > limit:

@@ -497,6 +497,23 @@ class Backtime(unittest.TestCase):
                 stream.writeframes(sound.tobytes())
             self.assertAlmostEqual(audible_end(file, max_seconds=1), 31920 / 11025, delta=.011)
 
+    def test_the_last_note_uses_the_selected_sound_on_the_picture_clock(self):
+        from fc_core import file_hash
+        from fc_editor import music_end
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ffmpeg(['-f', 'lavfi', '-i', 'color=s=64x64:r=25:d=16', '-f', 'lavfi', '-i', 'sine=d=4',
+                    '-itsoffset', '0.75', '-f', 'lavfi', '-i', 'sine=d=10', '-map', '0:v', '-map', '1:a', '-map', '2:a',
+                    '-c:v', 'libx264', '-c:a', 'pcm_s16le', str(root / 'concert.mov')])
+            a = ingest(root, 'concert.mov', 'a', audio_index=1)
+            b = ingest(root, 'concert.mov', 'b', audio_index=2)
+            self.assertAlmostEqual(music_end(root, a, -50), 4, delta=.011)
+            self.assertAlmostEqual(music_end(root, b, -50), 10.75, delta=.011)
+            self.assertAlmostEqual(music_end(root, b, -50, max_seconds=3), 10.75, delta=.011)
+            ffmpeg(['-f', 'lavfi', '-i', 'sine=d=8', str(root / 'voice.wav')])
+            b['voice'] = {'path': 'voice.wav', 'sha256': file_hash(root / 'voice.wav')}
+            self.assertAlmostEqual(music_end(root, b, -50, max_seconds=3), 8.75, delta=.011)
+
     def test_replaces_its_own_event_and_flags_other_music(self):
         p = with_music(20)
         p['sequences'][0]['audio'] = [{'id': 'music', 'asset': 'm', 'start': 0, 'duration': 30, 'bus': 'music'},

@@ -842,17 +842,16 @@ def main(argv=None):
                     result["strong_beats"] = len(grid["accents"]["strong"])
                 result.update(beats=len(grid["beats"]), path=args.out, click=args.click)
             elif cmd == "fit-music":
-                from fc_editor import audible_end
-                from fc_music import same_track
+                from fc_editor import music_end
+                from fc_music import music_source, same_track
                 from fc_fit import plan_fit, write_joins
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
-                source = confined(root, asset["path"], True)
-                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = read_json(confined(root, args.beats, True))
                 require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
-                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
+                ending = music_end(root, asset, args.threshold_db)
+                source = music_source(root, asset, grid.get("analyzed_seconds", 900) + 1)
                 plan = plan_fit(project, args.sequence, args.asset, source, ending, grid, args.start_frame, args.end_frame,
                                 args.stretch, args.max_joins, args.id, args.gain_db)
                 if args.joins_out and plan["joins"]:
@@ -863,18 +862,16 @@ def main(argv=None):
                 atomic_json(confined_output(root, args.out), plan)
                 result = {k: plan[k] for k in ("status", "song_seconds", "wanted_seconds", "joins", "speed_percent", "ends_early_seconds", "clean_lengths_seconds", "warnings", "joins_file") if k in plan}
             elif cmd == "backtime-music":
-                from fc_editor import audible_end, plan_music_backtime
+                from fc_editor import music_end, plan_music_backtime
                 from fc_music import same_track
                 asset = project["assets"][args.asset]
                 require(asset["probe"].get("has_audio"), "This asset has no audio stream")
-                source = confined(root, asset["path"], True)
-                require(file_hash(source) == asset["sha256"], "Source changed", "stale_source")
                 require(-90 <= args.threshold_db <= -20, "--threshold-db must be -90..-20")
                 grid = None
                 if args.beats:
                     grid = read_json(confined(root, args.beats, True))
                     require(same_track(asset, grid), "The beat grid belongs to another audio file or track. Run beats on the selected sound.", "stale_source")
-                ending = audible_end(source, args.threshold_db, duration=asset["probe"]["duration"])
+                ending = music_end(root, asset, args.threshold_db)
                 plan = plan_music_backtime(project, args.sequence, args.asset, ending, args.end_frame, args.start_frame, args.land_at, grid,
                                            args.fade_in_frames, args.id, args.gain_db)
                 atomic_json(confined_output(root, args.ops_out), plan["operations"])

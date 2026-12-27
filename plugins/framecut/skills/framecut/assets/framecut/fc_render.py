@@ -14,7 +14,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from fc_core import (TRANSITION_STYLES, FrameCutError, VERSION, plugin_version, atomic_json, confined, confined_output, event_start, file_hash, fingerprint,
-                     identifier, integer, ratio, read_json, require, round_boundary, source_clock, span_seconds, validate)
+                     identifier, integer, ratio, read_json, require, round_boundary, span_seconds, validate)
 from fc_media import LIBASS_MISSING, STALL_SECONDS, ass_events, capabilities, ffmpeg, probe, run
 from fc_effects import moves
 from fc_captions import ass_document, caption_font, caption_font_warnings, project_captions, sidecars, writing_filter
@@ -619,13 +619,12 @@ def sound_rate(audio, work, timeout, *, trial=None):
 STEMS = {"dialogue": "voices and the clips' own sound", "music": "music, already lowered under speech", "sfx": "effects"}
 
 
-SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the place of every sample; the rest is decoded from its start
 LARGE_WAV = ("-rf64", "auto")    # a plain WAV ends at 4 GB: about three hours of a part in floating point
 
 
 def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=None):
     """The mix at its delivery loudness, or one `bus` of it at the same gain, before any limiter: the parts of a master."""
-    from fc_audio import audio_window, gain_expression, varispeed
+    from fc_audio import audio_input, gain_expression, varispeed
     fps = ratio(seq["fps"])
     samples = round_boundary(Fraction(seq["duration"]) / fps * 48000)
     events = audio_events(project, seq)
@@ -637,8 +636,6 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=
                 "speech": speech_intervals(project, seq)}
     if bus:
         settings.update(bus=bus, gain_db=gain_db)
-    from fc_voice import sound_of
-    from fc_picture import SEEK_AFTER, SEEK_LEAD
     def build(out):
         def bed(length):
             return ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"], [f"[0:a]atrim=end_sample={length},asetpts=PTS-STARTPTS[silence]"]
@@ -653,20 +650,13 @@ def soundtrack(root, project, seq, d, cache, bus=None, gain_db=0.0, *, loudness=
                 e = copy.deepcopy(e)
                 e.pop("speed_curve", None); e.pop("source_remainder", None)
                 e["source_in"] = asset["probe"]["start_pts"]
-            sound, stream, onto_clock = sound_of(root, asset)
             relative, length = span_seconds(asset, e, fps)
-            _, origin = source_clock(asset)
-            start_seconds = origin + relative
-            late = float(next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"]).get("start_time") or 0)
-            seek = float(relative) - SEEK_LEAD - max(0.0, late - float(origin))
-            # As for pictures: decode from shortly before the sound, not from the start of a long recording for every cut.
-            early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and sound.suffix.lower() in SOUND_SEEKABLE else []
-            opened = ["-copyts", *early, "-protocol_whitelist", "file,pipe", "-i", str(sound)]
+            opened, stream, filters = audio_input(root, asset, relative, length, 48000)
             speed = ratio(e.get("speed", {"num": 1, "den": 1}))
             duration = Fraction(e["duration"]) / fps
             n = round_boundary(duration * 48000)
             start_samples = round_boundary(Fraction(event_start(e, seq)) / fps * 48000)
-            filters = [*onto_clock, *audio_window(start_seconds, length, 48000), *tempo_filters(speed), "aformat=channel_layouts=stereo"]
+            filters += [*tempo_filters(speed), "aformat=channel_layouts=stereo"]
             filters += [f"apad=whole_len={n}", f"atrim=end_sample={n}", f"volume={e.get('gain_db',0)}dB"]
             from fc_effects import audio_filters
             gain = gain_expression(e, fps)

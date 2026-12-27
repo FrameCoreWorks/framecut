@@ -31,6 +31,24 @@ def audio_window(start, length, rate):
             f'asetpts=PTS-({float(start):.9f})/TB', f'aresample={rate}:async=1:first_pts=0']
 
 
+SOUND_SEEKABLE = (".mp4", ".mov", ".m4v", ".m4a", ".wav")   # these know the place of every sample; the rest is decoded from its start
+
+
+def audio_input(root, asset, relative, length, rate):
+    """Open the chosen stream on the picture clock, identically for mixing and listening to an excerpt."""
+    from fc_voice import sound_of
+    from fc_picture import SEEK_AFTER, SEEK_LEAD
+    sound, stream, onto_clock = sound_of(root, asset)
+    _, origin = source_clock(asset)
+    start_seconds = origin + relative
+    late = float(next(s for s in asset["probe"]["streams"] if s["index"] == asset["probe"]["audio_index"]).get("start_time") or 0)
+    seek = float(relative) - SEEK_LEAD - max(0.0, late - float(origin))
+    # As for pictures: decode from shortly before the sound, not from the start of a long recording for every cut.
+    early = ["-ss", f"{seek:.6f}"] if seek > SEEK_AFTER - SEEK_LEAD and sound.suffix.lower() in SOUND_SEEKABLE else []
+    opened = ["-copyts", *early, "-protocol_whitelist", "file,pipe", "-i", str(sound)]
+    return opened, stream, [*onto_clock, *audio_window(start_seconds, length, rate)]
+
+
 def varispeed(root, asset, event, fps, cache):
     from fc_voice import sound_of
     from fc_media import ffmpeg

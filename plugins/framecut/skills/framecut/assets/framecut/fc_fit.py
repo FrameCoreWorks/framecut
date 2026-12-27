@@ -9,7 +9,9 @@ import copy
 import math
 import re
 import wave
+from contextlib import nullcontext
 from fractions import Fraction
+from os import PathLike
 
 from fc_core import apply_operations, integer, number, ratio, require
 from fc_time import fraction_data
@@ -200,15 +202,18 @@ def plan_fit(project, sequence_id, asset_id, source, ending, grid, start_frame=0
         warnings.append(f"partial_map: joins can only use the first {mapped:g} s. The original ending is at {ending:g} s.")
     # A full-length fit within the allowed speed costs at most .06 in chain().
     # Every cut costs at least JOIN (.1), so comparing beats cannot improve that fit.
-    edges = []
-    if most and not 1 - stretch <= ending / wanted <= 1 + stretch:
+    search = most and not 1 - stretch <= ending / wanted <= 1 + stretch
+    if search:
         require(ending - beats[-1] <= wanted * (1 + stretch),
                 "The music after the last mapped beat alone exceeds the slot. Use backtime-music to keep the ending.", "unsupported_operation")
-        edges = joins(portraits(source, beats, mapped + 1), beats, count, first, words, longer)
-    best = chain(edges, beats, ending, wanted, stretch, most)
-    require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
-    _, path, length = best
-    sound = _floats(source, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", mapped + 1) if path else []
+    # A path is ready to read. Enter a selected-track window only if a join could win.
+    window = nullcontext(source) if not search or isinstance(source, (str, PathLike)) else source
+    with window as track:
+        edges = joins(portraits(track, beats, mapped + 1), beats, count, first, words, longer) if search else []
+        best = chain(edges, beats, ending, wanted, stretch, most)
+        require(best is not None, f"No chain of up to {most} joins brings {ending:.1f} s to {wanted:.1f} s. Raise --max-joins or --stretch, or use backtime-music", "unsupported_operation")
+        _, path, length = best
+        sound = _floats(track, f"aformat=sample_fmts=fltp:channel_layouts=mono,aresample={FINE}", mapped + 1) if path else []
     told, moves = [], []
     for cost, differs, i, j in path:
         shift, alike = aligned(sound, beats[i], beats[j])
